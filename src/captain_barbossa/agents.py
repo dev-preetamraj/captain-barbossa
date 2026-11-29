@@ -95,15 +95,19 @@ def wait_crew(args, pane, project):
             if args.timeout is None
             else config.in_range(args.timeout, "--timeout", least=0)
         )
-        # A recruiter can publish the roster and die before begin reserves anything.
-        # These failures have no assignment to acknowledge; never adopt a stale one.
-        orphans = [
-            protocol.result(crew, None, "error", background_state.UNRESERVED)
-            for crew in Crew.members(current)
-            if not crew.is_dismissed and unreserved(crew)
-        ]
         # Never unackable, so an orphan rides along a real wait rather than ending it at once.
         response = protocol.wait_all(current, timeout)
+        # A recruiter can publish the roster and die before begin reserves anything; such a
+        # failure has no assignment to acknowledge. Judged after the wait, so a recruit that
+        # finished meanwhile is not reported, and only once no recruiter is live.
+        orphans = []
+        if not protocol.recruiting(current.directory):
+            current = current._replace(meta=read_json(current.meta_path))
+            orphans = [
+                protocol.result(crew, None, "error", unreserved_summary(crew))
+                for crew in Crew.members(current)
+                if not crew.is_dismissed and unreserved(crew)
+            ]
         if orphans:
             response["status"] = "ready"
             response["deliveries"].extend(orphans)
@@ -197,6 +201,9 @@ def interrupt_crew(args, pane, project):
 def status_crew(args, pane, project):
     """Print a table of this session's crew, refreshing status from Herdr best-effort."""
     current = read_session(project, args.session, pane)
+    # Probed before the roster is reread, so a live recruit is never shown as failed.
+    live = protocol.recruiting(current.directory)
+    current = current._replace(meta=read_json(current.meta_path))
     rows = []
     path = current.directory / "protocol.json"
     state = read_json(path) if path.exists() else None
@@ -205,14 +212,14 @@ def status_crew(args, pane, project):
             continue
         task = (crew.record.get("task") or "").splitlines()
         held = None
-        orphan = False
+        # A recruiter can die between the roster write and begin; one such record must
+        # not cost the whole table. A reserved crew reads evidence.
+        orphan = not live and not crew.is_dismissed and unreserved(crew)
         if crew.record.get("incarnation_id") and state and not crew.is_dismissed:
             try:
                 task = protocol.active(state, crew)["original_task"].splitlines()
             except CaptainError:
-                # A recruiter can die between the roster write and begin; one such
-                # record must not cost the whole table. Foreground state reads evidence.
-                orphan = crew.is_background
+                pass
             if crew.record.get("pane") and protocol.unread(crew):
                 try:
                     held = crew.pane.nudge_block(crew)
@@ -221,7 +228,7 @@ def status_crew(args, pane, project):
         current_state = (
             CrewState("cleanup_pending", "cleanup", "shutdown unconfirmed; retry dismiss")
             if crew.record.get("status") == "cleanup_pending"
-            else CrewState("failed", "process", background_state.UNRESERVED)
+            else CrewState("failed", "process", unreserved_summary(crew))
             if orphan
             else crew.current_state()
         )
@@ -342,6 +349,7 @@ def never_read(crew, assignment):
     """Whether any message ever reached the crew. An enqueue is not a delivery."""
     # A body the ring typed reached the crew even if it never ran inbox.
     landed = protocol.landed_bodies(crew)
+    landed |= protocol.durably_read(crew.session.directory, crew.crew_id, assignment).keys()
     return not any(
         message["delivery"] == "read" or message["id"] in landed
         for message in assignment["messages"]
@@ -488,7 +496,11 @@ def dismiss_crew(args, pane, project):
                         else "Dismissed before any message was read."
                     )
                     protocol.close_unreported(assignment, "lost", unreported)
-        if crew.record.get("worktree_id") and not crew.record.get("lifetime_id"):
+        if (
+            crew.record.get("worktree_id")
+            and not crew.record.get("lifetime_id")
+            and not unreserved(crew)
+        ):
             assignment = protocol.active_assignment(crew)
             results.collect(
                 current,
@@ -640,11 +652,19 @@ def launch_background(crew, current, project, provider, binary, model, args, con
 
 
 def unreserved(crew):
-    """Whether a background recruit died before `protocol.begin` reserved its assignment."""
-    if not crew.is_background:
+    """Whether a recruit died before `protocol.begin` reserved its assignment."""
+    if not crew.is_background and crew.record.get("status") != "starting":
+        return False
+    if not crew.record.get("incarnation_id"):
         return False
     assignment = protocol.active_assignment(crew)
     return not assignment or assignment["incarnation_id"] != crew.record.get("incarnation_id")
+
+
+def unreserved_summary(crew):
+    if crew.is_background:
+        return background_state.UNRESERVED
+    return "[recruit-start] recruitment stopped before it was reserved"
 
 
 def refuse_background(crew, action):
@@ -818,18 +838,27 @@ def create_crew(args, pane, project):
         if paneless:
             launch_background(crew, current, project, provider, binary, model, args, plugin_context)
             return
-        assignment = begin_recruitment(crew, project, args)
-        # Reserve ownership before launch; failures before native startup release it below.
-        crew.record.update(
-            assignment_id=assignment["id"],
-            provider=provider,
-            task=args.task,
-            status="needs_attention",
-            outside_dirs=protocol.outside_dirs(assignment["execution_root"], assignment["paths"]),
-        )
+        # Published before begin reserves anything, as for background: a recruiter that dies
+        # later leaves a record status reports, wait reconciles and dismiss retires.
+        crew.record.update(provider=provider, task=args.task, status="starting")
         meta["crew"][name] = crew.record
         write_json(current.meta_path, meta)
         try:
+            assignment = begin_recruitment(crew, project, args)
+        except (CaptainError, OSError) as exc:
+            crew.record.update(status="dismissed", startup_error=str(exc))
+            write_json(current.meta_path, meta)
+            raise
+        try:
+            # Reserved before launch; failures before native startup release it below.
+            crew.record.update(
+                assignment_id=assignment["id"],
+                status="needs_attention",
+                outside_dirs=protocol.outside_dirs(
+                    assignment["execution_root"], assignment["paths"]
+                ),
+            )
+            write_json(current.meta_path, meta)
             launcher = current.directory / f"crew-{name}.sh"
             environment = [
                 "--env",

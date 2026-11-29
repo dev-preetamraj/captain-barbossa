@@ -941,13 +941,116 @@ class ApprovalHookTests(SessionCase):
                 self.assertEqual(output["hookSpecificOutput"]["decision"]["behavior"], "deny")
                 self.assertEqual(event["approval"]["code"], "unparsed")
         store.write_json(self.current.directory / "protocol.json", {})
-        output, _ = self.hook()
+        output, event = self.hook()
         self.assertEqual(output["hookSpecificOutput"]["decision"]["behavior"], "deny")
+        self.assertEqual(event["approval"]["code"], "gate-failed")
         old = self.crew.events.with_name("jack-old.jsonl")
+        for hook in ("PermissionRequest", "PreToolUse"):
+            with self.subTest(hook=hook), contextlib.redirect_stdout(io.StringIO()) as output:
+                events.append_event([str(old), json.dumps({"hook_event_name": hook})])
+            self.assertIn("[gate-failed]", output.getvalue())
+            self.assertIn('"deny"', output.getvalue())
         with contextlib.redirect_stdout(io.StringIO()) as output:
-            events.append_event([str(old), '{"hook_event_name": "PermissionRequest"}'])
+            events.append_event([str(old), '{"hook_event_name": "Stop"}'])
         self.assertEqual(output.getvalue(), "")
         self.assertFalse(old.exists())
+
+    def test_unverifiable_crew_gate_hooks_deny_instead_of_deferring(self):
+        def pretool(path, extra=None):
+            event = {
+                "hook_event_name": "PreToolUse",
+                "session_id": "native-session",
+                "tool_use_id": "toolu_1",
+                "cwd": str(self.project),
+                "tool_name": "Bash",
+                "tool_input": {"command": "git status"},
+                **(extra or {}),
+            }
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                events.append_event([str(path), json.dumps(event)])
+            return json.loads(output.getvalue() or "{}").get("hookSpecificOutput", {})
+
+        self.assertEqual(pretool(self.crew.events)["permissionDecision"], "allow")
+        cases = {
+            "wrong incarnation": (self.crew.events, {"incarnation_id": "other"}),
+            "replayed seq": (self.crew.events, {"seq": 1}),
+            "unknown crew": (self.crew.events.with_name("zed-first.jsonl"), None),
+        }
+        for name, (path, extra) in cases.items():
+            with self.subTest(name):
+                answer = pretool(path, extra)
+                self.assertEqual(answer["permissionDecision"], "deny")
+                self.assertIn("[gate-failed]", answer["permissionDecisionReason"])
+        del self.current.meta["crew"]["jack"]["incarnation_id"]
+        store.write_json(self.current.meta_path, self.current.meta)
+        self.assertEqual(pretool(self.crew.events)["permissionDecision"], "deny")
+
+    def test_environment_crew_hook_without_identity_denies_only_gate_hooks(self):
+        # Codex installs gate hooks only for crew, so even no crew marker at all denies.
+        for env in ({"CAPTAIN_ROLE": "crew"}, {}):
+            env = {**env, "CAPTAIN_PROJECT": str(self.project)}
+            with patch.dict("os.environ", env, clear=True):
+                for hook, denied in (
+                    ("PreToolUse", True),
+                    ("PermissionRequest", True),
+                    ("SessionStart", False),
+                ):
+                    with (
+                        self.subTest(env=env, hook=hook),
+                        contextlib.redirect_stdout(io.StringIO()) as out,
+                    ):
+                        events.append_event(
+                            ["--environment", json.dumps({"hook_event_name": hook})]
+                        )
+                    self.assertEqual("[gate-failed]" in out.getvalue(), denied)
+
+    def test_crew_gate_hooks_deny_when_the_roster_is_missing(self):
+        self.current.meta_path.unlink()
+        for hook in ("PreToolUse", "PermissionRequest"):
+            event = {
+                "hook_event_name": hook,
+                "session_id": "native-session",
+                "tool_use_id": "toolu_1",
+                "cwd": str(self.project),
+                "tool_name": "Bash",
+                "tool_input": {"command": "git status"},
+            }
+            with self.subTest(hook=hook), contextlib.redirect_stdout(io.StringIO()) as output:
+                events.append_event([str(self.crew.events), json.dumps(event)])
+            self.assertIn("[gate-failed]", output.getvalue())
+            self.assertIn('"deny"', output.getvalue())
+        # Lifecycle hooks keep their own answers; a standalone file stays ungated.
+        for path, hook in ((self.crew.events, "Stop"), (self.root / "loose.jsonl", "PreToolUse")):
+            with self.subTest(path=path.name), contextlib.redirect_stdout(io.StringIO()) as out:
+                events.append_event([str(path), json.dumps({"hook_event_name": hook})])
+            self.assertNotIn("gate-failed", out.getvalue())
+
+    def test_policy_failure_is_an_audited_deny(self):
+        with patch.object(events, "claim_decision", side_effect=RuntimeError("broken")):
+            for hook in ("PreToolUse", "PermissionRequest"):
+                with self.subTest(hook=hook):
+                    output, event = self.hook(hook_event_name=hook)
+                    self.assertIn("[gate-failed]", json.dumps(output))
+                    self.assertEqual(event["approval"]["verdict"], "deny")
+
+    def test_lost_audit_line_still_answers_with_a_deny(self):
+        for hook in ("PreToolUse", "PermissionRequest"):
+            with (
+                self.subTest(hook=hook),
+                patch.object(events, "event_line", side_effect=OSError("disk full")),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+            ):
+                event = {
+                    "hook_event_name": hook,
+                    "session_id": "native-session",
+                    "tool_use_id": "toolu_1",
+                    "cwd": str(self.project),
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": "src/a.py"},
+                }
+                events.append_event([str(self.crew.events), json.dumps(event)])
+            self.assertIn('"deny"', output.getvalue())
+            self.assertIn("[gate-failed]", output.getvalue())
 
     def test_symlink_tool_path_outside_the_project_is_flagged(self):
         (self.project / "src").mkdir()

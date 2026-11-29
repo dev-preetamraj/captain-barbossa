@@ -1,5 +1,6 @@
 """Explicit assignment state and acknowledged delivery, local to one session."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -701,29 +702,74 @@ def receipt(session_directory, crew_id, ids, started=False):
     blocking Stop). Its event precedes this receipt, so the log after landing cannot show it.
     """
     directory = mail_dir(session_directory, crew_id)
-    receipts = {}
+    named = set()
     with lock(session_directory / "protocol.lock"):
         for message_id in ids:
             path = directory / f"{message_id}.json"
             message = read_json(path)
             if message["state"] == "queued":
-                message["state"] = "read"
-                message["read_at"] = time.time()
+                events = f"{crew_id}-{message.get('incarnation_id')}.jsonl"
+                # Kept with the read itself, so a repair mirrors this landing, never its own.
+                message.update(
+                    state="read",
+                    read_at=time.time(),
+                    landed=landing(session_directory / "events" / events),
+                    activated=started,
+                )
                 write_json(path, message)
-                receipts.setdefault(message.get("assignment_id"), []).append(message_id)
-    # checkpoint takes protocol.lock too, so mirror the receipt after the mail writes, like bounce.
-    if receipts:
+            elif message["state"] == "read" and started and not message.get("activated"):
+                message["activated"] = True
+                write_json(path, message)
+            if message["state"] == "read":
+                named.add(message.get("assignment_id"))
+    # A receipt that died before its mirror is repaired by any later one, even with no mail.
+    path = session_directory / "protocol.json"
+    if path.exists() and mirror(session_directory, crew_id, read_json(path), named):
+        # checkpoint takes protocol.lock too, so mirror after the mail writes, like bounce.
         with checkpoint(session_directory) as state:
-            for assignment_id, read_ids in receipts.items():
-                assignment = state["assignments"].get(assignment_id)
-                for message in assignment["messages"] if assignment else ():
-                    # A second read finds the mail already off "queued", so nothing to mirror.
-                    if message["id"] in read_ids and message["delivery"] == "sent":
-                        message["delivery"] = "read"
-                        events = f"{crew_id}-{assignment['incarnation_id']}.jsonl"
-                        message.setdefault("landed", landing(session_directory / "events" / events))
-                        if started:
-                            message["activated"] = True
+            mirror(session_directory, crew_id, state, named)
+
+
+def mirror(session_directory, crew_id, state, assignment_ids):
+    """Copy durable mail reads into the still-sent entries of these assignments and the crew's
+    active one; True when anything changed."""
+    changed = False
+    for assignment_id in {*assignment_ids, state.get("active", {}).get(crew_id)}:
+        assignment = state["assignments"].get(assignment_id)
+        if not assignment:
+            continue
+        mail = durably_read(session_directory, crew_id, assignment)
+        for message in assignment["messages"]:
+            record = mail.get(message["id"])
+            if record is None or message["delivery"] != "sent":
+                continue
+            message["delivery"] = "read"
+            # Mail read before landings were kept has no evidence to mirror.
+            if record.get("landed"):
+                message.setdefault("landed", record["landed"])
+            if record.get("activated"):
+                message["activated"] = True
+            changed = True
+    return changed
+
+
+def durably_read(session_directory, crew_id, assignment):
+    """This assignment's mail whose own file records the read, by ID: the receipt's durable
+    half, which holds even when its mirror into the assignment never landed."""
+    directory = mail_dir(session_directory, crew_id)
+    found = {}
+    for message in assignment["messages"]:
+        path = directory / f"{message['id']}.json"
+        if not path.exists():
+            continue
+        mail = read_json(path)
+        if (
+            mail.get("state") == "read"
+            and mail.get("assignment_id") == assignment["id"]
+            and mail.get("incarnation_id") == assignment["incarnation_id"]
+        ):
+            found[message["id"]] = mail
+    return found
 
 
 def landing(events):
@@ -1356,9 +1402,37 @@ def heuristics(crew, assignment):
         return None, exc
 
 
+def recruiting(directory):
+    """Whether a recruiter may still be live. Each holds the crew lock from before it publishes
+    its roster record until it returns, so probe this before rereading the roster."""
+    try:
+        handle = (directory / "crew.lock").open("rb")  # read-only: status creates no state
+    except FileNotFoundError:
+        return False
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+
+def recruit_stopped(crew):
+    """Whether a foreground recruit ended before recording its pane, never one still launching."""
+    if recruiting(crew.session.directory):
+        return False
+    record = read_json(crew.session.meta_path)["crew"].get(crew.crew_id) or {}
+    return (
+        record.get("incarnation_id") == crew.record.get("incarnation_id")
+        and not record.get("pane")
+        and record.get("status") in ("starting", "needs_attention")
+    )
+
+
 def poll(crew, ack=None, modal=True):
     drain(crew)
     paneless = crew.is_background
+    failed = not paneless and not crew.record.get("pane") and recruit_stopped(crew)
     # Every Herdr read happens here, before the lock: a slow read must not hold up other
     # protocol verbs. Status is read every tick; the screen heuristics are throttled and
     # skipped for an agent Herdr confirms gone or a block the captain already has.
@@ -1485,9 +1559,6 @@ def poll(crew, ack=None, modal=True):
                 summary = f"{detail.get('tool_name', 'Approval')} [{code or 'native'}]: {reason}\n{command}"
                 native_status = status
             else:
-                failed = (
-                    not crew.record.get("pane") and crew.record.get("status") == "needs_attention"
-                )
                 attention = (
                     None
                     if paneless or failed or sample[0] is None
@@ -1607,6 +1678,8 @@ def wait(crew, timeout, ack=None):
     returning early costs a whole context.
     """
     for modal in wait_ticks(timeout):
+        # A recruit still launching records its pane later; never poll a stale snapshot.
+        crew.record = read_json(crew.session.meta_path)["crew"].get(crew.crew_id, crew.record)
         response = poll(crew, ack, modal)
         ack = None
         if response["delivery_id"] or response["status"] == "idle":

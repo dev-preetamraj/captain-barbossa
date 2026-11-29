@@ -357,29 +357,50 @@ def _committed(root, paths):
     )
 
 
+def _bits(parent, name):
+    try:
+        return stat.S_IMODE(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode)
+    except FileNotFoundError:
+        return None
+
+
+def _mode(bits, executable):
+    """The replacement's permissions: the destination's own read/write bits, with execute
+    following the result's Git mode wherever read is set; a new file gets what open() would."""
+    if bits is None:
+        umask = os.umask(0)
+        os.umask(umask)
+        return (0o777 if executable else 0o666) & ~umask
+    bits &= 0o666
+    return bits | (bits & 0o444) >> 2 if executable else bits
+
+
 def _write(root, value, expected, payload):
     """Replace one file atomically, rechecking its preimage right before the swap."""
     with _parent(root, value, create=payload is not None) as (fd, name):
+        bits = _bits(fd, name)
         if _at(fd, name) != expected:
             raise CaptainError(f"[transfer-overlap] Destination changed during transfer: {value}")
         if payload is None:
             os.unlink(name, dir_fd=fd)
         else:
             temp = f".{name}.captain-{uuid.uuid4().hex}"
-            mode = 0o755 if payload["mode"] == "100755" else 0o644
+            # Private until the swap; the final mode is set on the open fd right before it.
             out = os.open(
-                temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=fd
+                temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd
             )
             try:
                 with os.fdopen(out, "wb") as file:
                     file.write(base64.b64decode(payload["content"]))
                     file.flush()
                     os.fsync(file.fileno())
-                if _at(fd, name) != expected:
-                    raise CaptainError(
-                        f"[transfer-overlap] Destination changed during transfer: {value}"
-                    )
-                os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
+                    # A permission change counts as a change: never undo a concurrent chmod.
+                    if _at(fd, name) != expected or _bits(fd, name) != bits:
+                        raise CaptainError(
+                            f"[transfer-overlap] Destination changed during transfer: {value}"
+                        )
+                    os.fchmod(file.fileno(), _mode(bits, payload["mode"] == "100755"))
+                    os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
             except BaseException:
                 try:
                     os.unlink(temp, dir_fd=fd)

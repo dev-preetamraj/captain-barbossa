@@ -69,6 +69,39 @@ class DismissMailTests(SessionCase):
         self.assertEqual(mail["state"], "bounced")
         self.assertIn("dismiss", mail["reason"].lower())
 
+    def inbox(self):
+        env = {"CAPTAIN_ROLE": "crew", "CAPTAIN_CREW": "jack", "CAPTAIN_INCARNATION": "first"}
+        args = SimpleNamespace(session=self.current.meta["id"], name="Jack")
+        with patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()) as output:
+            cli.print_inbox(args, self.pane, self.project)
+        return output.getvalue()
+
+    def test_a_read_receipt_whose_mirror_was_lost_still_keeps_the_report_safeguard(self):
+        with patch.object(Pane, "nudge_block", return_value="agent not idle"):
+            message_id = protocol.deliver(self.crew, "original", initial=True)
+        with (
+            patch.object(protocol, "checkpoint", side_effect=SystemExit("receipt killed")),
+            self.assertRaises(SystemExit),
+        ):
+            self.inbox()
+        landed = self.mail(message_id)["landed"]
+        message = lambda: protocol.active_assignment(self.crew)["messages"][0]  # noqa: E731
+        self.assertEqual(message()["delivery"], "sent")
+        with self.assertRaisesRegex(runtime.CaptainError, "no done report"):
+            self.dismiss()
+        # A later turn's evidence must stay after the landing the repair mirrors.
+        self.crew.events.parent.mkdir(parents=True, exist_ok=True)
+        self.crew.events.write_text('{"type": "agent-turn-complete"}\n')
+        self.assertEqual(self.inbox().strip(), "No mail.")
+        self.assertEqual(message()["delivery"], "read")
+        self.assertEqual(message()["landed"], landed)
+        # Read evidence binds to the incarnation that owns the assignment.
+        mail = self.mail(message_id)
+        mail["incarnation_id"] = "other"
+        store.write_json(protocol.mail_dir(self.directory, "jack") / f"{message_id}.json", mail)
+        assignment = protocol.active_assignment(self.crew)
+        self.assertEqual(protocol.durably_read(self.directory, "jack", assignment), {})
+
     def test_dismiss_close_failure_preserves_queued_mail(self):
         with patch.object(Pane, "nudge_block", return_value="agent not idle"):
             message_id = protocol.deliver(self.crew, "original", initial=True)

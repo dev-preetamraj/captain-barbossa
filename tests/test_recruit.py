@@ -140,6 +140,82 @@ class RecruitTests(SessionCase):
         self.assertFalse(Crew.name_reserved(current, "jack"))
         herdr.assert_not_called()
 
+    def test_interrupted_foreground_recruit_stays_on_the_roster_until_dismissed(self):
+        from captain_barbossa import protocol
+
+        def recruit(module, name):
+            args = self.args(
+                "crew", "jack", "--agent", "codex", "--task", "edit src", "--owns", "src",
+                "--allow", "edit", "--checkout", "shared", "--placement", "tab",
+            )  # fmt: skip
+            with (
+                patch.object(agents, "executable", return_value="/bin/codex"),
+                patch.object(runtime, "herdr", side_effect=pane_stub({})),
+                patch.object(module, name, side_effect=SystemExit("recruiter killed")),
+                self.assertRaises(SystemExit),
+            ):
+                agents.create_crew(args, self.pane, self.project)
+            return store.read_json(self.directory / "session.json")["crew"]["jack"]
+
+        def dismiss():
+            with patch.object(runtime, "herdr", return_value={}):
+                agents.dismiss_crew(self.args("dismiss", "jack"), self.pane, self.project)
+
+        def wait(*name):
+            with (
+                patch.object(runtime, "herdr", side_effect=runtime.CaptainError("pane_not_found")),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+            ):
+                agents.wait_crew(
+                    self.args("wait", *(name or ["--all"]), "--timeout", "0", "--json"),
+                    self.pane,
+                    self.project,
+                )
+            return json.loads(output.getvalue())
+
+        recruiter = lambda: store.lock(self.directory / "crew.lock")  # noqa: E731
+        # Killed before begin: published, reported as unreserved, and retired by dismiss.
+        record = recruit(protocol, "begin")
+        self.assertEqual(record["status"], "starting")
+        current = sessions.Session(self.directory, store.read_json(self.directory / "session.json"))
+        self.assertTrue(agents.unreserved(Crew("jack", record, current)))
+        with recruiter():  # a recruiter still holding the crew lock is launching, not failed
+            self.assertEqual(wait()["deliveries"], [])
+        self.assertIn("[recruit-start]", wait()["deliveries"][0]["summary"])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            agents.status_crew(self.args("status"), self.pane, self.project)
+        self.assertIn("[recruit-start]", output.getvalue())
+        dismiss()
+        # Killed after begin: wait reports it once no recruiter is live, and dismiss releases it.
+        record = recruit(protocol, "outside_dirs")
+        assignment = protocol.active_assignment(Crew("jack", record, current))
+        self.assertEqual(assignment["incarnation_id"], record["incarnation_id"])
+        with recruiter():
+            self.assertEqual(wait("jack")["status"], "timeout")
+            self.assertEqual(wait()["deliveries"], [])
+        response = wait("jack")
+        self.assertEqual(response["status"], "error")
+        self.assertIn("startup failed", response["summary"])
+        dismiss()
+        self.assertEqual(protocol.active_assignment(Crew("jack", record, current))["state"], "done")
+
+    def test_ordinary_begin_failure_records_the_error_and_frees_the_name(self):
+        args = self.args(
+            "crew", "jack", "--agent", "codex", "--task", "edit {{path}}", "--checkout",
+            "shared", "--placement", "tab",
+        )  # fmt: skip
+        with (
+            patch.object(agents, "executable", return_value="/bin/codex"),
+            patch.object(runtime, "herdr", side_effect=pane_stub({})) as herdr,
+            self.assertRaisesRegex(runtime.CaptainError, "placeholder"),
+        ):
+            agents.create_crew(args, self.pane, self.project)
+        current = sessions.Session(self.directory, store.read_json(self.directory / "session.json"))
+        self.assertEqual(current.meta["crew"]["jack"]["status"], "dismissed")
+        self.assertIn("placeholder", current.meta["crew"]["jack"]["startup_error"])
+        self.assertFalse(Crew.name_reserved(current, "jack"))
+        self.assertNotIn(("tab", "create"), [call.args[:2] for call in herdr.call_args_list])
+
     def test_crew_name_is_case_insensitive_and_refusals_are_distinct(self):
         self.meta["crew"] = {"jack": {"id": "jack", "name": "Jack", "agent": "c-jack"}}
         store.write_json(self.directory / "session.json", self.meta)
