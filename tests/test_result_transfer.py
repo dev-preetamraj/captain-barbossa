@@ -2,6 +2,7 @@
 
 import base64
 import os
+import stat
 import subprocess
 import unittest
 import uuid
@@ -136,6 +137,61 @@ class ResultTransferTests(SessionCase):
         self.assertEqual(staged, ["unrelated"])
         self.assertEqual(results.preview(self.session, manifest["id"])["observed_state"], "applied")
         self.assertEqual(results.apply(self.session, manifest["id"]), receipt)
+
+    def test_apply_keeps_destination_permissions_and_follows_the_executable_change(self):
+        (self.project / "file").chmod(0o600)
+        (self.project / "unrelated").chmod(0o640)
+        (self.checkout / "file").write_text("crew\n")
+        (self.checkout / "unrelated").write_text("crew\n")
+        (self.checkout / "unrelated").chmod(0o755)
+        (self.checkout / "new").write_text("new\n")
+        (self.checkout / "new").chmod(0o755)
+        manifest = self.collect(["file", "unrelated", "new"])
+        temps = []
+        real_open = os.open
+
+        def record(path, flags, mode=0o777, *, dir_fd=None):
+            if ".captain-" in str(path):
+                temps.append(mode)
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+
+        # An execute-denying umask holds for a new executable, as open() would apply it.
+        umask = os.umask(0o033)
+        try:
+            with patch.object(results.os, "open", side_effect=record):
+                self.assertEqual(results.apply(self.session, manifest["id"])["state"], "applied")
+        finally:
+            os.umask(umask)
+        mode = lambda name: (self.project / name).stat().st_mode & 0o7777  # noqa: E731
+        self.assertEqual(mode("file"), 0o600)
+        self.assertEqual(mode("unrelated"), 0o750)
+        self.assertEqual(mode("new"), 0o744)
+        self.assertEqual(set(temps), {0o600})
+
+    def test_a_concurrent_permission_restriction_is_never_undone(self):
+        (self.checkout / "file").write_text("crew\n")
+        manifest = self.collect(["file"])
+        target = self.project / "file"
+        modes = []
+        real_fsync = os.fsync
+
+        def restrict(fd):
+            real_fsync(fd)
+            info = os.fstat(fd)
+            temps = self.project.glob(".file.captain-*")
+            if not modes and any(p.stat().st_ino == info.st_ino for p in temps):
+                modes.append(stat.S_IMODE(info.st_mode))  # the complete temp, still private
+                target.chmod(0o600)
+
+        with (
+            patch.object(results.os, "fsync", side_effect=restrict),
+            self.assertRaisesRegex(CaptainError, "transfer-partial.*changed during transfer"),
+        ):
+            results.apply(self.session, manifest["id"])
+        self.assertEqual(modes, [0o600])
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        self.assertEqual(target.read_text(), "base\n")
+        self.assertEqual([p.name for p in self.project.iterdir() if ".captain-" in p.name], [])
 
     def test_working_file_off_its_base_preimage_refuses_and_records_nothing(self):
         (self.checkout / "file").write_text("crew")

@@ -18,8 +18,12 @@ plain-text refresh loop in a Herdr pane, not a TUI.
 
 ```text
 src/captain_barbossa/
-  cli.py          argparse entry point and dispatch: captain, crew, wait, tell, model,
-                  focus, session, init, status, dashboard, dismiss, relayout, memory, recover
+  __init__.py     package version from installed metadata
+  __main__.py     entry point for python -m captain_barbossa
+  cli.py          argparse entry point and dispatch: launch-plan, inspect, do, quiet,
+                  result, plugin, worktree, crew, wait, tell, inbox, assign, ask, answer,
+                  done, check, grant, model, models, focus, interrupt, session, recover,
+                  update, init, status, dashboard, relayout, dismiss, memory
   launch.py       native captain launch, launch plan, dashboard pane, exit pane cleanup
   agents.py       crew recruitment and create/wait/tell/model/focus/status/dismiss
   instructions.py role instructions and per-provider native CLI arguments
@@ -41,6 +45,7 @@ src/captain_barbossa/
   pane.py         native agent terminal interaction and pane parsing
   protocol.py     assignment state, crew mail (enqueue/unread/mark_read/bounce), wait polling
   inspection.py   the `inspect` command: local file, state and Git reads
+  do.py           `captain do` Git writes and Makefile targets, `captain quiet` headless turns
   safe_read.py    bounded no-follow file reads and hardened read-only Git
   recovery.py     read-only memory, assignment and pending-delivery digest for `recover`
   store.py        state and temp roots, storage dirs, atomic JSON read/write, locks

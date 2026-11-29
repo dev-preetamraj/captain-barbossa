@@ -210,6 +210,8 @@ def permission_decision(events_path, event, reuse=None):
         if refusal := plugin_denial(events_path, event, meta):
             return refusal
         directory, _, assignment = crew_for_events(events_path)
+        if not assignment:
+            return Decision("action-not-granted")
         # Local, like this module's other upper imports: each hook is a fresh process.
         from .execution import root
         from .protocol import protected_paths
@@ -226,13 +228,16 @@ def permission_decision(events_path, event, reuse=None):
             return Decision("unparsed")
         if not isinstance(inputs, dict) or not Path(cwd).is_absolute():
             return Decision("unparsed")
-        call = native_call(provider, tool, inputs)
+        try:
+            call = native_call(provider, tool, inputs)
+        except ValueError:
+            return Decision("unparsed")
         tool, paths, command, argv, deletes, creates, replaces = call
         if None in paths:
             return Decision("flagged-boundary")  # a path spelling the provider resolves elsewhere
         if any(not isinstance(path, str) or not path for path in (*paths, *deletes)):
             return Decision("unparsed")
-        if not assignment or assignment["state"] == "done":
+        if assignment["state"] == "done":
             return Decision("action-not-granted")
         bound = assignment["id"]
         if (reuse or {}).get("code") == "captain-grant" and reuse.get("assignment") == bound:
@@ -269,8 +274,9 @@ def permission_decision(events_path, event, reuse=None):
             if new:
                 note_creating(directory, bound, event.get("tool_use_id"), new)
         return replace(decision, assignment=bound)
-    except (CaptainError, OSError, ValueError, KeyError, StopIteration, TypeError):
-        return Decision("unparsed")
+    except Exception:
+        # Unreadable state or a broken policy fails closed, never to the native mode.
+        return Decision("gate-failed")
 
 
 def recoverable(root, path):
@@ -515,6 +521,20 @@ def environment_events():
     return current.events(f"{crew_id}-{incarnation}")
 
 
+class Unverified(CaptainError):
+    """The hook's crew identity could not be bound to the current roster."""
+
+
+def crew_hook(events_path):
+    """Whether a gate hook belongs to a managed crew, from its launch shape alone, so an
+    unreadable roster cannot make it look unmanaged. Codex installs gate hooks only for crew,
+    and a launch gates every events file but the captain's (`instructions.native_args`)."""
+    if events_path == "--environment":
+        return True
+    path = Path(events_path)
+    return path.stem != "captain" and path.parent.name == "events"
+
+
 def append_event(args=None):
     """Native hooks supply JSON on stdin (Claude) or as the last argument (Codex).
 
@@ -522,22 +542,42 @@ def append_event(args=None):
     pre-0.30 `-c` hook that old sessions still run.
     """
     args = sys.argv[1:] if args is None else args
-    events_path = args[0]
-    if events_path == "--environment":
-        try:
-            events_path = environment_events()
-        except (CaptainError, OSError, ValueError, KeyError, TypeError):
-            return
     event = json.loads(args[1]) if len(args) > 1 else json.load(sys.stdin)
     if not isinstance(event, dict):
         return
+    hook = event.get("hook_event_name")
+    if hook not in GATE_HOOKS or not crew_hook(args[0]):
+        try:
+            record_event(args[0], event)
+        except Unverified:
+            pass
+        return
+    # A crew gate hook always answers: an unverified identity, a failed evaluation or a
+    # lost audit line denies instead of leaving the call to the native permission mode.
+    try:
+        record_event(args[0], event)
+    except Exception:
+        print(json.dumps(permission_output(Decision("gate-failed"), hook)))
+        sys.stdout.flush()
+
+
+def record_event(events_path, event):
+    """Append one hook event and answer it; Unverified when its crew identity is not bound."""
+    if events_path == "--environment":
+        try:
+            events_path = environment_events()
+        except (CaptainError, OSError, ValueError, KeyError, TypeError) as exc:
+            raise Unverified("Unresolved crew hook identity.") from exc
     event.setdefault("timestamp", datetime.now(timezone.utc).isoformat())
     try:
         incarnation = event_incarnation(Path(events_path))
-    except CaptainError:
-        return
+    except CaptainError as exc:
+        raise Unverified(str(exc)) from exc
     if incarnation and event.get("incarnation_id", incarnation) != incarnation:
-        return
+        raise Unverified("Stale crew incarnation.")
+    if incarnation is None and event.get("hook_event_name") in GATE_HOOKS:
+        if crew_hook(events_path):
+            raise Unverified("Crew hook has no incarnation.")
     provider = "claude" if "hook_event_name" in event else "codex"
     managed_provider = bool(incarnation)
     if Path(events_path).stem == "captain":
@@ -572,13 +612,13 @@ def append_event(args=None):
         if incarnation:
             try:
                 current = event_incarnation(Path(events_path))
-            except CaptainError:
-                return
+            except CaptainError as exc:
+                raise Unverified(str(exc)) from exc
             if current != incarnation:
-                return
+                raise Unverified("Stale crew incarnation.")
             seq = max((r["seq"] for r in records if type(r.get("seq")) is int), default=0)
             if "seq" in event and (type(event["seq"]) is not int or event["seq"] <= seq):
-                return
+                raise Unverified("Replayed crew hook event.")
             event["incarnation_id"] = incarnation
             event["seq"] = event.get("seq", seq + 1)
         kind = event.get("hook_event_name")
@@ -622,7 +662,7 @@ def append_event(args=None):
     if incarnation:
         try:
             native_history.observe(crew, event)
-        except (CaptainError, OSError, ValueError, TypeError) as exc:
+        except Exception as exc:  # an observation never decides or blocks the answer
             print(
                 f"captain: native history observation retained for review: {exc}", file=sys.stderr
             )
@@ -661,6 +701,8 @@ def deliver_mail(events_path, hook):
         reason = stop_reason(events_path) if hook == "Stop" else None
         if reason:
             print(json.dumps({"decision": "block", "reason": reason}))
+            sys.stdout.flush()
+        receipt_for(events_path, [])  # still repairs a receipt whose mirror was lost
         return
     payload = {"hookSpecificOutput": {"hookEventName": hook, "additionalContext": body}}
     if hook == "Stop":

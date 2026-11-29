@@ -34,6 +34,10 @@ REASONS = {
         Verdict.DENY,
         "the assignment does not grant this action; run captain ask if the work needs it",
     ),
+    "gate-failed": (
+        Verdict.DENY,
+        "captain could not verify this crew or evaluate the request; run captain ask",
+    ),
     "unknown-tool": (Verdict.DEFER, "the tool has no policy"),
     "unparsed": (Verdict.DEFER, "the request is empty or the shell text does not lex"),
     "unsupported-syntax": (

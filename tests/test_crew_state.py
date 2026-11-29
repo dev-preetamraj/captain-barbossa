@@ -204,12 +204,16 @@ class CrewStateTests(unittest.TestCase):
         with self.assertRaisesRegex(CaptainError, "Stale crew incarnation"):
             events.crew_for_events(self.crew.events.parent / "will-old.jsonl")
 
-    def test_only_a_background_crew_without_its_own_assignment_is_unreserved(self):
+    def test_only_a_starting_or_background_crew_without_its_own_assignment_is_unreserved(self):
         self.assertFalse(unreserved(self.crew))
         self.record["execution"] = "background"
         self.assertFalse(unreserved(self.crew))
         self.assignment["incarnation_id"] = "older"
         self.save_assignment()
+        self.assertTrue(unreserved(self.crew))
+        del self.record["execution"]
+        self.assertFalse(unreserved(self.crew))
+        self.record["status"] = "starting"
         self.assertTrue(unreserved(self.crew))
         (self.directory / "protocol.json").unlink()
         self.assertTrue(unreserved(self.crew))

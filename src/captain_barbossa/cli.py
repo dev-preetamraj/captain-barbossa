@@ -420,6 +420,7 @@ def print_inbox(args, pane, project):
     body, message_ids = mail_context(crew.events)
     if body is None:
         print("No mail.")
+        receipt_for(crew.events, [])  # still repairs a receipt whose mirror was lost
         return
     print(body)
     sys.stdout.flush()

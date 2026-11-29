@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from captain_barbossa import cli, eventlog, events, protocol, sessions, store
 from captain_barbossa.crew import Crew
+from captain_barbossa.pane import Pane
 from tests.home_isolation import SessionCase
 
 
@@ -125,6 +126,30 @@ class StopHookTests(SessionCase):
             printed = self.hook({"hook_event_name": "UserPromptSubmit"})
         self.assertIn("do the thing", printed)
         self.assertEqual(len(self.still_queued()), 1)
+
+    def test_a_lost_receipt_mirror_is_repaired_by_the_next_hook_without_redelivery(self):
+        with (
+            patch.object(Pane, "nudge_block", return_value="agent not idle", create=True),
+            patch.object(Pane, "nudge", create=True),
+        ):
+            protocol.deliver(self.crew, "do the thing", assignment_id=self.assignment["id"])
+        message = lambda: protocol.active_assignment(self.crew)["messages"][-1]  # noqa: E731
+        with (
+            patch.object(protocol, "checkpoint", side_effect=SystemExit("receipt killed")),
+            self.assertRaises(SystemExit),
+        ):
+            self.hook({"hook_event_name": "UserPromptSubmit"})
+        self.assertEqual(message()["delivery"], "sent")
+        self.assertEqual(self.still_queued(), [])
+        landed = store.read_json(
+            protocol.mail_dir(self.current.directory, "jack") / f"{message()['id']}.json"
+        )["landed"]
+        printed = self.hook({"hook_event_name": "SessionStart"})
+        self.assertNotIn("do the thing", printed)
+        self.assertEqual(message()["delivery"], "read")
+        # The original landing and the turn its hook started, not the retry's.
+        self.assertEqual(message()["landed"], landed)
+        self.assertTrue(message()["activated"])
 
     def test_mail_arriving_during_output_is_not_receipted(self):
         for source in ("hook", "inbox"):
