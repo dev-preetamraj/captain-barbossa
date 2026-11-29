@@ -27,6 +27,7 @@ from . import (
     runtime,
     worktrees,
 )
+from .codex_protocol import MIN_VERSION as CODEX_PROTOCOL_MIN_VERSION
 from .crew import Crew, CrewState
 from .dashboard import dashboard_pane, renest_dashboard
 from .memory import add_memory, truncate_label
@@ -398,10 +399,9 @@ def never_read(crew, assignment):
 
 def dismiss_blocker(crew, assignment, project, confirmed=False, *, allow_unreported=False):
     """Name the one thing that actually holds the dismissal, not both at once."""
-    if never_read(crew, assignment):
-        # A launch that failed before its first delivery, or mail the crew never read:
-        # nothing reached it, so there is nothing to report and no crew process alive to
-        # run done. Refusing here would reserve the name forever.
+    if never_read(crew, assignment) and (not crew.is_protocol or allow_unreported):
+        # A failed launch can have nothing to report; unread protocol mail alone
+        # does not prove that a live owner is unable to report.
         return
     if assignment["state"] != "done" and not allow_unreported:
         raise CaptainError(
@@ -429,10 +429,12 @@ def dismiss_blocker(crew, assignment, project, confirmed=False, *, allow_unrepor
 
 
 def dismiss_gone(crew):
+    if crew.is_protocol:
+        # Owner exit waives the report, not the managed shutdown proof needed to retire.
+        return protocol.owner_gone(crew) in (*protocol_state.TERMINAL, "lost")
     if retirement.gone(crew):
         return True
-    # A protocol crew's pane is only its viewer, whose absence proves nothing.
-    if crew.is_background or crew.is_protocol or not crew.record.get("pane"):
+    if crew.is_background or not crew.record.get("pane"):
         return False
     try:
         runtime.herdr("pane", "get", crew.record["pane"], timeout=5)
@@ -479,7 +481,11 @@ def dismiss_crew(args, pane, project):
                 # Same question the blocker asks: an assignment nothing reached must not keep
                 # its paths reserved by lingering in "working" after the crew is gone.
                 undelivered = never_read(crew, assignment)
-                if assignment["state"] != "done" and not undelivered and not dead_workspace:
+                if (
+                    assignment["state"] != "done"
+                    and (crew.is_protocol or not undelivered)
+                    and not dead_workspace
+                ):
                     gone = dismiss_gone(crew)
                 dismiss_blocker(
                     crew,
@@ -539,7 +545,9 @@ def dismiss_crew(args, pane, project):
                 assignment = protocol.active(state, crew)
                 if assignment["state"] != "done":
                     unreported = (
-                        "Dismissed without a report: crew pane or process is gone."
+                        "Dismissed without a report: protocol owner has exited."
+                        if gone and crew.is_protocol
+                        else "Dismissed without a report: crew pane or process is gone."
                         if gone
                         else "Dismissed after Herdr workspace disappeared."
                         if dead_workspace
@@ -810,7 +818,7 @@ def native_version(binary):
 
 
 def launch_protocol(
-    crew, current, project, pane, board, rec, binary, model, assignment, task, context
+    crew, current, project, pane, board, rec, binary, model, assignment, task, context, *, version
 ):
     """A claude or codex crew driven by a captain-owned process over the native's own
     protocol. Its pane only shows the conversation: a viewer that fails to open costs the
@@ -853,7 +861,7 @@ def launch_protocol(
         launch = {
             "provider": provider,
             "binary": binary,
-            "version": native_version(binary),
+            "version": version,
             "model": model,
             "native_id": native_id,
             "options": instructions.protocol_options(
@@ -1114,10 +1122,22 @@ def create_crew(args, pane, project):
         if paneless:
             launch_background(crew, current, project, provider, binary, model, args, plugin_context)
             return
+        use_protocol = protocol_transport(provider, managed)
+        version = native_version(binary) if use_protocol and provider != "pi" else None
+        if use_protocol and provider == "codex":
+            found = re.search(r"\d+\.\d+\.\d+", version)
+            if found and tuple(map(int, found.group().split("."))) < CODEX_PROTOCOL_MIN_VERSION:
+                floor = ".".join(map(str, CODEX_PROTOCOL_MIN_VERSION))
+                print(
+                    f"captain: {version} is below the protocol minimum ({floor}); "
+                    f"{display_name} falls back to pane crew.",
+                    file=sys.stderr,
+                )
+                use_protocol = False
         # Published before begin reserves anything, as for background: a recruiter that dies
         # later leaves a record status reports, wait reconciles and dismiss retires.
         crew.record.update(provider=provider, task=args.task, status="starting")
-        if protocol_transport(provider, managed):
+        if use_protocol:
             crew.record["execution"] = "protocol"
         meta["crew"][name] = crew.record
         write_json(current.meta_path, meta)
@@ -1140,6 +1160,7 @@ def create_crew(args, pane, project):
                 assignment,
                 args.task,
                 plugin_context,
+                version=version,
             )
             return
         try:

@@ -354,19 +354,22 @@ def validate_actor(crew, args):
 
 
 def check_action(assignment, project, action, paths, held=lambda paths: False):
-    if assignment["state"] == "done":
-        raise CaptainError("Assignment is already done.")
-    if action not in assignment["actions"]:
+    completed = assignment["state"] == "done"
+    actions = ("read", "search", "test", "edit", "format") if completed else assignment["actions"]
+    if action not in actions:
         raise CaptainError(f"[action-not-granted] Action {action!r} was not granted.")
     if action in WRITE_ACTIONS:
         if not paths:
             raise CaptainError("This action requires explicit owned paths.")
         for path in owned_paths(project, paths):
+            if completed and held([path]):
+                raise CaptainError(f"[flagged-crew] Path is owned by another crew: {path}")
             if any(Path(path).is_relative_to(Path(owner)) for owner in assignment["paths"]):
                 continue
             # The edit hook auto-claims unowned, unprotected checkout files.
             if (
                 action == "edit"
+                and not completed
                 and not Path(path).is_absolute()
                 and not protected(Path(path).parts)
             ):
@@ -490,8 +493,6 @@ def change(crew, args, project):
                 ),
             )
             return {"assignment_id": assignment["id"], "allowed": True}
-        if assignment["state"] == "done":
-            raise CaptainError("Assignment is already done.")
         if args.command == "ask":
             check_text(args.question, "question")
             if assignment["question"]:
@@ -504,9 +505,12 @@ def change(crew, args, project):
                 "escalated": False,
             }
             assignment["question"] = question
-            assignment["state"] = "asked"
+            if assignment["state"] != "done":
+                assignment["state"] = "asked"
             notice(assignment, "asked", f"{question['id']}: {args.question}")
             return {"assignment_id": assignment["id"], "question_id": question["id"]}
+        if assignment["state"] == "done":
+            raise CaptainError("Assignment is already done.")
         if assignment["question"]:
             raise CaptainError("Answer the pending question before done.")
         if any(message["delivery"] == "prepared" for message in assignment["messages"]):
@@ -1264,7 +1268,7 @@ def deliver(
             ):
                 raise CaptainError("[message-id-conflict] Message ID has different content.")
         else:
-            if assignment["state"] == "done":
+            if assignment["state"] == "done" and not question_id:
                 raise CaptainError("Assignment is done; use assign with an explicit handoff.")
             question = assignment["question"]
             if question and question_id != question["id"]:
@@ -1301,7 +1305,8 @@ def mark_sent(assignment, message):
     question = assignment["question"]
     if question and question["id"] == message["question_id"]:
         assignment["question"] = None
-        assignment["state"] = "working"
+        if assignment["state"] != "done":
+            assignment["state"] = "working"
 
 
 def result(crew, assignment, status, summary="", delivery_id=None):

@@ -1,6 +1,4 @@
-"""Recruiting a claude or codex crew starts a protocol owner, hands it the task as one
-submit command and opens a read-only viewer pane; nothing is typed into a pane. The
-[crew] transport = "pane" switch falls back to pane crew."""
+"""Protocol crew recruitment, pane fallback, and dismissal after owner exit."""
 
 import contextlib
 import io
@@ -14,6 +12,8 @@ from captain_barbossa import (
     agents,
     cli,
     config,
+    lifetime,
+    protocol,
     protocol_owner,
     protocol_state,
     runtime,
@@ -21,6 +21,7 @@ from captain_barbossa import (
     store,
 )
 from captain_barbossa.crew import Crew
+from captain_barbossa.pane import Pane
 
 VERSIONS = {"codex": "codex-cli 0.172.0", "claude": "2.1.332 (Claude Code)", "pi": "0.73.0"}
 
@@ -31,7 +32,8 @@ class ProtocolCrewRecruitTests(SessionCase):
         self.enterContext(patch.dict(os.environ, HERDR))
         self.directory, self.meta = sessions.session(self.project, self.pane, create=True)
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.owner = self.enterContext(contextlib.ExitStack())
         self.calls = []
 
     def herdr(self, *call, **kwargs):
@@ -42,7 +44,7 @@ class ProtocolCrewRecruitTests(SessionCase):
             return {"pane": {"pane_id": "w1:p9", "tab_id": "w1:t1", "terminal_id": "term"}}
         return {}
 
-    def recruit(self, provider):
+    def recruit(self, provider, *, version=None, use_protocol=True):
         args = cli.parser().parse_args(
             [
                 "--session",
@@ -67,19 +69,54 @@ class ProtocolCrewRecruitTests(SessionCase):
 
         # A real owner holds its lock from the claim on; the claim is when start returns.
         def claim(base):
-            self.enterContext(store.lock(protocol_state.paths(base)["owner_lock"]))
+            self.owner.enter_context(store.lock(protocol_state.paths(base)["owner_lock"]))
 
         with (
             patch.object(agents, "executable", return_value=f"/bin/{provider}"),
-            patch.object(agents, "native_version", return_value=VERSIONS[provider]),
+            patch.object(
+                agents, "native_version", return_value=version or VERSIONS[provider]
+            ) as probe,
             patch.object(protocol_owner, "start", side_effect=claim) as start,
             patch.object(runtime, "herdr", side_effect=self.herdr),
+            patch.object(Pane, "wait_for_crew", return_value="idle") as pane_start,
         ):
             agents.create_crew(args, self.pane, self.project)
+        if provider != "pi":
+            probe.assert_called_once_with(f"/bin/{provider}")
         current = sessions.Session(self.directory, store.read_json(self.directory / "session.json"))
         crew = Crew("jack", current.meta["crew"]["jack"], current)
-        start.assert_called_once_with(crew.protocol_base)
+        if use_protocol:
+            start.assert_called_once_with(crew.protocol_base)
+            pane_start.assert_not_called()
+        else:
+            start.assert_not_called()
+            pane_start.assert_called_once_with(crew.record["pane"], provider)
         return crew
+
+    def consume_initial_mail(self, crew):
+        files = protocol_state.paths(crew.protocol_base)
+        [command] = files["commands"].glob("*.json")
+        line = protocol_state.encode(
+            {"n": 1, "kind": "consumed", "command": store.read_json(command)["id"]}
+        )
+        protocol_state.append(files["journal"], line, protocol_state.JOURNAL_LIMIT)
+
+    def dismiss(self):
+        args = cli.parser().parse_args(["--session", self.meta["id"], "dismiss", "jack"])
+        with patch.object(runtime, "herdr", side_effect=self.herdr):
+            agents.dismiss_crew(args, self.pane, self.project)
+
+    def assert_dismissed_after_owner_exit(self, crew, owner_state):
+        response = protocol.wait(crew, 0)
+        self.assertEqual(response["status"], "error")
+        self.assertIn("[protocol-exit]", response["summary"])
+        self.assertIn(owner_state, response["summary"])
+        self.dismiss()  # no report, no ack of the exit notice, and no --force
+        self.assertIn(("pane", "close", crew.record["pane"]), self.calls)
+        assignment = protocol.active_assignment(crew)
+        self.assertEqual((assignment["state"], assignment["outcome"]), ("done", "lost"))
+        record = store.read_json(crew.session.meta_path)["crew"]["jack"]
+        self.assertEqual(record["status"], "dismissed")
 
     def test_codex_crew_runs_through_its_owner_with_a_viewer_pane(self):
         crew = self.recruit("codex")
@@ -99,6 +136,60 @@ class ProtocolCrewRecruitTests(SessionCase):
             call for call in self.calls if call[0] == "agent" or call[:2] == ("pane", "send-text")
         ]
         self.assertEqual(typed, [])
+
+    def test_old_codex_recruits_in_its_native_pane_and_explains_fallback(self):
+        crew = self.recruit("codex", version="codex-cli 0.171.9", use_protocol=False)
+        self.assertFalse(crew.is_protocol)
+        self.assertFalse(crew.protocol_base.exists())
+        self.assertEqual(crew.record["status"], "started")
+        self.assertIn(("pane", "run", "w1:p9", '/bin/sh "$CAPTAIN_CREW_LAUNCHER"'), self.calls)
+        output = self.stderr.getvalue()
+        self.assertIn("codex-cli 0.171.9 is below the protocol minimum (0.172.0)", output)
+        self.assertIn("Jack falls back to pane crew", output)
+
+    def test_failed_owner_can_be_dismissed_without_a_report(self):
+        crew = self.recruit("codex")
+        self.consume_initial_mail(crew)
+        protocol_state.update_launch(crew.protocol_base, state="failed")
+        self.owner.close()
+        self.assert_dismissed_after_owner_exit(crew, "failed")
+
+    def lose_owner(self):
+        crew = self.recruit("codex")
+        self.consume_initial_mail(crew)
+        self.owner.close()
+        ref = crew.record["lifetime_id"]
+        record = lifetime.read(crew.session, ref)
+        store.write_json(
+            self.directory / "lifetimes" / f"{ref}.json",
+            {**record, "state": "claimed", "group": 12345},
+        )
+        return crew
+
+    def test_lost_owner_can_be_dismissed_after_its_group_is_gone(self):
+        crew = self.lose_owner()
+        with patch.object(lifetime.os, "killpg", side_effect=ProcessLookupError):
+            self.assert_dismissed_after_owner_exit(crew, "lost")
+
+    def test_lost_owner_does_not_bypass_group_shutdown_proof(self):
+        crew = self.lose_owner()
+        with (
+            patch.object(lifetime.os, "killpg", return_value=None),
+            self.assertRaisesRegex(runtime.CaptainError, "cleanup-pending"),
+        ):
+            self.dismiss()
+        self.assertNotEqual(protocol.active_assignment(crew)["state"], "done")
+        self.assertNotIn(("pane", "close", crew.record["pane"]), self.calls)
+
+    def test_live_owner_requires_a_report_even_if_mail_is_unread(self):
+        crew = self.recruit("codex")
+        with self.assertRaisesRegex(runtime.CaptainError, "no done report"):
+            self.dismiss()
+        self.consume_initial_mail(crew)
+        with self.assertRaisesRegex(runtime.CaptainError, "no done report"):
+            self.dismiss()
+        self.assertNotIn(("pane", "close", crew.record["pane"]), self.calls)
+        self.assertFalse(lifetime.read(crew.session, crew.record["lifetime_id"])["revoked"])
 
     def test_retained_claude_protocol_pins_history_and_keeps_its_gate(self):
         # Dormant adapter coverage; normal recruitment now selects the native pane.

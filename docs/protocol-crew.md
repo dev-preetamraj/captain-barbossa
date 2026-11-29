@@ -82,7 +82,9 @@ reconcile recorded native evidence, report unknown outcome and ask the captain.
 Completed-history resume is proven; safe in-flight reconciliation is a release test.
 No exactly-once claim across the write-to-child/crash window.
 
-Dismiss retains `dismiss_blocker` checks for reports and unserved mail, revokes new
+Dismiss retains `dismiss_blocker` checks for reports and unserved mail for a live
+owner: a report or `--force` is required. A lost or failed owner needs neither a
+report nor `--force`, but shutdown must still be verified. Dismiss revokes new
 commands, interrupts, shuts down the entire managed group (including background
 tasks), drains bounded output, freezes usage, then runs existing native-history and
 worktree retirement. Failed shutdown leaves cleanup pending. Only then close the
@@ -143,6 +145,12 @@ PreToolUse. Preserve PreToolUse and Stop hooks, validate their availability/trus
 and fail startup closed if required enforcement cannot be established. Never write
 Codex trust storage or silently fall back to a less guarded protocol launch.
 
+Completion ends the assignment, not native-TUI access: reads, tests and protocol
+verbs remain available; edits are limited to last-owned paths not held by another
+live crew. Completion never carries one-shot grants or enables new claims;
+`ask`/answer does not reopen the assignment. Flagged effects, lifetime revocation
+and plugin denials remain enforced.
+
 Claude needs no hidden flag. Verified on 2.1.332: under `claude -p` with
 `--permission-mode default`, the existing PermissionRequest hook allows or denies each
 prompt (a silent hook auto-denies) and no can_use_tool control request ever appears.
@@ -154,6 +162,9 @@ requests map to the same policy with explicit supported decision variants. Unkno
 requests deny; never infer permission from availableDecisions. Denial immediately
 returns control to the model, which must ask the captain; do not park at an approval
 prompt. A grant authorizes a subsequent exact retry, not every request on the thread.
+Retry the granted command verbatim, without wrappers, additions or appended `echo`
+commands. A denied changed command leaves the grant unspent and explains the exact
+retry requirement.
 
 A single tool attempt may traverse PreToolUse, PermissionRequest and an RPC approval.
 Persist the scoped tool/request identity and reuse that attempt's verdict so one
@@ -218,8 +229,8 @@ files; provider crews never edit them concurrently.
    acceptance/file changes, Captain hooks and blocking, stream correlation and
    in-flight recovery. Establish tested version/capability checks, whether the
    PermissionRequest hook alone decides Claude prompts, and hidden flag support only
-   as fallback. Refuse unsupported versions with
-   a precise reason rather than guessing a minimum.
+   as fallback. Codex below 0.172.0 recruits as a pane crew with an explicit
+   fallback message; do not guess protocol support from the older hook floor.
 2. **Shared foundation:** implement durable command/evidence state and guarded
    owner with fake adapters; test launch claim races, stale incarnations, lock
    liveness, owner/captain/viewer death, malformed/oversized output and shutdown.
@@ -346,6 +357,7 @@ closes the guard's lifeline, so the guard kills the group.
   `HERDR_*`, so native hooks cannot report into the captain's pane), delivers the task,
   then opens the viewer in the resolved slot running `protocol_view`. A viewer failure
   only prints a warning. Legacy temporary sessions fall back to pane crew.
+  Codex below 0.172.0 also recruits as a pane crew, and recruit output says so.
 - Mail: `deliver` still enqueues; `ring`/`drain` become `protocol.relay`, which publishes
   one `submit` per unread message (rendered with the identity block), receipts it on
   journal `consumed`, resubmits a `rejected` one up to `RELAY_ATTEMPTS` (3) times, then
@@ -356,7 +368,9 @@ closes the guard's lifeline, so the guard kills the group.
   the body then arrives at the native's next boundary.
 - `wait` reads no Herdr state for protocol crew. A stopped, failed or lost owner of an
   unfinished assignment posts one `[protocol-exit]` error notice; the assignment is
-  never closed as done. `status` and the dashboard use `protocol_state.describe`.
+  never closed as done. A lost or failed owner can be dismissed without a report
+  or `--force`, but only after shutdown is verified; live owners still require a
+  report or `--force`. `status` and the dashboard use `protocol_state.describe`.
 - Approvals: `protocol_owner.decide` turns a Codex approval request into the
   PermissionRequest hook event the crew gate judges (`events.record_event(...,
   reply=False)`), so plugin denials, claims and one-shot grants apply and the audit line
@@ -403,6 +417,18 @@ answers immediately through the existing gate; a user typing in the TUI may answ
 first. This is an explicit user approval, not exclusive owner authority. Conflicting
 simultaneous responses remain untested; server-side PreToolUse still applies when
 hooks are trusted. Do not disable TUI approval input.
+
+Codex footer model: the isolated 0.172.0 native remote-TUI probe in
+`tmp-spike/codex-label/REPORT.md` observed `thread/settings/update` repaint the
+footer from GPT-6.2-Sol to GPT-6.2-Astra immediately, before keyboard input or a
+new turn. Subsequent owner and TUI turns both completed on Astra. The existing
+settings broadcast therefore already reaches the native footer in that setup;
+no extra RPC, simulated keys or TUI restart was needed. The reported stale footer
+in an attached crew remains unreproduced, not a proven universal native limitation.
+Both default-screen and `--no-alt-screen` local PTYs refreshed; switching back to
+Sol during an active turn also repainted the default-screen footer. A live Herdr
+crew and the initial attachment race remain untested by this probe.
+Captain status's native-confirmed model remains preferable to a stale label.
 
 Known gaps for live testing: Codex hook trust under `app-server` has no trust screen
 (hooks must already be trusted from a pane crew; untrusted hooks lose the Stop block and

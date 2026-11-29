@@ -1205,7 +1205,11 @@ class ApprovalHookTests(SessionCase):
                     self.other_writer(["src"])
                 with patch.object(events.lifetime, "revoked", return_value=change == "revoked"):
                     output, event = self.hook("Edit", inputs)
-                self.assertNotEqual(event["approval"]["verdict"], "allow-once")
+                if change == "done":
+                    # Completion keeps uncontested last-owned edits, not a cached grant.
+                    self.assertEqual(event["approval"]["verdict"], "allow-once")
+                else:
+                    self.assertNotEqual(event["approval"]["verdict"], "allow-once")
                 store.write_json(state_path, original)
 
 

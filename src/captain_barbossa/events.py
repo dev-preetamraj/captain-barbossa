@@ -237,10 +237,13 @@ def permission_decision(events_path, event, reuse=None):
             return Decision("flagged-boundary")  # a path spelling the provider resolves elsewhere
         if any(not isinstance(path, str) or not path for path in (*paths, *deletes)):
             return Decision("unparsed")
-        if assignment["state"] == "done":
-            return Decision("action-not-granted")
+        completed = assignment["state"] == "done"
         bound = assignment["id"]
-        if (reuse or {}).get("code") == "captain-grant" and reuse.get("assignment") == bound:
+        if (
+            not completed
+            and (reuse or {}).get("code") == "captain-grant"
+            and reuse.get("assignment") == bound
+        ):
             return Decision("captain-grant", assignment=bound)
         absolute = lambda values: tuple(str((Path(cwd) / p).resolve()) for p in values)  # noqa: E731
         request = Request(
@@ -260,6 +263,9 @@ def permission_decision(events_path, event, reuse=None):
             fenced=tuple(str(path) for path in protected_paths()),
             grants=tuple(grant["command"] for grant in assignment.get("grants", ())),
         )
+        if completed:
+            decision = completed_decision(events_path, current, record, bound, request)
+            return replace(decision, assignment=bound)
         decision = claim_decision(events_path, current, record, bound, request)
         # A grant is spent on its first exact match, even when this call needed no grant.
         matched = request.tool in SHELL_TOOLS and command_text(request) in request.grants
@@ -277,6 +283,39 @@ def permission_decision(events_path, event, reuse=None):
     except Exception:
         # Unreadable state or a broken policy fails closed, never to the native mode.
         return Decision("gate-failed")
+
+
+def completed_decision(events_path, current, record, bound, request):
+    """Done ends the assignment, not the TUI: keep its paths, never its one-shot grants."""
+    from .protocol import checkpoint, project_assignments
+
+    project, directory = Path(current.meta["project"]), current.directory
+    with lock(state_storage(project) / "allocation.lock"), checkpoint(directory) as state:
+        _, _, assignment = crew_for_events(events_path)
+        if (
+            not assignment
+            or assignment["id"] != bound
+            or assignment["state"] != "done"
+            or lifetime.revoked(current, record)
+        ):
+            return Decision("action-not-granted")
+        held = tuple(
+            str((Path(other.get("execution_root", project)) / path).resolve())
+            for other in project_assignments(project, state, directory)
+            if other["id"] != bound and other["state"] != "done"
+            for path in other["paths"]
+        )
+        decision = judged(
+            replace(
+                request,
+                actions=("read", "search", "test", "edit"),
+                grants=(),
+                scratch=(),
+                held=held,
+            )
+        )
+        # No new claims, unknown commands or native permission fallback after completion.
+        return Decision("action-not-granted") if decision.verdict == Verdict.DEFER else decision
 
 
 def recoverable(root, path):
@@ -298,7 +337,7 @@ def judged(request):
         return decision
     found = tuple(path for path in decision.paths if recoverable(request.project, path))
     if len(found) != len(decision.paths):
-        return Decision(decision.code)
+        return replace(decision, paths=())
     return decide(replace(request, recoverable=(*request.recoverable, *found)))
 
 
