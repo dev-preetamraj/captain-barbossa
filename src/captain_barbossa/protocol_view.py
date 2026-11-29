@@ -117,7 +117,6 @@ def pane(base):
         launch["endpoint"],
         "resume",
         launch["native_id"],
-        "--no-alt-screen",
     ]
     os.execv(argv[0], argv)
 

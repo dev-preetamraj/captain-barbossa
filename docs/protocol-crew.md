@@ -112,7 +112,7 @@ or a second authority for assignment state.
 | Delivery evidence | replayed user message matching UUID, not pipe write; the replayed UUID is the receipt | accepted request plus correlated user-item/turn evidence; RPC acknowledgement alone is not semantic reading, and receipt needs that evidence |
 | Native completion | result, including error subtype and unsolicited turns | turn/completed, preserving completed/interrupted/failed status |
 | Interrupt | correlated interrupt control; result follows | turn/interrupt bound to current turn ID; handle no-active-turn startup race using execution evidence and bounded retry |
-| Model | set_model between turns; acknowledge resolved model | next turn/start model override; confirm settings event/response |
+| Model | set_model between turns; acknowledge resolved model | thread/settings/update immediately; wait for RPC acceptance, observe thread/settings/updated |
 | Resume | --resume pinned session ID | thread/resume pinned thread ID |
 | Usage | result usage/modelUsage/estimated cost; optional get_context_usage | thread/tokenUsage/updated totals/last/context window; no observed money field |
 
@@ -263,10 +263,11 @@ control frame into a partially written data frame.
 `store.socket_directory()` allocates a private short per-incarnation directory below
 a checked per-uid temporary root. Codex records its absolute `unix://` endpoint in
 `launch.json`; only confirmed managed-group shutdown removes the socket directory.
-The native pane runs `codex --remote ENDPOINT resume THREAD_ID --no-alt-screen` once the
-owner sees turn 1's first `turn` event. An empty thread cannot be resumed ("no rollout
-found"), but Codex 0.172 writes the rollout before it answers `turn/start`, so the TUI
-attaches mid-turn about a second after launch and renders the live turn
+The native pane runs `codex --remote ENDPOINT resume THREAD_ID` with Codex's default
+screen behavior once the owner sees turn 1's first `turn` event. An empty thread
+cannot be resumed ("no rollout found"), but Codex 0.172 writes the rollout before it
+answers `turn/start`, so the TUI attaches mid-turn about a second after launch and
+renders the live turn
 (`tmp-spike/codex-tui-launch`). A TUI-first launch was rejected: the owner cannot
 resume the TUI's empty thread either, and that thread's policy would come from the TUI.
 
@@ -284,7 +285,7 @@ native messages they do not need.
 | `start()` | frames | first handshake frames; later steps (Codex initialized, thread/start or thread/resume) are `feed` replies |
 | `submit(command)` | frames | deliver `command.data["text"]` tagged with `command.id` (Claude uuid is `UUID(hex=command.id)`); idle versus mid-turn is the adapter's choice (Claude user frame; Codex turn/start, or turn/steer with expectedTurnId) |
 | `interrupt(command)` | frames | bound to the current turn; Codex retries from `feed` on that turn's execution evidence, bounded, and reports `rejected` when it gives up |
-| `set_model(command)` | frames | `command.data["model"]`; may return none and apply on the next turn; emit `model` once confirmed |
+| `set_model(command)` | frames | `command.data["model"]`; emit `accepted` on native acknowledgement and `model` on confirmed settings |
 | `respond_permission(event, allow, reason)` | frames | answer one `permission` event; Claude never emits one, so it returns none |
 | `feed(message)` | `(events, frames)` | one native stdout object; frames are bookkeeping (handshake chain, control acknowledgements, interrupt retry) |
 
@@ -373,9 +374,19 @@ closes the guard's lifeline, so the guard kills the group.
 - Interrupt: the owner reports `rejected` with `unknown: true` when an interrupt is
   unconfirmed after `INTERRUPT_WAIT` (10 s); an adapter that cannot act on a command
   raises `Refused` and the command is rejected without ending the owner (Codex idle or
-  already-pending interrupt). `captain interrupt` prints the outcome.
-- Model: Claude waits for the `set_model` acknowledgement; Codex applies the model at
-  its next turn start, so the owner receiving the command is the switch.
+  already-pending interrupt). `captain interrupt` prints the outcome. Codex acknowledges
+  only after `thread/backgroundTerminals/clean` succeeds: `turn/interrupt` alone leaves
+  the shell running. Cleanup stops all background terminals in this crew's thread.
+- Model: Claude waits for the `set_model` acknowledgement; Codex sends experimental
+  `thread/settings/update` immediately, idle or busy, and waits for RPC acceptance.
+  Shared thread settings apply to subsequent owner and native TUI turns; an active
+  inference is not restarted. Initial model selection is on `thread/start`, not a
+  sticky owner-only turn override. Codex `status` reads the native-confirmed launch
+  model (including TUI changes), not requested crew metadata. Settings notifications
+  carry it under `params.threadSettings.model`, not `params.model`. Live 0.172.0 proof:
+  `tmp-spike/codex-model/REPORT.md`. Rejected frames stay in the exit diagnostic.
+- Codex pane: immediately before native TUI exec, clear the visible screen and
+  scrollback and home the cursor, removing shell/launcher/waiting output.
 - Codex steering: mail published while a `turn/start` is unanswered is held and steered
   into that turn; a steer accepted into a turn that ends before its user item appears
   is rejected as unread, so the relay resubmits it.

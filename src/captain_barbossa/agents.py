@@ -260,11 +260,18 @@ def status_crew(args, pane, project):
         )
         if held:
             status = f"{status}; mail held: {held}"
+        model = crew.record.get("model")
+        if crew.is_protocol and crew.record.get("provider") == "codex":
+            try:
+                launch = protocol_state.read_launch(crew.protocol_base)
+                model = launch.get("model") if launch.get("state") == "ready" else None
+            except CaptainError:
+                model = None
         rows.append(
             (
                 crew.display_name,
                 crew.record.get("provider", "-"),
-                crew.record.get("model") or "-",
+                model or "-",
                 crew.record.get("pane") or ("background" if crew.is_background else "-"),
                 status,
                 truncate_label(task[0], 60) if task else "-",
@@ -325,17 +332,14 @@ def switch_model(args, pane, project):
     provider = crew.record["provider"]
     model = resolve_model(provider, args.model)
     if crew.is_protocol:
-        # Codex applies it from the next turn, so its owner taking the command is the switch.
-        settled = ("received", "rejected") if provider == "codex" else None
-        found = owner_command(crew, "set_model", {"model": model}, MODEL_TIMEOUT, settled)
-        if not found or found["kind"] not in ("received", "accepted", "consumed"):
+        found = owner_command(crew, "set_model", {"model": model}, MODEL_TIMEOUT)
+        if not found or found["kind"] not in ("accepted", "consumed"):
             reason = found["data"].get("reason") if found else "no answer from its owner"
             raise CaptainError(f"{crew.display_name} did not switch to {model}: {reason}.")
         with crew_meta(current.directory) as meta:
             meta["crew"][crew.crew_id]["model"] = model
         add_memory(current.graph, crew.display_name, "model", model)
-        when = " from its next turn" if provider == "codex" else ""
-        print(f"{crew.display_name} switched to {model}{when}.")
+        print(f"{crew.display_name} switched to {model}.")
         return
     crew_agent = crew.record["agent"]
     names = [name.casefold() for name in model_names(provider, model)]

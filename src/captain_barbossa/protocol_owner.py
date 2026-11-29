@@ -593,7 +593,7 @@ class Owner:
     def _event(self, event):
         if (
             not isinstance(event, Event)
-            or event.kind not in EVENTS
+            or event.kind not in (*EVENTS, "tui_ready")
             or not isinstance(event.data, dict)
             or (event.command is not None and event.command not in self.commands)
             or (event.kind in ("accepted", "consumed", "rejected") and event.command is None)
@@ -614,15 +614,10 @@ class Owner:
                 self._record("rejected", event.command, event.data)
         elif event.kind == "ready":
             self._ready(event.data)
-        else:
-            if (
-                event.kind == "turn"
-                and self.launch.get("endpoint")
-                and not self.launch.get("tui_ready")
-            ):
-                # Codex resumes only a thread with a rollout, written before it answers the
-                # first turn/start: the TUI can attach from turn 1's start, mid-turn.
+        elif event.kind == "tui_ready":
+            if self.launch.get("endpoint") and not self.launch.get("tui_ready"):
                 self.launch = update_launch(self.base, tui_ready=True)
+        else:
             if event.kind == "model" and isinstance(event.data.get("model"), str):
                 self.launch = update_launch(self.base, model=event.data["model"])
             self._record(event.kind, event.command, event.data)

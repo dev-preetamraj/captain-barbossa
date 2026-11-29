@@ -81,8 +81,6 @@ class Adapter:
         if self.turn:
             method = "turn/steer"
             params["expectedTurnId"] = self.turn
-        elif self.model:
-            params["model"] = self.model
         self.mail[command]["turn"] = self.turn
         return self._request(method, params, command)
 
@@ -102,8 +100,14 @@ class Adapter:
         return [self._request("turn/interrupt", params, command.id)]
 
     def set_model(self, command):
-        self.model = command.data["model"]
-        return []
+        # Update the shared thread, including turns submitted by the attached native TUI.
+        return [
+            self._request(
+                "thread/settings/update",
+                {"threadId": self.thread, "model": command.data["model"]},
+                command.id,
+            )
+        ]
 
     def respond_permission(self, event, allow, reason):
         request = event.data["request"]
@@ -125,8 +129,8 @@ class Adapter:
     def feed(self, message):
         try:
             return self._feed(message)
-        except (KeyError, TypeError, ValueError, AttributeError) as exc:
-            raise ProtocolError("malformed Codex frame") from exc
+        except (ProtocolError, KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ProtocolError(f"malformed Codex frame: {exc}; frame={message!r}") from exc
 
     def _feed(self, message):
         if not isinstance(message, dict):
@@ -163,6 +167,8 @@ class Adapter:
                     "approvalsReviewer": "user",
                     "sandbox": self.options.get("sandbox", "read-only"),
                 }
+                if self.model:
+                    params["model"] = self.model
                 method = "thread/start"
                 if self.launch.get("resume"):
                     method = "thread/resume"
@@ -177,12 +183,16 @@ class Adapter:
                 events.append(
                     Event("ready", data={"native_id": self.thread, "model": result.get("model")})
                 )
+            elif method == "thread/settings/update":
+                events.append(Event("accepted", command))
             elif method in ("turn/start", "turn/steer"):
                 turn = result["turn"]["id"] if method == "turn/start" else result["turnId"]
                 if not isinstance(turn, str) or not turn:
                     raise ProtocolError("missing turn identity")
                 if method == "turn/start":
                     self.turn = turn
+                    # The rollout exists before this reply; don't wait for startup hooks.
+                    events.append(Event("tui_ready"))
                 elif turn != params["expectedTurnId"]:
                     raise ProtocolError("steer changed turn")
                 self.mail[command].update(turn=turn, accepted=True)
@@ -195,6 +205,12 @@ class Adapter:
                 frames.extend(self._flush())
             elif method == "turn/interrupt":
                 self.cancellation = None
+                frames.append(
+                    self._request(
+                        "thread/backgroundTerminals/clean", {"threadId": self.thread}, command
+                    )
+                )
+            elif method == "thread/backgroundTerminals/clean":
                 events.append(Event("accepted", command))
             return events, frames
         method, params = message["method"], message.get("params", {})
@@ -277,7 +293,7 @@ class Adapter:
         elif method == "turn/started":
             events.append(Event("turn", data={"state": "started", "turn": params["turn"]["id"]}))
         elif method == "thread/settings/updated":
-            events.append(Event("model", data={"model": params["model"]}))
+            events.append(Event("model", data={"model": params["threadSettings"]["model"]}))
         elif method == "thread/tokenUsage/updated":
             usage = params["tokenUsage"]
             if not isinstance(usage, dict) or not isinstance(usage["total"], dict):

@@ -12,6 +12,7 @@ class CodexTransportTests(unittest.TestCase):
         self.adapter = Adapter({"binary": "codex", "cwd": "/project", "model": "model-a"})
         init = self.adapter.start()[0]
         _, frames = self.reply(init, {})
+        self.assertEqual(frames[1]["params"]["model"], "model-a")
         events, _ = self.reply(frames[1], {"thread": {"id": "thread"}})
         self.assertEqual(events[0].kind, "ready")
 
@@ -29,21 +30,59 @@ class CodexTransportTests(unittest.TestCase):
         self.reply(frame, {"turn": {"id": "turn"}})
         return frame
 
+    def test_tui_can_attach_before_any_turn_notification(self):
+        frame = self.adapter.submit(self.command("first", text="hello"))[0]
+        events, _ = self.reply(frame, {"turn": {"id": "turn"}})
+        self.assertEqual([event.kind for event in events], ["tui_ready", "accepted"])
+
     def test_multiple_turns_model_and_receipt_before_reply(self):
         for index in range(2):
-            self.adapter.set_model(self.command("model", model="model-b"))
+            switch = self.adapter.set_model(self.command("model", model="model-b"))[0]
+            self.reply(switch, {})
             frame = self.adapter.submit(self.command(str(index), text="same"))[0]
-            self.assertEqual(frame["params"]["model"], "model-b")
+            self.assertNotIn("model", frame["params"])
             self.notify(
                 "item/completed",
                 turnId=str(index),
                 item={"type": "userMessage", "content": frame["params"]["input"]},
             )
             events, _ = self.reply(frame, {"turn": {"id": str(index)}})
-            self.assertEqual([e.kind for e in events], ["accepted", "consumed"])
+            self.assertEqual([e.kind for e in events], ["tui_ready", "accepted", "consumed"])
             self.notify("turn/completed", turn={"id": str(index), "status": "completed"})
-        events, _ = self.notify("thread/settings/updated", model="model-b")
+        events, _ = self.notify("thread/settings/updated", threadSettings={"model": "model-b"})
         self.assertEqual(events[0].data["model"], "model-b")
+
+    def test_model_switch_updates_shared_settings_without_a_mail_turn(self):
+        for busy in (False, True):
+            with self.subTest(busy=busy):
+                if busy:
+                    self.begin()
+                previous = self.adapter.turn
+                frame = self.adapter.set_model(self.command("switch", model="model-b"))[0]
+                self.assertEqual(frame["method"], "thread/settings/update")
+                self.assertEqual(frame["params"], {"threadId": "thread", "model": "model-b"})
+                events, _ = self.notify(
+                    "thread/settings/updated", threadSettings={"model": "model-b"}
+                )
+                self.assertEqual(events[0].data, {"model": "model-b"})
+                events, frames = self.reply(frame, {})
+                self.assertEqual([(e.kind, e.command) for e in events], [("accepted", "switch")])
+                self.assertEqual(frames, [])
+                self.assertEqual(self.adapter.turn, previous)
+
+    def test_rejected_model_switch_does_not_confirm_requested_model(self):
+        frame = self.adapter.set_model(self.command("switch", model="bad"))[0]
+        events, frames = self.adapter.feed(
+            {"id": frame["id"], "error": {"message": "invalid model"}}
+        )
+        self.assertEqual([(e.kind, e.command) for e in events], [("rejected", "switch")])
+        self.assertEqual(frames, [])
+        self.assertIsNone(self.adapter.turn)
+
+    def test_tui_model_change_is_not_overridden_by_owner_mail(self):
+        self.notify("thread/settings/updated", threadSettings={"model": "tui-model"})
+        frame = self.adapter.submit(self.command("mail", text="hello"))[0]
+        self.assertNotIn("model", frame["params"])
 
     def test_steer_out_of_order_and_bidirectional_ids(self):
         self.begin()
@@ -190,6 +229,23 @@ class CodexTransportTests(unittest.TestCase):
         self.assertIn("interrupt-unknown", rejected["stop"])
         # The turn's own input was never recorded as a user item, so it went unread.
         self.assertIn("mail-unread", rejected["first"])
+
+    def test_interrupt_cleans_background_terminals_before_acceptance(self):
+        self.begin()
+        frame = self.adapter.interrupt(self.command("stop"))[0]
+        events, frames = self.reply(frame, {})
+        self.assertEqual(events, [])
+        self.assertEqual(frames[0]["method"], "thread/backgroundTerminals/clean")
+        self.assertEqual(frames[0]["params"], {"threadId": "thread"})
+        events, frames = self.reply(frames[0], {})
+        self.assertEqual([(e.kind, e.command) for e in events], [("accepted", "stop")])
+        self.assertEqual(frames, [])
+
+    def test_rejected_frame_is_in_diagnostic(self):
+        frame = {"method": "thread/settings/updated", "params": {"threadId": "thread"}}
+        with self.assertRaises(ProtocolError) as caught:
+            self.adapter.feed(frame)
+        self.assertIn(repr(frame), str(caught.exception))
 
     def test_idle_interrupt_is_refused_not_fatal(self):
         with self.assertRaises(Refused):
