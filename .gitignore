@@ -11,4 +11,3 @@ dist/
 .coverage
 .coverage.*
 htmlcov/
-tmp-spike/

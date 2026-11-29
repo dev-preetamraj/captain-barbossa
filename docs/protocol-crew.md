@@ -25,15 +25,14 @@ there is no broad temporary-directory sweep.
 
 ## Evidence and limits
 
-The live spikes in `tmp-spike/claude/REPORT.md` (Claude 2.1.332) and
-`tmp-spike/codex/REPORT.md` (Codex 0.172.0) establish persistent conversations,
-interrupt, model selection, completed-history resume and subscription auth.
-Their adjacent drivers and transcripts are development evidence, not production
-implementations or publishable fixtures: redact account metadata and local paths.
+Live spikes with Claude 2.1.332 and Codex 0.172.0 established persistent
+conversations, interrupt, model selection, completed-history resume and
+subscription auth. Drivers and transcripts are development evidence, not
+production implementations or publishable fixtures: redact account metadata
+and local paths.
 
-Claude supports bidirectional stream-json in `claude -p`. The safety spikes
-(`tmp-spike/safety-claude/REPORT.md`, `tmp-spike/safety-codex/REPORT.md`) settle
-permissions: Claude needs no hidden flag, because the existing PermissionRequest hook
+Claude supports bidirectional stream-json in `claude -p`. The safety spikes found
+that Claude needs no hidden flag, because the existing PermissionRequest hook
 decides prompts in default mode (see Permissions). Hooks still work, including blocking Stop
 and PreToolUse. An interrupted foreground tool stops, but background tasks can
 survive and generate unsolicited turns. Codex app-server supports stdio RPC;
@@ -274,8 +273,7 @@ The native pane runs `codex --remote ENDPOINT resume THREAD_ID` with Codex's def
 screen behavior once the owner sees turn 1's first `turn` event. An empty thread
 cannot be resumed ("no rollout found"), but Codex 0.172 writes the rollout before it
 answers `turn/start`, so the TUI attaches mid-turn about a second after launch and
-renders the live turn
-(`tmp-spike/codex-tui-launch`). A TUI-first launch was rejected: the owner cannot
+renders the live turn. A TUI-first launch was rejected: the owner cannot
 resume the TUI's empty thread either, and that thread's policy would come from the TUI.
 
 An adapter is a class registered as `protocol_owner.ADAPTERS[provider]` and built once
@@ -396,8 +394,8 @@ closes the guard's lifeline, so the guard kills the group.
   inference is not restarted. Initial model selection is on `thread/start`, not a
   sticky owner-only turn override. Codex `status` reads the native-confirmed launch
   model (including TUI changes), not requested crew metadata. Settings notifications
-  carry it under `params.threadSettings.model`, not `params.model`. Live 0.172.0 proof:
-  `tmp-spike/codex-model/REPORT.md`. Rejected frames stay in the exit diagnostic.
+  carry it under `params.threadSettings.model`, not `params.model`, as verified live
+  on Codex 0.172.0. Rejected frames stay in the exit diagnostic.
 - Codex pane: immediately before native TUI exec, clear the visible screen and
   scrollback and home the cursor, removing shell/launcher/waiting output.
 - Codex steering: mail published while a `turn/start` is unanswered is held and steered
@@ -417,8 +415,8 @@ first. This is an explicit user approval, not exclusive owner authority. Conflic
 simultaneous responses remain untested; server-side PreToolUse still applies when
 hooks are trusted. Do not disable TUI approval input.
 
-Codex footer model: the isolated 0.172.0 native remote-TUI probe in
-`tmp-spike/codex-label/REPORT.md` observed `thread/settings/update` repaint the
+Codex footer model: the isolated 0.172.0 native remote-TUI probe observed
+`thread/settings/update` repaint the
 footer from GPT-6.2-Sol to GPT-6.2-Astra immediately, before keyboard input or a
 new turn. Subsequent owner and TUI turns both completed on Astra. The existing
 settings broadcast therefore already reaches the native footer in that setup;

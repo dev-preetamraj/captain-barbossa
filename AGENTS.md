@@ -24,15 +24,15 @@ src/captain_barbossa/
                   result, plugin, worktree, crew, wait, tell, inbox, assign, ask, answer,
                   done, check, grant, model, models, focus, interrupt, session, recover,
                   update, init, status, dashboard, relayout, dismiss, memory
-  launch.py       native captain launch, launch plan, dashboard pane, exit pane cleanup
-  agents.py       crew recruitment and create/wait/tell/model/focus/status/dismiss
-  instructions.py role instructions and per-provider native CLI arguments
+  launch.py       native captain launch, launch plan, dashboard pane, exit crew cleanup
+  agents.py       crew recruitment, pane/protocol launch, controls, status and dismissal
+  instructions.py role instructions, native CLI arguments and protocol launch options
   config.py       settings layering, typed lookup, range checks
   defaults.toml   every shipped default, read as package data by config
   placement.py    recruitment defaults/sources, workspace discovery, and crew Spot
   profiles.py     explicit recruitment presets and flag precedence
   execution.py    crew execution roots and the active project (cwd guard)
-  retirement.py   crew retirement, worktree disposal, worktree/result artifact commands
+  retirement.py   crew retirement (including owner shutdown), worktree disposal and artifact commands
   worktrees.py    isolated crew checkout identity, creation and cleanup
   results.py      isolated result snapshots, preview, apply and discard
   lifetime.py     managed native-writer ownership, exit receipts, terminal closure
@@ -41,15 +41,22 @@ src/captain_barbossa/
   pi_history.py   crew-only pi session-boundary/identity extension and plugin denial gate
   plugins.py      plugin registry, protocol, mirror generations, launch context and denials
   layout.py       declared tab shapes: slot order, split target, even ratios
-  crew.py         crew identities, roster queries, evidence-based state, native events
+  crew.py         crew identities, roster queries, pane/protocol state, native events
   pane.py         native agent terminal interaction and pane parsing
-  protocol.py     assignment state, crew mail (enqueue/unread/mark_read/bounce), wait polling
+  protocol.py     assignment state, crew mail and owner relay, wait polling
+  protocol_state.py protocol launch records, command queue, journal, snapshots and liveness
+  protocol_owner.py detached protocol I/O, approvals and managed lifetime
+  protocol_view.py native Codex TUI attachment after first-turn evidence
+  claude_protocol.py Claude stream-json adapter (retained, unused)
+  codex_protocol.py Codex app-server RPC adapter, thread/turn state and approvals
+  pi_protocol.py  private socket bridge and adapter for pi's native TUI
+  websocket_transport.py bounded Unix WebSocket framing for Codex app-server
   inspection.py   the `inspect` command: local file, state and Git reads
   do.py           `captain do` Git writes and Makefile targets, `captain quiet` headless turns
   safe_read.py    bounded no-follow file reads and hardened read-only Git
   recovery.py     read-only memory, assignment and pending-delivery digest for `recover`
-  store.py        state and temp roots, storage dirs, atomic JSON read/write, locks
-  events.py       native CLI hook entry, permission decisions, and mail delivery
+  store.py        state and temp roots, storage and socket dirs, atomic JSON read/write, locks
+  events.py       native CLI hook entry, hook/RPC permission decisions and hook mail delivery
   eventlog.py     hook event files: bounded lines, incarnation stamps, offset reads
   approval.py     pure assignment-scoped approval verdicts and reason codes
   sessions.py     session dirs, Session, crew naming
@@ -58,14 +65,14 @@ src/captain_barbossa/
   models.py       provider-neutral model tiers and free-text matching
   runtime.py      herdr subprocess wrapper, JSON validation, current pane discovery
   dashboard.py    plain-text crew token-usage frame and refresh loop
-  usage.py        tokens and cost read from the native CLI's own session file
+  usage.py        tokens and cost from native session files or protocol owner snapshots
   prompts.py      keyboard selectors for agent and placement choices
   onboarding.py   bootstrap Herdr when captain runs outside a workspace
   pi_captain.py   pi delivery bridge, shipped inside the wheel
   background.py   paneless read-only crew: detached owner process, cancel, outcome
   background_state.py background run files, owner liveness and status
   processes.py    bounded subprocess runs (process-group reaping), declared Makefile targets
-  update_check.py startup PyPI update check and `captain update`
+  update_check.py startup PyPI update check and `captain update` owner guard
 tests/            unittest suite; Herdr and model sessions are mocked, a real PTY is used
 docs/             plan.md is current scope; settings, placement, dashboard, memory,
                   crew-lifecycle and troubleshooting are the user guides
