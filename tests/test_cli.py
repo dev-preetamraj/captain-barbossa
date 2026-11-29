@@ -16,12 +16,13 @@ from captain_barbossa import agents, cli, dashboard, models, protocol, sessions,
 from captain_barbossa.crew import Crew
 from captain_barbossa.pane import Pane
 from captain_barbossa.runtime import CaptainError
-from tests.home_isolation import SessionCase
+from tests.home_isolation import SessionCase, pane_transport
 
 
 class CliCommandTests(SessionCase):
     def setUp(self):
         super().setUp()
+        pane_transport(self)
         self.enterContext(contextlib.chdir(self.project))
         self.current = sessions.session(self.project, self.pane, create=True)
         self.directory = self.current.directory

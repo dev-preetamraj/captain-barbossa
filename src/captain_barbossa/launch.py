@@ -1,5 +1,6 @@
 """Launch the native captain CLI in Herdr and close its session panes when it exits."""
 
+import contextlib
 import json
 import os
 import re
@@ -47,10 +48,11 @@ def close_session_panes(session_id, project):
     current = read_session(project, session_id)
     with crew_meta(current.directory) as meta:
         closing = []
+        # A protocol crew's owner outlives a missing viewer, so it is retired either way.
         live = [
             crew
             for crew in Crew.members(current._replace(meta=meta))
-            if not crew.is_dismissed and crew.record.get("pane")
+            if not crew.is_dismissed and (crew.record.get("pane") or crew.is_protocol)
         ]
         with protocol.checkpoint(current.directory) as state:
             for crew in live:
@@ -80,7 +82,7 @@ def close_session_panes(session_id, project):
                     except OSError:  # the terminal went with the captain; keep closing
                         pass
                 else:
-                    closing.append((crew.record["pane"], crew.record))
+                    closing.append((crew.record.get("pane"), crew.record))
         board = dashboard_pane(current)
         if board:
             closing.append((board, None))
@@ -91,6 +93,9 @@ def close_session_panes(session_id, project):
                     crew = Crew(record["id"], record, current._replace(meta=meta))
                     record["cleanup"] = retirement.retire(crew)
                     stopped = record["cleanup"]["lifetime"]["ok"]
+                    if stopped and crew.is_protocol and pane_id:
+                        with contextlib.suppress(*HERDR_ERRORS):  # a stray viewer is cosmetic
+                            runtime.herdr("pane", "close", pane_id)
                 else:
                     runtime.herdr("pane", "close", pane_id)
                     stopped = True

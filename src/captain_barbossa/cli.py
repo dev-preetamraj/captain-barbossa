@@ -465,7 +465,8 @@ def pump_mail(args, pane, project):
 
 
 def paneless_target(args):
-    """Whether this wait or interrupt reaches only background crew of an explicit session.
+    """Whether this wait or interrupt reaches only background or protocol crew of an
+    explicit session.
 
     Those need the session alone, so no Herdr pane is resolved, even from a stale Herdr
     environment. Anything involving a visual crew still needs Herdr: its wait rings
@@ -482,7 +483,7 @@ def paneless_target(args):
             crews = [crew for crew in Crew.members(current) if not crew.is_dismissed]
     except CaptainError:
         return False
-    return bool(crews) and all(crew.is_background for crew in crews)
+    return bool(crews) and all(crew.is_background or crew.is_protocol for crew in crews)
 
 
 def is_launch_plan(argv):

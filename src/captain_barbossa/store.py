@@ -55,6 +55,25 @@ def temp_root():
     )
 
 
+def socket_directory():
+    """Short private per-incarnation socket root; remove only after writer shutdown."""
+    # macOS TMPDIR and durable session paths can exceed sockaddr_un's 104 bytes.
+    root = Path("/tmp").resolve() / f"captain-sockets-{os.getuid()}"
+    try:
+        root.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise CaptainError(f"Socket root must be owned by this user and private: {root}")
+        directory = Path(tempfile.mkdtemp(prefix="i-", dir=root))
+    finally:
+        os.close(fd)
+    return directory
+
+
 _warned_temp_state_root = False
 
 

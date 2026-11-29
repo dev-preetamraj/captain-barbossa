@@ -14,12 +14,13 @@ from captain_barbossa.pane import Pane
 
 # Imported for its side effect: HOME and the captain memory roots are temp directories
 # for every test in this process. tests/test_isolation.py guards it.
-from tests.home_isolation import HERDR, SessionCase
+from tests.home_isolation import HERDR, SessionCase, pane_transport
 
 
 class HerdrResponseTests(SessionCase):
     def setUp(self):
         super().setUp()
+        pane_transport(self)
         self.enterContext(patch.dict(os.environ, HERDR))
         self.enterContext(patch.object(panes, "READY_POLLS", 1))
         # nudge_block/nudge read a realistic agent status these ad hoc herdr fakes don't model;

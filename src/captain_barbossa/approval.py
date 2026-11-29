@@ -13,7 +13,7 @@ import posixpath
 import re
 import shlex
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 
@@ -239,6 +239,8 @@ class Request:
     fenced: tuple = ()
     # One-shot exact command texts the captain granted this assignment.
     grants: tuple = ()
+    # Absolute paths currently held by other crew, even under formerly owned parents.
+    held: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -248,6 +250,7 @@ class Decision:
     paths: tuple = ()
     # The assignment this decision was bound to, so a cached grant never crosses a handoff.
     assignment: str = ""
+    retry_verbatim: bool = False
 
     @property
     def verdict(self):
@@ -255,7 +258,13 @@ class Decision:
 
     @property
     def reason(self):
-        return REASONS[self.code][1]
+        reason = REASONS[self.code][1]
+        if self.retry_verbatim:
+            reason += (
+                " An exact one-shot grant is pending: rerun the granted command verbatim,"
+                " without additions (including `; echo ...`) or other changes."
+            )
+        return reason
 
 
 @dataclass
@@ -329,6 +338,8 @@ def decide(request):
         and command_text(request) in request.grants
     ):
         return Decision("captain-grant")
+    if decision.verdict == Verdict.DENY and request.tool in SHELL_TOOLS and request.grants:
+        return replace(decision, retry_verbatim=True)
     return decision
 
 
@@ -1088,10 +1099,16 @@ def _inside(path, base):
     return path == base or path.startswith(base.rstrip("/") + "/")
 
 
+def _held(request, path):
+    return any(_inside(path, other) or _inside(other, path) for other in request.held)
+
+
 def _writable(request, cwd, value):
     path = _resolve(cwd, value)
     if path == NULL_DEVICE:
         return True
+    if _held(request, path):
+        return False
     project = posixpath.normpath(request.project)
     # Ownership was canonicalized at assignment time; a new symlink cannot move it. Owned
     # paths may be absolute, outside the project. As in protocol.owned_path, no .git or
@@ -1154,6 +1171,8 @@ def _refusal(request, cwd, writes):
             if match is None:
                 continue
             path = _resolve(cwd, match)
+            if _held(request, path):
+                return "flagged-crew"
             if (
                 path != NULL_DEVICE
                 and not _writable(request, cwd, match)

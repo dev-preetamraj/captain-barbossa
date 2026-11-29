@@ -19,7 +19,7 @@ from captain_barbossa.pane import Pane
 from captain_barbossa.placement import Placement
 from captain_barbossa.runtime import CaptainError
 from captain_barbossa.sessions import Session
-from tests.home_isolation import HERDR, SessionCase
+from tests.home_isolation import HERDR, SessionCase, pane_transport
 
 
 def pinned(**keys):
@@ -32,6 +32,7 @@ class GridHarness(unittest.TestCase):
     """A roster and matching live workspace the test owns."""
 
     def setUp(self):
+        pane_transport(self)
         self.pane = {"workspace_id": "w1", "tab_id": "captain", "pane_id": "captain"}
         self.meta = {"crew": {}}
         self.tabs = 0
@@ -726,6 +727,7 @@ def pane_stub(base):
 class PaneSplitTests(SessionCase):
     def setUp(self):
         super().setUp()
+        pane_transport(self)
         self.enterContext(patch.dict(os.environ, HERDR))
         self.enterContext(patch.object(panes, "READY_POLLS", 1))
         # nudge_block/nudge read a realistic agent status these ad hoc herdr fakes don't model;

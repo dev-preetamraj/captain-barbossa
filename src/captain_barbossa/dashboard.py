@@ -226,7 +226,7 @@ def _roster(current, agents):
         if crew.is_dismissed:
             retired.append(_retired(crew.events))
             continue
-        if crew.is_background:
+        if crew.is_background or crew.is_protocol:
             status = _background_status(crew)
         else:
             status = live.get(crew.record.get("agent")) or crew.record.get("status") or "-"

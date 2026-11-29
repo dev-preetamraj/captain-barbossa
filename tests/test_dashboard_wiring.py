@@ -12,7 +12,7 @@ from captain_barbossa.pane import Pane
 from captain_barbossa.placement import Placement
 from captain_barbossa.runtime import CaptainError
 from captain_barbossa.sessions import Session
-from tests.home_isolation import HERDR, SessionCase
+from tests.home_isolation import HERDR, SessionCase, pane_transport
 
 PANE = {
     "workspace_id": "w1",
@@ -27,6 +27,7 @@ class LaunchHarness(SessionCase):
 
     def setUp(self):
         super().setUp()
+        pane_transport(self)
         self.enterContext(patch.dict(os.environ, HERDR))
         os.environ.pop("CAPTAIN_SESSION", None)
         self.calls = []
@@ -187,6 +188,7 @@ class DashboardWiringTests(LaunchHarness):
 class DashboardCommandTests(SessionCase):
     def setUp(self):
         super().setUp()
+        pane_transport(self)
         self.enterContext(patch.dict(os.environ, HERDR))
         os.environ.pop("CAPTAIN_SESSION", None)
         self.current = sessions.session(self.project, PANE, create=True)

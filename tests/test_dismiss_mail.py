@@ -11,7 +11,7 @@ from captain_barbossa import agents, cli, protocol, runtime, sessions, store
 from captain_barbossa import pane as panes
 from captain_barbossa.crew import Crew
 from captain_barbossa.pane import Pane
-from tests.home_isolation import HERDR, SessionCase
+from tests.home_isolation import HERDR, SessionCase, pane_transport
 
 
 class DismissMailTests(SessionCase):
@@ -19,6 +19,7 @@ class DismissMailTests(SessionCase):
 
     def setUp(self):
         super().setUp()
+        pane_transport(self)
         self.enterContext(contextlib.chdir(self.project))
         self.current = sessions.session(self.project, self.pane, create=True)
         self.directory = self.current.directory
@@ -169,6 +170,7 @@ def pane_stub(base):
 class DismissCrewTests(SessionCase):
     def setUp(self):
         super().setUp()
+        pane_transport(self)
         self.enterContext(patch.dict(os.environ, HERDR))
         self.enterContext(patch.object(panes, "READY_POLLS", 1))
         # nudge_block/nudge read a realistic agent status these ad hoc herdr fakes don't model;
@@ -357,6 +359,7 @@ class DismissUnlandedTests(SessionCase):
 
     def setUp(self):
         super().setUp()
+        pane_transport(self)
         self.enterContext(contextlib.chdir(self.project))
         self.enterContext(patch.dict(os.environ, {"CAPTAIN_ROLE": "captain"}))
         git(self.project, "init", "-q")

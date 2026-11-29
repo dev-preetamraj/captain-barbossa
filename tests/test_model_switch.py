@@ -9,7 +9,7 @@ from captain_barbossa import agents, cli, config, models, runtime, sessions, sto
 from captain_barbossa import pane as panes
 from captain_barbossa.pane import Pane
 from captain_barbossa.runtime import CaptainError
-from tests.home_isolation import HERDR, SessionCase
+from tests.home_isolation import HERDR, SessionCase, pane_transport
 from tests.test_submit import codex_context_screen, pi_update_screen
 
 CODEX_PICKER = """
@@ -195,6 +195,43 @@ class SwitchModelTests(SessionCase):
             else:
                 agents.switch_model(args, self.pane, self.project)
         return herdr
+
+    def test_codex_protocol_switch_requires_native_acceptance(self):
+        self.crew("codex", "old-model")
+        self.meta["crew"]["jack"].update(execution="protocol", incarnation_id="a" * 32)
+        store.write_json(self.directory / "session.json", self.meta)
+        for outcome in (
+            None,
+            {"kind": "received", "data": {}},
+            {"kind": "rejected", "data": {"reason": "bad model"}},
+        ):
+            with (
+                self.subTest(outcome=outcome),
+                patch.object(agents, "owner_command", return_value=outcome) as command,
+            ):
+                self.switch(None, "gpt-6.2-sol", refuses="did not switch")
+                self.assertEqual(len(command.call_args.args), 4)
+                record = store.read_json(self.directory / "session.json")["crew"]["jack"]
+                self.assertEqual(record["model"], "old-model")
+        with patch.object(agents, "owner_command", return_value={"kind": "accepted"}):
+            self.switch(None, "gpt-6.2-sol")
+        record = store.read_json(self.directory / "session.json")["crew"]["jack"]
+        self.assertEqual(record["model"], "gpt-6.2-sol")
+        self.assertNotIn("from its next turn", self.output.getvalue())
+
+    def test_codex_protocol_status_uses_native_model_not_requested_metadata(self):
+        self.crew("codex", "requested-model")
+        self.meta["crew"]["jack"].update(execution="protocol", incarnation_id="a" * 32)
+        store.write_json(self.directory / "session.json", self.meta)
+        args = cli.parser().parse_args(["--session", self.meta["id"], "status"])
+        with patch.object(
+            agents.protocol_state,
+            "read_launch",
+            return_value={"state": "ready", "model": "native-model"},
+        ):
+            agents.status_crew(args, self.pane, self.project)
+        self.assertIn("native-model", self.output.getvalue())
+        self.assertNotIn("requested-model", self.output.getvalue())
 
     def reader(self, screens, status="idle", composer=None):
         """Answer pane reads from screens, advancing when the driven keys are sent."""
@@ -788,6 +825,7 @@ def pane_stub(base):
 class CrewModelTests(SessionCase):
     def setUp(self):
         super().setUp()
+        pane_transport(self)
         self.enterContext(patch.dict(os.environ, HERDR))
         self.enterContext(patch.object(panes, "READY_POLLS", 1))
         # nudge_block/nudge read a realistic agent status these ad hoc herdr fakes don't model;

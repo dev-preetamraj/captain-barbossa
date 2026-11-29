@@ -11,10 +11,12 @@ from unittest.mock import patch
 
 from captain_barbossa import agents, cli, launch, memory, runtime, sessions, store
 from captain_barbossa import pane as panes
+from tests.home_isolation import pane_transport
 
 
 class ChildMemoryRootTests(unittest.TestCase):
     def setUp(self):
+        pane_transport(self)
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.project = self.root / "project"
         self.project.mkdir()

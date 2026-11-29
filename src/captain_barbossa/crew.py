@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from . import protocol_state
 from .background_state import describe
 from .eventlog import event_incarnation, read_events
 from .pane import Pane, modal_start
@@ -80,6 +81,15 @@ class Crew:
         return self.record.get("execution") == "background"
 
     @property
+    def is_protocol(self):
+        return self.record.get("execution") == "protocol"
+
+    @property
+    def protocol_base(self):
+        """The owner's launch directory; protocol crew only."""
+        return protocol_state.directory(self.session, self.crew_id, self.record["incarnation_id"])
+
+    @property
     def events(self):
         incarnation = self.record.get("incarnation_id")
         return self.session.events(f"{self.crew_id}-{incarnation}" if incarnation else self.crew_id)
@@ -108,6 +118,8 @@ class Crew:
             return CrewState("unknown", "none", "stale incarnation")
         if self.is_background:
             return CrewState(*describe(self, assignment))
+        if self.is_protocol:
+            return CrewState(*protocol_state.describe(self.protocol_base, assignment))
         pane_status = None
         try:
             pane_status = self.pane.agent_status()

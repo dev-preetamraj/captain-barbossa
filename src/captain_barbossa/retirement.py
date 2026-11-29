@@ -5,9 +5,11 @@ from pathlib import Path
 from . import (
     background,
     background_state,
+    config,
     lifetime,
     native_history,
     protocol,
+    protocol_owner,
     results,
     store,
     worktrees,
@@ -15,6 +17,15 @@ from . import (
 from .crew import Crew
 from .runtime import CaptainError
 from .store import read_json
+
+
+def owner_stop_timeout():
+    """Seconds a protocol owner gets to stop its group (TERM, then KILL) and drain it."""
+    return (
+        config.number("lifetime", "terminate_timeout")
+        + 2 * config.number("lifetime", "shutdown_timeout")
+        + 5
+    )
 
 
 def artifact_command(args, session):
@@ -80,6 +91,9 @@ def retire(crew):
 
     if crew.is_background and background_state.alive(crew):
         background.cancel(crew, "Crew dismissed.")
+    if crew.is_protocol:
+        # The owner stops the whole group and drains it before the receipt is read.
+        protocol_owner.stop(crew.session, crew.protocol_base, owner_stop_timeout())
     ref = crew.record["lifetime_id"]
     verdict = stop(crew.session, ref, scope="group")
     state = {"lifetime": {"ok": verdict.ok, "reason": verdict.reason}}

@@ -10,12 +10,13 @@ from captain_barbossa import agents, background, cli, config, profiles, protocol
 from captain_barbossa.pane import Pane
 from captain_barbossa.placement import Placement
 from captain_barbossa.store import read_json
-from tests.home_isolation import SessionCase
+from tests.home_isolation import SessionCase, pane_transport
 
 
 class RecruitmentProfilesTests(SessionCase):
     def setUp(self):
         super().setUp()
+        pane_transport(self)
         self.directory, self.meta = sessions.session(self.project, self.pane, create=True)
         self.settings = {}
         self.real_settings = config.settings.__wrapped__

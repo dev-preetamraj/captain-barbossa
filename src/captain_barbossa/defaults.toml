@@ -15,6 +15,10 @@ isolation_enabled = false
 checkout = "auto"
 # The model new crew are recruited with, when `captain crew` gets no --model.
 model = "cheap"
+# Codex: "protocol" uses an owned app-server and native remote TUI; "pane" uses
+# pane-driven delivery. Pi protocol uses a native-TUI extension socket.
+# Claude, grok and --background keep their existing paths.
+transport = "protocol"
 # Seconds `captain wait` watches before reporting a bare timeout. A timeout is not news,
 # and a captain woken to read one spent a model turn to learn nothing, so the default is a
 # full day: quiet stays quiet and only a real event returns. --timeout still wins, and 0

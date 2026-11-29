@@ -56,6 +56,14 @@ os.environ.update(HOME=HOME, USERPROFILE=HOME, CAPTAIN_MEMORY_ROOT=MEMORY_ROOT)
 atexit.register(shutil.rmtree, ROOT, ignore_errors=True)
 
 
+def pane_transport(case):
+    """Pin claude and codex recruits to pane crew, the transport the calling tests exercise
+    ([crew] transport = "pane"); protocol crew have their own tests."""
+    from captain_barbossa import agents
+
+    case.enterContext(patch.object(agents, "protocol_transport", return_value=False))
+
+
 # What a captain reads about its own pane from the environment. Only the tests that go
 # through a real launch need them; the rest pass a pane dict in.
 HERDR = {"HERDR_WORKSPACE_ID": "w1", "HERDR_TAB_ID": "w1:t1", "HERDR_PANE_ID": "w1:p1"}

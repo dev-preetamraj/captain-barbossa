@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import config, usage
+from captain_barbossa import config, protocol_state, usage
 from captain_barbossa.models import model_ids
 from captain_barbossa.usage import context_limit, model_for_events, usage_for_events
 
@@ -721,6 +721,93 @@ class PriceSourceTests(unittest.TestCase):
             _dashboard(prices_file="~/contracted.json"),
         ):
             self.assertEqual(usage._prices()["claude-opus-5"], {"output_cost_per_token": 2e-09})
+
+
+class ProtocolUsageTests(LimitTestCase):
+    """A protocol crew's owner snapshot replaces history scraping and is never summed."""
+
+    def setUp(self):
+        super().setUp()
+        self.events = self.root / "events" / "jack-b.jsonl"
+        self.base = self.root / "protocol" / "jack-b"
+        self.base.mkdir(parents=True)
+        self.events.parent.mkdir()
+
+    def snapshot(self, provider, model, data):
+        launch = {"schema": protocol_state.SCHEMA, "provider": provider, "model": model}
+        protocol_state.write_launch(self.base, launch)
+        (self.base / "usage.json").write_text(json.dumps({"snapshot": data}), encoding="utf-8")
+
+    def test_claude_cumulative_model_usage(self):
+        table = {
+            "claude-opus-5-5": {"inputTokens": 10, "outputTokens": 5, "cacheReadInputTokens": 100}
+        }
+        self.snapshot(
+            "claude",
+            "claude-opus-5-5",
+            {
+                "usage": {"input_tokens": 2, "cache_read_input_tokens": 40},
+                "modelUsage": table,
+                "total_cost_usd": 0.25,
+            },
+        )
+        for _ in range(2):  # a reread is the same snapshot, not a second sum
+            frame = usage_for_events(self.events)
+            self.assertEqual((frame["tokens"], frame["context"], frame["cost"]), (115, 42, 0.25))
+
+    def test_codex_token_usage_is_priced_from_the_table(self):
+        total = {"inputTokens": 1000, "cachedInputTokens": 400, "outputTokens": 100}
+        self.snapshot(
+            "codex",
+            "gpt-5.6-terra",
+            {"total": total, "last": {"inputTokens": 300}, "modelContextWindow": 258400},
+        )
+        frame = usage_for_events(self.events)
+        self.assertEqual((frame["tokens"], frame["context"], frame["limit"]), (1100, 300, 258400))
+        self.assertIsNotNone(frame["cost"])
+
+    def test_pi_usage_preserves_native_cost_and_context(self):
+        self.snapshot(
+            "pi",
+            "test-model",
+            {
+                "totals": {"input": 10, "output": 5, "cacheRead": 20, "cacheWrite": 2},
+                "cost": 0.125,
+                "context": {"tokens": 11, "contextWindow": 100, "percent": 11},
+            },
+        )
+        expected = {
+            "input": 10,
+            "output": 5,
+            "cache_read": 20,
+            "cache_write": 2,
+            "tokens": 37,
+            "cost": 0.125,
+            "model": "test-model",
+            "context": 11,
+            "limit": 100,
+            "rate": None,
+        }
+        with patch.object(usage, "_prices", side_effect=AssertionError("pi supplies native cost")):
+            self.assertEqual(usage_for_events(self.events, cached_only=False), expected)
+            frozen = usage.freeze(self.events, "b")
+        self.assertEqual(frozen, {**expected, "context": None, "limit": None})
+        (self.base / "usage.json").unlink()
+        self.assertEqual(usage_for_events(self.events), frozen)
+
+    def test_pi_usage_context_can_be_unknown(self):
+        self.snapshot(
+            "pi",
+            "test-model",
+            {"totals": {"input": 10}, "cost": 0, "context": {"tokens": None, "contextWindow": 100}},
+        )
+        frame = usage_for_events(self.events)
+        self.assertEqual((frame["cost"], frame["context"], frame["limit"]), (0, None, 100))
+
+    def test_no_snapshot_yet_is_unknown_not_scraped(self):
+        self.snapshot("codex", None, {})
+        (self.base / "usage.json").unlink()
+        self.assertIsNone(usage_for_events(self.events))
 
 
 class SavedUsageTests(unittest.TestCase):

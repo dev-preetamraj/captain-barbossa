@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from . import background_state, lifetime
+from . import background_state, lifetime, protocol_state
 from .approval import REASONS, Request, Verdict, decide, protected, recipe_flag
 from .crew import Crew, event_status
 from .eventlog import MAX_EVENT_BYTES, read_events
@@ -73,6 +73,8 @@ COMMIT_TOKEN = re.compile(
     r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])(?:[0-9a-f]{7,31}|[0-9a-f]{33,40})\b"
 )
 QUESTION_INTERVAL = 300
+# Submissions of one mail a protocol crew's native may refuse before it bounces.
+RELAY_ATTEMPTS = 3
 # Task text: an unquoted uppercase marker, a multi-word or SHOUTED angle slot, or a {{slot}}.
 # Tags, generics, <a@b.c> and quoted or lowercase marker words are prose about code.
 PLACEHOLDER = re.compile(
@@ -352,19 +354,22 @@ def validate_actor(crew, args):
 
 
 def check_action(assignment, project, action, paths, held=lambda paths: False):
-    if assignment["state"] == "done":
-        raise CaptainError("Assignment is already done.")
-    if action not in assignment["actions"]:
+    completed = assignment["state"] == "done"
+    actions = ("read", "search", "test", "edit", "format") if completed else assignment["actions"]
+    if action not in actions:
         raise CaptainError(f"[action-not-granted] Action {action!r} was not granted.")
     if action in WRITE_ACTIONS:
         if not paths:
             raise CaptainError("This action requires explicit owned paths.")
         for path in owned_paths(project, paths):
+            if completed and held([path]):
+                raise CaptainError(f"[flagged-crew] Path is owned by another crew: {path}")
             if any(Path(path).is_relative_to(Path(owner)) for owner in assignment["paths"]):
                 continue
             # The edit hook auto-claims unowned, unprotected checkout files.
             if (
                 action == "edit"
+                and not completed
                 and not Path(path).is_absolute()
                 and not protected(Path(path).parts)
             ):
@@ -488,8 +493,6 @@ def change(crew, args, project):
                 ),
             )
             return {"assignment_id": assignment["id"], "allowed": True}
-        if assignment["state"] == "done":
-            raise CaptainError("Assignment is already done.")
         if args.command == "ask":
             check_text(args.question, "question")
             if assignment["question"]:
@@ -502,9 +505,12 @@ def change(crew, args, project):
                 "escalated": False,
             }
             assignment["question"] = question
-            assignment["state"] = "asked"
+            if assignment["state"] != "done":
+                assignment["state"] = "asked"
             notice(assignment, "asked", f"{question['id']}: {args.question}")
             return {"assignment_id": assignment["id"], "question_id": question["id"]}
+        if assignment["state"] == "done":
+            raise CaptainError("Assignment is already done.")
         if assignment["question"]:
             raise CaptainError("Answer the pending question before done.")
         if any(message["delivery"] == "prepared" for message in assignment["messages"]):
@@ -626,6 +632,15 @@ def deliver_before_done(crew):
 
     Called outside the protocol lock, because the receipt takes it.
     """
+    if crew.is_protocol:
+        relay(crew)
+        if unread(crew):
+            # Its owner delivers the body at the native's next boundary, right after this.
+            raise CaptainError(
+                "[mail-pending] Mail from the captain is on its way to you. Read it when it "
+                "arrives, act on it, then run done again."
+            )
+        return
     messages = unread(crew)
     if not messages:
         return
@@ -866,6 +881,9 @@ def ring(crew, message_id):
     bounce the mail. A broken nudge is the harness, not the crew, so it holds instead.
     Mail is already durable, so no outcome here can lose the message.
     """
+    if crew.is_protocol:
+        relay(crew)
+        return
     prior = last_ring(crew)
     provider = crew.record.get("provider")
     landed, unreachable, gate, draft, held = False, None, None, None, None
@@ -1110,6 +1128,9 @@ def drain(crew):
     """
     if crew.is_background:
         return  # no doorbell: its owner reads the one message it runs
+    if crew.is_protocol:
+        relay(crew)
+        return
     messages = unread(crew)
     record = last_ring(crew)
     stall = False
@@ -1142,6 +1163,76 @@ def drain(crew):
         if not registration_expired and time.time() - record["at"] < interval:
             return
     ring(crew, message_id)
+
+
+def owner_gone(crew):
+    """A protocol crew's owner state when it can no longer deliver, else None."""
+    try:
+        state = protocol_state.status(crew.protocol_base)
+    except (CaptainError, OSError, ValueError):
+        return "unreadable"
+    return state if state in (*protocol_state.TERMINAL, "lost") else None
+
+
+def relay(crew):
+    """A protocol crew's mail rides its owner, never a doorbell: submit each unread body,
+    receipt it only on the native's consumed evidence, and resubmit a refusal a bounded
+    number of times. Sent or accepted mail is never resent on a mere timeout."""
+    directory, base = crew.session.directory, crew.protocol_base
+    gone = owner_gone(crew)
+    states = protocol_state.command_states(base) if gone != "unreadable" else {}
+    consumed, bounced = [], []
+    with lock(directory / "protocol.lock"):
+        for message in queued(directory, crew.crew_id):
+            state = states.get(message.get("command"))
+            attempts = message.get("attempts", 0)
+            if state == "consumed":
+                consumed.append(message["id"])
+            elif gone:
+                bounced.append((message["id"], f"[protocol-exit] the crew's owner is {gone}."))
+            elif message.get("command") and state != "rejected":
+                continue
+            elif attempts >= RELAY_ATTEMPTS:
+                bounced.append((message["id"], f"the native refused it {attempts} times."))
+            else:
+                try:
+                    message["command"] = protocol_state.publish(
+                        base,
+                        "submit",
+                        epoch=protocol_state.read_launch(base)["epoch"],
+                        assignment=message["assignment_id"],
+                        data={"text": render(directory, [message]), "mail": message["id"]},
+                    )
+                except CaptainError as exc:
+                    bounced.append((message["id"], str(exc)))
+                    continue
+                message["attempts"] = attempts + 1
+                write_json(mail_dir(directory, crew.crew_id) / f"{message['id']}.json", message)
+    if consumed:
+        receipt(directory, crew.crew_id, consumed, started=True)
+    for message_id, reason in bounced:
+        bounce(crew, message_id, reason)
+
+
+def reconcile_protocol(crew, assignment, gone):
+    """Tell the captain once that an unfinished assignment lost its owner. Never a done: the
+    crew's evidence stays on disk and dismissal retires it."""
+    if not gone or assignment["state"] == "done" or assignment.get("owner_exit"):
+        return
+    assignment["owner_exit"] = gone
+    reason = ""
+    try:
+        reason = protocol_state.read_launch(crew.protocol_base).get("reason") or ""
+    except (CaptainError, OSError, ValueError):
+        pass
+    notice(
+        assignment,
+        "error",
+        f"[protocol-exit] {crew.display_name}'s owner is {gone}"
+        + (f" ({reason})" if reason else "")
+        + f"; nothing was restarted. Evidence: {crew.protocol_base}. Check its owned paths, "
+        "then dismiss it and recruit a replacement.",
+    )
 
 
 def deliver(
@@ -1177,7 +1268,7 @@ def deliver(
             ):
                 raise CaptainError("[message-id-conflict] Message ID has different content.")
         else:
-            if assignment["state"] == "done":
+            if assignment["state"] == "done" and not question_id:
                 raise CaptainError("Assignment is done; use assign with an explicit handoff.")
             question = assignment["question"]
             if question and question_id != question["id"]:
@@ -1214,7 +1305,8 @@ def mark_sent(assignment, message):
     question = assignment["question"]
     if question and question["id"] == message["question_id"]:
         assignment["question"] = None
-        assignment["state"] = "working"
+        if assignment["state"] != "done":
+            assignment["state"] = "working"
 
 
 def result(crew, assignment, status, summary="", delivery_id=None):
@@ -1431,7 +1523,9 @@ def recruit_stopped(crew):
 
 def poll(crew, ack=None, modal=True):
     drain(crew)
-    paneless = crew.is_background
+    # A protocol crew's pane is only a viewer: its evidence is the owner's, never Herdr's.
+    paneless = crew.is_background or crew.is_protocol
+    gone = owner_gone(crew) if crew.is_protocol else None
     failed = not paneless and not crew.record.get("pane") and recruit_stopped(crew)
     # Every Herdr read happens here, before the lock: a slow read must not hold up other
     # protocol verbs. Status is read every tick; the screen heuristics are throttled and
@@ -1495,8 +1589,10 @@ def poll(crew, ack=None, modal=True):
             if pending["result"]["status"] == "done" and assignment["report"]:
                 pending["result"]["summary"] = done_summary(assignment)
             return pending["result"]
-        if paneless:
+        if crew.is_background:
             reconcile_background(crew, assignment)
+        elif crew.is_protocol:
+            reconcile_protocol(crew, assignment, gone)
         seq, offset = assignment["ack_seq"], assignment.get("scan_offset", assignment["offset"])
         native_status, cleared, blocked_id = assignment["native_status"], False, ""
         if seq < len(assignment["notices"]):
