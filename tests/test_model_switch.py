@@ -9,7 +9,7 @@ from captain_barbossa import agents, cli, config, models, runtime, sessions, sto
 from captain_barbossa import pane as panes
 from captain_barbossa.pane import Pane
 from captain_barbossa.runtime import CaptainError
-from tests.home_isolation import HERDR, SessionCase
+from tests.home_isolation import HERDR, SessionCase, pane_transport
 from tests.test_submit import codex_context_screen, pi_update_screen
 
 CODEX_PICKER = """
@@ -788,6 +788,7 @@ def pane_stub(base):
 class CrewModelTests(SessionCase):
     def setUp(self):
         super().setUp()
+        pane_transport(self)
         self.enterContext(patch.dict(os.environ, HERDR))
         self.enterContext(patch.object(panes, "READY_POLLS", 1))
         # nudge_block/nudge read a realistic agent status these ad hoc herdr fakes don't model;

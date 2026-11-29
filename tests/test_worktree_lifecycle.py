@@ -21,12 +21,13 @@ from captain_barbossa import (
     worktrees,
 )
 from captain_barbossa.runtime import CaptainError
-from tests.home_isolation import SessionCase
+from tests.home_isolation import SessionCase, pane_transport
 
 
 class WorktreeLifecycleTests(SessionCase):
     def setUp(self):
         super().setUp()
+        pane_transport(self)
         self.git("init")
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.invalid")
@@ -290,6 +291,7 @@ class WorktreeLifecycleTests(SessionCase):
                     results.discard(self.session, manifest["id"], "user discarded")
                 crew = SimpleNamespace(
                     is_background=False,
+                    is_protocol=False,
                     session=self.session,
                     record={"lifetime_id": record["incarnation_id"], "worktree_id": record["id"]},
                 )
@@ -318,6 +320,7 @@ class WorktreeLifecycleTests(SessionCase):
     def retire(self, record):
         crew = SimpleNamespace(
             is_background=False,
+            is_protocol=False,
             session=self.session,
             record={"lifetime_id": record["incarnation_id"], "worktree_id": record["id"]},
         )

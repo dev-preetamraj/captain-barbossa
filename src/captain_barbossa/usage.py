@@ -12,7 +12,7 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-from . import config, history_manifest, models, store
+from . import config, history_manifest, models, protocol_state, store
 from .runtime import CaptainError
 
 # Prices change without a new model shipping, so they are fetched rather than tabulated
@@ -67,6 +67,9 @@ def usage_for_events(events_path, *, cached_only=True):
         except CaptainError:
             return None
         return value.get("usage") if isinstance(value.get("usage"), dict) else None
+    base = _protocol_base(events_path)
+    if base is not None:
+        return _protocol_usage(base, cached_only=cached_only)
     directory = Path(events_path).parent.parent.resolve() / "native-history"
     manifest = directory / f"{Path(events_path).stem}.json"
     if not os.path.lexists(manifest):
@@ -109,8 +112,13 @@ def freeze(events_path, incarnation, *, provider=None, transcripts=None, native_
         if data.get("incarnation_id") != incarnation:
             raise CaptainError("Saved usage belongs to another incarnation.")
         return data.get("usage")
-    value = _live_usage(
-        events_path, provider=provider, transcripts=transcripts, native_root=native_root
+    base = _protocol_base(events_path)
+    value = (
+        _protocol_usage(base)
+        if base is not None
+        else _live_usage(
+            events_path, provider=provider, transcripts=transcripts, native_root=native_root
+        )
     )
     if value is not None:
         value = {key: value.get(key) for key in (*_FIELDS, "tokens", "cost", "model")}
@@ -118,6 +126,60 @@ def freeze(events_path, incarnation, *, provider=None, transcripts=None, native_
     store.private_dir(saved.parent)
     store.write_json(saved, {"incarnation_id": incarnation, "usage": value})
     return value
+
+
+def _protocol_base(events_path):
+    """A protocol crew's owner directory, whose snapshot replaces history scraping."""
+    path = Path(events_path)
+    base = path.parent.parent / "protocol" / path.stem
+    return base if os.path.lexists(protocol_state.paths(base)["launch"]) else None
+
+
+def _protocol_usage(base, *, cached_only=True):
+    """The owner's latest cumulative snapshot as a frame; it is replaced, never summed."""
+    try:
+        launch = protocol_state.read_launch(base)
+        data = store.read_json(protocol_state.paths(base)["usage"], max_bytes=JOURNAL_BYTES)
+    except (CaptainError, OSError, ValueError):
+        return None
+    snapshot = data.get("snapshot") if isinstance(data, dict) else None
+    if not isinstance(snapshot, dict):
+        return None
+    model = launch.get("model")
+    if launch.get("provider") == "claude":
+        table = snapshot.get("modelUsage") or {}
+        rows = [entry for entry in table.values() if isinstance(entry, dict)]
+        totals = {
+            name: sum(_count(row.get(key)) for row in rows)
+            for name, key in (
+                ("input", "inputTokens"),
+                ("output", "outputTokens"),
+                ("cache_read", "cacheReadInputTokens"),
+                ("cache_write", "cacheCreationInputTokens"),
+            )
+        }
+        last = snapshot.get("usage") or {}
+        context = sum(
+            _count(last.get(_FIELDS[name])) for name in ("input", "cache_read", "cache_write")
+        )
+        model = model or next(reversed(table), None)
+        cost = snapshot.get("total_cost_usd")
+        cost = cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
+        limit = context_limit(model, cached_only=cached_only)
+    else:
+        camel = lambda usage: {  # noqa: E731
+            "input_tokens": usage.get("inputTokens"),
+            "cached_input_tokens": usage.get("cachedInputTokens"),
+            "output_tokens": usage.get("outputTokens"),
+            "cache_write_input_tokens": usage.get("cacheWriteInputTokens"),
+        }
+        totals = _codex_counts(camel(snapshot.get("total") or {}))
+        context = _context(_codex_counts(camel(snapshot.get("last") or {})))
+        limit = _configured_limit() or _count(snapshot.get("modelContextWindow")) or None
+        price = _for_model(_prices(cached_only=cached_only), model)
+        # ponytail: totals priced at the current model; a mid-session switch skews it.
+        cost = _turn_cost(price, totals, 0) if price else None
+    return _frame(totals, context, limit, model, cost, [])
 
 
 def _saved(path):

@@ -60,7 +60,8 @@ def captain_command(session_id):
     return shlex.join([python_command(), "-m", "captain_barbossa", "--session", session_id])
 
 
-def agent_instructions(directory, role, provider=None):
+def agent_instructions(directory, role, provider=None, protocol=False):
+    """protocol: a crew whose owner hands it mail as user messages, so it never fetches any."""
     is_crew = role.startswith("crew member ")
     command = captain_command(directory.name)
     name = shlex.quote(role.removeprefix("crew member "))
@@ -100,7 +101,7 @@ Never run blocking CAPTAIN wait or wait --all from Bash in pi."""
     # Its own hook already delivered; the fetch line would describe a step that happened.
     mail_line = (
         ""
-        if provider in HOOK_DELIVERED
+        if provider in HOOK_DELIVERED or protocol
         else f"Read your mail at the start of every turn: {command} inbox {name}\n"
     )
     # The captain's own model titles the session in a turn it already runs; once named, this
@@ -215,8 +216,8 @@ command once (not inherited by handoff) or do it yourself with CAPTAIN do:
   CAPTAIN grant 'NAME' --command 'TEXT' --assignment ID
 Grants are a guard-rail, not a security boundary; grok has no hook, so only its own
 auto mode applies. Never grant global shell/Python approval or treat a report as
-authorization. Codex crew hooks need the user's trust once, in the pane. Never type
-over the user's draft in the captain pane.
+authorization. Codex crew hooks need the user's trust once, in a pane. Never type
+over the user's draft in the captain pane. Claude/codex crew panes are read-only views.
 Worktree crew: before dismissing, CAPTAIN result collect WORKTREE_ID, review with result
 show RESULT_ID, then result apply RESULT_ID (unstaged) or discard --reason TEXT.
 When crew finishes and reports, dismiss it yourself without asking:
@@ -234,7 +235,8 @@ Names are case-insensitive; ask about unknown/ambiguous names. Focus only naviga
 to existing crew's pane/tab: do not recruit or send a task.
 Send a running crew a follow-up prompt; it keeps its pane and conversation:
   CAPTAIN tell 'NAME' 'message' --assignment ID
-Mail reaches a busy crew only at its turn boundary. To stop one now (wrong file,
+Mail reaches a busy claude/codex crew at its next tool step, pi/grok only at its turn
+boundary. To stop one now (wrong file,
 wrong approach, runaway), interrupt then tell; it keeps its pane and assignment:
   CAPTAIN interrupt 'NAME' [--reason 'why']
 See this session's crew and their live status in a table:
@@ -270,34 +272,70 @@ the work in the working tree and report the diff.
 CLAUDE_NO_ATTRIBUTION = json.dumps({"attribution": {"commit": "", "pr": "", "sessionUrl": False}})
 
 
+def claude_settings(hook, crew, add_dirs=()):
+    settings = json.loads(CLAUDE_NO_ATTRIBUTION)
+    if hook:
+        settings["hooks"] = {
+            event: [{"hooks": [{"type": "command", "command": shlex.join(hook)}]}]
+            # An unregistered delivery hook cannot fire and nothing else notices, so
+            # test_stop_hook pins this list to DELIVERY_HOOKS.
+            for event in (*DELIVERY_HOOKS, "Notification", "PermissionRequest")
+        }
+        if crew:
+            # Auto mode runs most calls unasked and PermissionRequest fires only when
+            # Claude would ask, so PreToolUse denies flagged effects: crew never prompt.
+            settings["hooks"]["PreToolUse"] = settings["hooks"]["Stop"]
+            settings["hooks"]["PostToolUse"] = settings["hooks"]["Stop"]
+            settings["hooks"]["PostToolUseFailure"] = settings["hooks"]["Stop"]
+    if add_dirs:
+        # PreToolUse still gates every call; this only lifts the working-directory check.
+        settings["permissions"] = {"additionalDirectories": list(add_dirs)}
+    return settings
+
+
+def codex_hook(event, hook):
+    """One Codex hook declaration; trust hashes this literal text, so it never varies."""
+    return [
+        "-c",
+        f'hooks.{event}=[{{hooks=[{{type="command",command='
+        + json.dumps(shlex.join(hook))
+        + "}]}]",
+    ]
+
+
+def protocol_options(provider, instructions, events, add_dirs=(), extra=()):
+    """Launch options for a protocol crew's adapter: the pane crew's instructions and
+    guards, without the pane. Codex runs like pane crew (on-request): PreToolUse denies
+    flagged effects, escalations reach the owner's approval gate (the PermissionRequest
+    hook's role) and the sandbox holds the rest."""
+    hook = hook_command(events)
+    if provider == "claude":
+        return {
+            "permission_mode": "auto",
+            "settings": claude_settings(hook, True, add_dirs),
+            "args": ["--append-system-prompt", instructions, *extra],
+        }
+    hook = [*hook[:-1], "--environment"]
+    args = ["-c", "developer_instructions=" + json.dumps(instructions, ensure_ascii=False)]
+    args += ["-c", "features.hooks=true"]
+    for event in ("SessionStart", "Stop", "PreToolUse"):
+        args += codex_hook(event, hook)
+    if add_dirs:
+        args += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps(list(add_dirs))]
+    return {"args": [*args, *extra], "approval": "on-request", "sandbox": "workspace-write"}
+
+
 def native_args(provider, instructions, model=None, events=None, add_dirs=()):
     """add_dirs: directories of crew-owned paths outside the checkout, made writable."""
     hook = hook_command(events) if events is not None else None
     # pi has no permission prompts; its extension (pi_history) pipes PreToolUse to the hook.
     crew = events is not None and Path(events).stem != "captain"
     if provider == "claude":
-        settings = json.loads(CLAUDE_NO_ATTRIBUTION)
-        if hook:
-            settings["hooks"] = {
-                event: [{"hooks": [{"type": "command", "command": shlex.join(hook)}]}]
-                # An unregistered delivery hook cannot fire and nothing else notices, so
-                # test_stop_hook pins this list to DELIVERY_HOOKS.
-                for event in (*DELIVERY_HOOKS, "Notification", "PermissionRequest")
-            }
-            if crew:
-                # Auto mode runs most calls unasked and PermissionRequest fires only when
-                # Claude would ask, so PreToolUse denies flagged effects: crew never prompt.
-                settings["hooks"]["PreToolUse"] = settings["hooks"]["Stop"]
-                settings["hooks"]["PostToolUse"] = settings["hooks"]["Stop"]
-                settings["hooks"]["PostToolUseFailure"] = settings["hooks"]["Stop"]
-        if add_dirs:
-            # PreToolUse still gates every call; this only lifts the working-directory check.
-            settings["permissions"] = {"additionalDirectories": list(add_dirs)}
         flags = [
             "--append-system-prompt",
             instructions,
             "--settings",
-            json.dumps(settings),
+            json.dumps(claude_settings(hook, crew, add_dirs)),
         ]
         flags += ["--permission-mode", "auto"] if crew else []
     elif provider == "pi":
@@ -315,14 +353,7 @@ def native_args(provider, instructions, model=None, events=None, add_dirs=()):
             # Codex hashes the literal command for trust; bind identity from launch env.
             hook = [*hook[:-1], "--environment"]
             flags.extend(["-c", "notify=" + json.dumps(hook)])
-            flags.extend(
-                [
-                    "-c",
-                    'hooks.SessionStart=[{hooks=[{type="command",command='
-                    + json.dumps(shlex.join(hook))
-                    + "}]}]",
-                ]
-            )
+            flags.extend(codex_hook("SessionStart", hook))
         if crew:
             # The update screen is no composer: it would hold the crew's first prompt.
             flags.extend(["-c", "check_for_update_on_startup=false"])
@@ -331,14 +362,7 @@ def native_args(provider, instructions, model=None, events=None, add_dirs=()):
             # them. Invoke Python directly: a nested login shell can pollute the JSON stdout.
             flags.extend(["-c", "features.hooks=true"])
             for event in ("Stop", "PreToolUse", "PermissionRequest"):
-                flags.extend(
-                    [
-                        "-c",
-                        f'hooks.{event}=[{{hooks=[{{type="command",command='
-                        + json.dumps(shlex.join(hook))
-                        + "}]}]",
-                    ]
-                )
+                flags.extend(codex_hook(event, hook))
         # No approvals_reviewer: the hooks deny flagged effects and the sandbox holds the
         # rest. --add-dir makes owned outside directories writable; .git stays read-only.
         # (Below the hook floor these flags are all there is.)

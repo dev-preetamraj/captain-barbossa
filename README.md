@@ -35,7 +35,9 @@ captain update
 ```
 
 This runs `uv tool upgrade captain-barbossa`. Running captains keep the old
-code until restarted with `captain --session <session-id>`.
+code until restarted with `captain --session <session-id>`. It is refused, naming the
+crew, while any protocol crew is still running, so no owner continues on replaced code;
+dismiss them first.
 
 ## Quickstart
 
@@ -149,6 +151,19 @@ choice's source. Only an empty crew agent with no captain metadata needs a picke
 delegation requests to it. See
 [crew-lifecycle.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/crew-lifecycle.md)
 for naming, launch behavior, checkout modes, failure handling, and editing guardrails.
+
+Claude crew use the native pane path. Codex protocol crew have a detached owner
+driving `codex app-server` over a private Unix WebSocket. After the first turn
+finishes, the pane attaches the native Codex TUI to that thread; users can type there.
+`tell`, `answer`, `interrupt` and `model` also remain available. Mail reaches a busy protocol crew mid-turn, at its next
+tool step. A missing viewer never stops the crew, and closing it is not a dismissal.
+Codex protocol crew run every command and patch it cannot prove harmless past the
+same approval gate and one-shot grants as the hooks. Pi protocol crew retain their
+native TUI and managed pane writer; a private authenticated extension socket carries
+mail and controls, alongside the existing approval/history extension. Grok and
+`--background` crew are unchanged. `[crew] transport = "pane"` falls back to the
+pane-driven Codex/pi paths; see
+[protocol-crew.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/protocol-crew.md).
 
 Crew use the captain working tree by default, including its dirty, staged, and
 untracked files. Give simultaneous shared-checkout writers disjoint files and
@@ -283,7 +298,11 @@ refused, so `wait` shows the real result whatever the report claims. The receipt
 leads the delivery, and report lines starting with `[verify]` are quoted so they
 cannot pose as one.
 
-`assign`, `tell`, and `answer` write a durable mail file. For Claude crew,
+`assign`, `tell`, and `answer` write a durable mail file. A protocol crew's owner
+submits each body once and the mail counts as read only when the native shows it
+consumed it (Claude replays the message, Codex records it as a user item); a refused
+submission is resubmitted at most three times, then bounced, and `done` is refused
+while mail is still in flight. For pane-transport Claude crew,
 every ring is the fixed wake line; native hooks deliver the body as
 `additionalContext` and write its receipt after flushing it. For other providers,
 the first ring prompts the assignment plus a line to run `captain inbox NAME`;

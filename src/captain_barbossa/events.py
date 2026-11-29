@@ -561,8 +561,12 @@ def append_event(args=None):
         sys.stdout.flush()
 
 
-def record_event(events_path, event):
-    """Append one hook event and answer it; Unverified when its crew identity is not bound."""
+def record_event(events_path, event, reply=True):
+    """Append one hook event and answer it; Unverified when its crew identity is not bound.
+
+    reply=False is a protocol owner judging a native approval request: the verdict is
+    returned instead of printed.
+    """
     if events_path == "--environment":
         try:
             events_path = environment_events()
@@ -668,11 +672,12 @@ def record_event(events_path, event):
             )
     if permission is not None:
         output = permission_output(permission, kind, provider)
-        if output:
+        if output and reply:
             print(json.dumps(output))
             sys.stdout.flush()
-        return
-    if provider == "codex" and event.get("hook_event_name") == "Stop":
+        return permission
+    protocol_crew = bool(incarnation) and crew.record.get("execution") == "protocol"
+    if (provider == "codex" or protocol_crew) and event.get("hook_event_name") == "Stop":
         # Codex Stop accepts decision/reason, not Claude's mail additionalContext.
         output = {}
         if not event.get("stop_hook_active"):
@@ -686,7 +691,12 @@ def record_event(events_path, event):
         sys.stdout.flush()
         return
     # stop_hook_active means a block already fired; blocking again would loop the crew.
-    if kind not in DELIVERY_HOOKS or (kind == "Stop" and event.get("stop_hook_active")):
+    # A protocol crew's owner delivers its mail; a hook copy would arrive twice.
+    if (
+        protocol_crew
+        or kind not in DELIVERY_HOOKS
+        or (kind == "Stop" and event.get("stop_hook_active"))
+    ):
         return
     try:
         deliver_mail(Path(events_path), kind)

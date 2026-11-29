@@ -6,7 +6,7 @@ import urllib.request
 
 import questionary
 
-from . import __version__
+from . import __version__, protocol_state, store
 from .runtime import CaptainError
 
 PYPI_URL = "https://pypi.org/pypi/captain-barbossa/json"
@@ -31,7 +31,18 @@ def _is_newer(latest, installed):
 
 
 def upgrade():
-    """Upgrade the installed tool. Returns uv's exit code."""
+    """Upgrade the installed tool. Returns uv's exit code.
+
+    Refused while a protocol owner runs: it and its hooks would continue on replaced code.
+    """
+    # Protocol crew only run in durable sessions, all under the state root.
+    running = protocol_state.running([store.state_root()])
+    if running:
+        crew = ", ".join(sorted({path.name.rsplit("-", 1)[0] for path in running}))
+        raise CaptainError(
+            f"[update-refused] Protocol crew still run on this version: {crew}. Dismiss them "
+            "(or let their sessions end), then update."
+        )
     try:
         return subprocess.run(UPGRADE_COMMAND).returncode
     except FileNotFoundError as exc:
@@ -53,5 +64,6 @@ def check_for_update():
     if confirmed:
         try:
             upgrade()
-        except CaptainError:
+        except CaptainError as exc:
+            print(f"captain: {exc}")
             return

@@ -123,7 +123,12 @@ The commented list of shipped keys and defaults is in
 and is exactly what `captain init` writes. The tables cover:
 
 - `[captain]`: the captain's CLI and optional starting model.
-- `[crew]`: crew agent, placement, model, timeouts, and checkout isolation.
+- `[crew]`: crew agent, placement, model, timeouts, checkout isolation, and
+  `transport`: `"protocol"` (shipped) runs Codex through a captain-owned app-server
+  with a native remote TUI pane, and pi through an authenticated extension socket
+  alongside its native TUI. `"pane"` falls back to pane-driven Codex/pi.
+  Claude, grok and background crew ignore it. See
+  [protocol-crew.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/protocol-crew.md).
 - `[memory]`: whether `--scope user` preferences auto-load (`user_enabled`, which a
   project can set false) and their total size cap (`user_limit`, refused at 16000 or
   more so the 32000-character launch digest cut never reaches them). See

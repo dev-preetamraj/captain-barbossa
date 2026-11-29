@@ -2,13 +2,14 @@ import contextlib
 import importlib.metadata
 import io
 import os
+import tempfile
 import tomllib
 import unittest
 import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from captain_barbossa import cli
+from captain_barbossa import cli, store
 from captain_barbossa.update_check import UPGRADE_COMMAND, check_for_update
 
 
@@ -123,6 +124,31 @@ class UpdateCommandTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("captain-only", err.getvalue())
         run.assert_not_called()
+
+
+class ProtocolOwnerUpdateTests(unittest.TestCase):
+    """An update would leave a running protocol owner and its hooks on replaced code."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"CAPTAIN_STATE_ROOT": str(self.root)}))
+        self.base = self.root / "p" / "sessions" / "s" / "protocol" / ("jack-1-" + "b" * 32)
+        self.base.mkdir(parents=True)
+        (self.base / "launch.json").write_text("{}")
+
+    def test_update_is_refused_while_an_owner_runs_and_names_its_crew(self):
+        with (
+            store.lock(self.base / "owner.lock"),
+            patch("captain_barbossa.update_check.subprocess.run") as run,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(cli.main(["update"]), 1)
+        run.assert_not_called()
+        self.assertIn("update-refused", err.getvalue())
+        self.assertIn("jack-1", err.getvalue())
+        with patch("captain_barbossa.update_check.subprocess.run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(cli.main(["update"]), 0)
 
 
 class VersionTests(unittest.TestCase):

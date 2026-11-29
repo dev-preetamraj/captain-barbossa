@@ -1,0 +1,317 @@
+"""Pure Codex app-server codec; the owner supplies I/O and deadlines."""
+
+import re
+
+from .protocol_state import Event, ProtocolError, Refused
+from .websocket_transport import Transport
+
+MIN_VERSION = (0, 172, 0)
+UNREAD = "[mail-unread] the turn ended before the steered mail was read"
+
+
+class Adapter:
+    def __init__(self, launch):
+        self.launch = launch
+        self.options = launch.get("options") or {}
+        if launch.get("endpoint"):
+            self.connect = lambda deadline: Transport(launch["endpoint"], deadline)
+        self.thread = None
+        self.turn = None
+        self.model = launch.get("model")
+        self.serial = 0
+        self.pending = {}
+        self.mail = {}
+        # Submissions held while a turn/start is unanswered; steered once its turn exists.
+        self.held = []
+        self.permissions = {}
+        # File changes by item id: the approval request names the item, not its paths.
+        self.changes = {}
+        self.ended = set()
+        self.cancellation = None
+
+    def argv(self):
+        found = re.search(r"\d+\.\d+\.\d+", str(self.launch.get("version") or ""))
+        if not found or tuple(map(int, found.group().split("."))) < MIN_VERSION:
+            raise ProtocolError(
+                f"codex {self.launch.get('version')!r} is unsupported; protocol crew need "
+                f"{'.'.join(map(str, MIN_VERSION))} or newer."
+            )
+        extra = self.options.get("args") or []
+        if not isinstance(extra, list) or not all(isinstance(arg, str) for arg in extra):
+            raise ProtocolError("options.args must be a list of strings.")
+        listen = ["--listen", self.launch["endpoint"]] if self.launch.get("endpoint") else []
+        return [self.launch["binary"], "app-server", *listen, *extra]
+
+    def _request(self, method, params, command=None, retry=False):
+        self.serial += 1
+        self.pending[self.serial] = (method, command, params, retry)
+        return {"id": self.serial, "method": method, "params": params}
+
+    def start(self):
+        return [
+            self._request(
+                "initialize",
+                {
+                    "clientInfo": {"name": "captain", "version": "1"},
+                    "capabilities": {"experimentalApi": True},
+                },
+            )
+        ]
+
+    def submit(self, command):
+        if not self.thread or command.id in self.mail:
+            raise ProtocolError("invalid submission state")
+        text = command.data["text"] + "\n[captain-mail:" + command.id + "]"
+        self.mail[command.id] = {
+            "text": text,
+            "turn": self.turn,
+            "accepted": False,
+            "seen": set(),
+            "consumed": False,
+        }
+        if any(row[0] == "turn/start" for row in self.pending.values()):
+            self.held.append(command.id)
+            return []
+        return [self._send(command.id)]
+
+    def _send(self, command):
+        text = self.mail[command]["text"]
+        params = {"threadId": self.thread, "input": [{"type": "text", "text": text}]}
+        method = "turn/start"
+        if self.turn:
+            method = "turn/steer"
+            params["expectedTurnId"] = self.turn
+        elif self.model:
+            params["model"] = self.model
+        self.mail[command]["turn"] = self.turn
+        return self._request(method, params, command)
+
+    def _flush(self):
+        frames = []
+        while self.held and not any(row[0] == "turn/start" for row in self.pending.values()):
+            frames.append(self._send(self.held.pop(0)))
+        return frames
+
+    def interrupt(self, command):
+        if not self.turn:
+            raise Refused("[interrupt-idle] no turn is running")
+        if self.cancellation:
+            raise Refused("[interrupt-pending] an interrupt of this turn is unconfirmed")
+        params = {"threadId": self.thread, "turnId": self.turn}
+        self.cancellation = (command.id, params, False)
+        return [self._request("turn/interrupt", params, command.id)]
+
+    def set_model(self, command):
+        self.model = command.data["model"]
+        return []
+
+    def respond_permission(self, event, allow, reason):
+        request = event.data["request"]
+        if request not in self.permissions:
+            raise ProtocolError("unknown approval")
+        supported = self.permissions.pop(request)
+        return [
+            {"id": request, "result": {"decision": "accept" if allow and supported else "decline"}}
+        ]
+
+    def _receipts(self):
+        events = []
+        for command, mail in self.mail.items():
+            if mail["accepted"] and mail["turn"] in mail["seen"] and not mail["consumed"]:
+                mail["consumed"] = True
+                events.append(Event("consumed", command))
+        return events
+
+    def feed(self, message):
+        try:
+            return self._feed(message)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ProtocolError("malformed Codex frame") from exc
+
+    def _feed(self, message):
+        if not isinstance(message, dict):
+            raise ProtocolError("Codex frame is not an object")
+        events, frames = [], []
+        if "method" not in message:
+            request = message["id"]
+            if request not in self.pending or ("result" in message) == ("error" in message):
+                raise ProtocolError("uncorrelated Codex response")
+            method, command, params, retry = self.pending.pop(request)
+            if "error" in message:
+                error = message["error"]
+                if (
+                    method == "turn/interrupt"
+                    and not retry
+                    and self.cancellation
+                    and error.get("code") == -32600
+                    and "no active turn" in error["message"]
+                ):
+                    self.cancellation = (command, params, True)
+                    return [], []
+                if not command:
+                    raise ProtocolError("Codex handshake failed")
+                if method == "turn/interrupt":
+                    self.cancellation = None
+                return [Event("rejected", command, {"reason": error["message"]})], self._flush()
+            result = message["result"]
+            if not isinstance(result, dict):
+                raise ProtocolError("invalid result")
+            if method == "initialize":
+                params = {
+                    "cwd": self.launch["cwd"],
+                    "approvalPolicy": self.options.get("approval", "untrusted"),
+                    "approvalsReviewer": "user",
+                    "sandbox": self.options.get("sandbox", "read-only"),
+                }
+                method = "thread/start"
+                if self.launch.get("resume"):
+                    method = "thread/resume"
+                    params["threadId"] = self.launch["native_id"]
+                frames = [{"method": "initialized", "params": {}}, self._request(method, params)]
+            elif method in ("thread/start", "thread/resume"):
+                self.thread = result["thread"]["id"]
+                if not isinstance(self.thread, str) or not self.thread:
+                    raise ProtocolError("missing thread identity")
+                if self.launch.get("resume") and self.thread != self.launch["native_id"]:
+                    raise ProtocolError("resume changed thread")
+                events.append(
+                    Event("ready", data={"native_id": self.thread, "model": result.get("model")})
+                )
+            elif method in ("turn/start", "turn/steer"):
+                turn = result["turn"]["id"] if method == "turn/start" else result["turnId"]
+                if not isinstance(turn, str) or not turn:
+                    raise ProtocolError("missing turn identity")
+                if method == "turn/start":
+                    self.turn = turn
+                elif turn != params["expectedTurnId"]:
+                    raise ProtocolError("steer changed turn")
+                self.mail[command].update(turn=turn, accepted=True)
+                events.append(Event("accepted", command))
+                if turn in self.ended:
+                    # The steer landed on a turn that already finished: it was never read.
+                    del self.mail[command]
+                    events.append(Event("rejected", command, {"reason": UNREAD}))
+                events.extend(self._receipts())
+                frames.extend(self._flush())
+            elif method == "turn/interrupt":
+                self.cancellation = None
+                events.append(Event("accepted", command))
+            return events, frames
+        method, params = message["method"], message.get("params", {})
+        if not isinstance(method, str) or not isinstance(params, dict):
+            raise ProtocolError("invalid notification")
+        # The app-server broadcasts every loaded thread, e.g. an attached TUI's ephemeral
+        # title thread; only this crew's thread is ours to judge.
+        foreign = params.get("threadId", self.thread) != self.thread
+        if "id" in message:
+            request = message["id"]
+            if (
+                not isinstance(request, (str, int))
+                or isinstance(request, bool)
+                or request in self.permissions
+            ):
+                raise ProtocolError("invalid or duplicate approval id")
+            supported = not foreign and method in (
+                "item/commandExecution/requestApproval",
+                "item/fileChange/requestApproval",
+            )
+            self.permissions[request] = supported
+            tool = "unknown"
+            if supported:
+                tool = "Bash" if method == "item/commandExecution/requestApproval" else "Edit"
+            data = {
+                "request": request,
+                "tool": tool,
+                "summary": str(params.get("command", params.get("reason", "approval")))[:2000],
+                "turn": params.get("turnId"),
+                "item": params.get("itemId"),
+                "cwd": params.get("cwd"),
+            }
+            if tool == "Bash" and isinstance(params.get("command"), str):
+                data["command"] = params["command"]
+            if tool == "Edit":
+                data["changes"] = self.changes.get(params.get("itemId"), [])
+            return [Event("permission", data=data)], []
+        if foreign:
+            return [], []
+        if method == "item/completed":
+            item = params["item"]
+            if item["type"] == "userMessage":
+                text = "".join(part["text"] for part in item["content"] if part["type"] == "text")
+                for mail in self.mail.values():
+                    if text == mail["text"]:
+                        mail["seen"].add(params["turnId"])
+                events.extend(self._receipts())
+            elif item["type"] == "agentMessage" and isinstance(item.get("text"), str):
+                events.append(Event("text", data={"text": item["text"]}))
+            elif item["type"] in ("commandExecution", "fileChange"):
+                self.changes.pop(item["id"], None)
+                note = item.get("status", "")
+                if item.get("exitCode") is not None:
+                    note = f"{note} exit {item['exitCode']}"
+                events.append(
+                    Event("tool", data={"name": item["type"], "phase": "result", "summary": note})
+                )
+        elif method == "turn/completed":
+            turn = params["turn"]
+            if turn["status"] not in ("completed", "interrupted", "failed"):
+                raise ProtocolError("unknown terminal status")
+            events.append(Event("turn", data={"state": turn["status"], "turn": turn["id"]}))
+            self.ended.add(turn["id"])
+            if self.turn == turn["id"]:
+                self.turn = None
+            if self.cancellation and self.cancellation[1]["turnId"] == turn["id"]:
+                events.append(
+                    Event(
+                        "rejected",
+                        self.cancellation[0],
+                        {"reason": "[interrupt-unknown] turn ended before cancellation confirmed"},
+                    )
+                )
+                self.cancellation = None
+            # A steer accepted into this turn but never recorded as a user item went unread.
+            for command, mail in list(self.mail.items()):
+                if mail["turn"] == turn["id"] and mail["accepted"] and not mail["consumed"]:
+                    del self.mail[command]
+                    events.append(Event("rejected", command, {"reason": UNREAD}))
+        elif method == "turn/started":
+            events.append(Event("turn", data={"state": "started", "turn": params["turn"]["id"]}))
+        elif method == "thread/settings/updated":
+            events.append(Event("model", data={"model": params["model"]}))
+        elif method == "thread/tokenUsage/updated":
+            usage = params["tokenUsage"]
+            if not isinstance(usage, dict) or not isinstance(usage["total"], dict):
+                raise ProtocolError("invalid usage")
+            events.append(Event("usage", data=usage))
+        elif method == "item/started" and params["item"]["type"] in (
+            "commandExecution",
+            "fileChange",
+        ):
+            item = params["item"]
+            if item["type"] == "fileChange":
+                self.changes[item["id"]] = [
+                    {
+                        "path": change["path"],
+                        "kind": change["kind"]["type"],
+                        "move": change["kind"].get("move_path"),
+                    }
+                    for change in item["changes"]
+                ]
+                summary = ", ".join(change["path"] for change in item["changes"])
+            else:
+                summary = str(item.get("command", ""))
+            events.append(
+                Event(
+                    "tool", data={"name": item["type"], "phase": "start", "summary": summary[:200]}
+                )
+            )
+        if method == "item/started" and params["item"]["type"] != "userMessage":
+            if (
+                self.cancellation
+                and self.cancellation[2]
+                and params["turnId"] == self.cancellation[1]["turnId"]
+            ):
+                command, bound, _ = self.cancellation
+                self.cancellation = (command, bound, False)
+                frames.append(self._request("turn/interrupt", bound, command, retry=True))
+        return events, frames

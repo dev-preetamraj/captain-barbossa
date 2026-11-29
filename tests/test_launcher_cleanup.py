@@ -8,12 +8,13 @@ from captain_barbossa import agents, cli, protocol, runtime, sessions
 from captain_barbossa import pane as panes
 from captain_barbossa.crew import Crew
 from captain_barbossa.pane import Pane
-from tests.home_isolation import HERDR, SessionCase
+from tests.home_isolation import HERDR, SessionCase, pane_transport
 
 
 class LauncherCleanupTests(SessionCase):
     def setUp(self):
         super().setUp()
+        pane_transport(self)
         self.enterContext(patch.dict(os.environ, HERDR))
         self.enterContext(patch.object(panes, "READY_POLLS", 1))
         # These fakes don't model a realistic agent status for the mail doorbell; give
