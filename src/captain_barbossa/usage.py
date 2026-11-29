@@ -145,8 +145,8 @@ def _protocol_usage(base, *, cached_only=True):
     snapshot = data.get("snapshot") if isinstance(data, dict) else None
     if not isinstance(snapshot, dict):
         return None
-    model = launch.get("model")
-    if launch.get("provider") == "claude":
+    model, provider = launch.get("model"), launch.get("provider")
+    if provider == "claude":
         table = snapshot.get("modelUsage") or {}
         rows = [entry for entry in table.values() if isinstance(entry, dict)]
         totals = {
@@ -166,7 +166,27 @@ def _protocol_usage(base, *, cached_only=True):
         cost = snapshot.get("total_cost_usd")
         cost = cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
         limit = context_limit(model, cached_only=cached_only)
-    else:
+    elif provider == "pi":
+        counts = snapshot.get("totals")
+        if not isinstance(counts, dict):
+            return None
+        totals = {
+            name: _count(counts.get(key))
+            for name, key in (
+                ("input", "input"),
+                ("output", "output"),
+                ("cache_read", "cacheRead"),
+                ("cache_write", "cacheWrite"),
+            )
+        }
+        current = snapshot.get("context")
+        current = current if isinstance(current, dict) else {}
+        tokens = current.get("tokens")
+        context = tokens if type(tokens) is int else None
+        limit = _configured_limit() or _count(current.get("contextWindow")) or None
+        cost = snapshot.get("cost")
+        cost = cost if type(cost) in (int, float) else None
+    elif provider == "codex":
         camel = lambda usage: {  # noqa: E731
             "input_tokens": usage.get("inputTokens"),
             "cached_input_tokens": usage.get("cachedInputTokens"),
@@ -179,6 +199,8 @@ def _protocol_usage(base, *, cached_only=True):
         price = _for_model(_prices(cached_only=cached_only), model)
         # ponytail: totals priced at the current model; a mid-session switch skews it.
         cost = _turn_cost(price, totals, 0) if price else None
+    else:
+        return None
     return _frame(totals, context, limit, model, cost, [])
 
 

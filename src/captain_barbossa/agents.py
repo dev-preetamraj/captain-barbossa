@@ -198,7 +198,7 @@ def interrupt_crew(args, pane, project):
         return
     if crew.is_protocol:
         found = owner_command(crew, "interrupt", timeout=protocol_owner.INTERRUPT_WAIT + 5)
-        if found and found["kind"] == "accepted":
+        if found and found["kind"] in ("accepted", "consumed"):
             add_memory(current.graph, crew.record["agent"], "interrupted", args.reason or "captain")
             print(f"Interrupted {crew.display_name}.")
         elif found and found["kind"] == "rejected":
@@ -817,127 +817,29 @@ def native_version(binary):
     return found.stdout.strip()
 
 
-def launch_protocol(
-    crew, current, project, pane, board, rec, binary, model, assignment, task, context, *, version
-):
-    """A claude or codex crew driven by a captain-owned process over the native's own
-    protocol. Its pane only shows the conversation: a viewer that fails to open costs the
-    view, never the crew, and its exit is never a dismissal."""
-    meta, record = current.meta, crew.record
-    name, display_name, provider = crew.crew_id, record["name"], record["provider"]
-    incarnation = record["incarnation_id"]
-    try:
-        record.update(
-            assignment_id=assignment["id"],
-            status="needs_attention",
-            outside_dirs=protocol.outside_dirs(assignment["execution_root"], assignment["paths"]),
-        )
-        write_json(current.meta_path, meta)
-        execution_root = execution.root(current, record)
-        env = {
-            "CAPTAIN_ROLE": "crew",
-            "CAPTAIN_CREW": name,
-            "CAPTAIN_INCARNATION": incarnation,
-            "CAPTAIN_ASSIGNMENT": assignment["id"],
-            "CAPTAIN_SESSION": meta["id"],
-            "CAPTAIN_PROJECT": str(project.resolve()),
-            "CAPTAIN_STATE_ROOT": str(state_root()),
-            "CAPTAIN_TEMP_ROOT": str(temp_root()),
-            "CAPTAIN_WORKTREE_ID": record.get("worktree_id") or "",
-        }
-        history = native_history.prepare(crew, incarnation=incarnation, project=project)
-        env.update(history["env"])
-        text = instructions.agent_instructions(
-            current.directory, f"crew member {display_name}", provider, protocol=True
-        )
-        events = crew.events
-        private_dir(events.parent)
-        events.write_text("", encoding="utf-8")
-        events.chmod(0o600)
-        extra, native_id = history["argv"], None
-        if provider == "claude":
-            # The adapter pins the conversation itself, to the id history cleanup expects.
-            native_id, extra = extra[extra.index("--session-id") + 1], []
-        launch = {
-            "provider": provider,
-            "binary": binary,
-            "version": version,
-            "model": model,
-            "native_id": native_id,
-            "options": instructions.protocol_options(
-                provider, text + context, events, record["outside_dirs"], extra
-            ),
-            "cwd": execution_root,
-        }
-        base = protocol_owner.prepare(current, record, launch, env)
-        record["lifetime_id"] = protocol_state.read_launch(base)["lifetime_id"]
-        write_json(current.meta_path, meta)
-        protocol_owner.start(base)
-    except (CaptainError, OSError, ValueError) as exc:
-        # Nothing reached a native, so release ownership but retain the failure record.
-        with protocol.checkpoint(current.directory) as state:
-            failed = protocol.active(state, crew)
-            failed.update(state="done", report=f"Recruitment failed before launch: {exc}")
-        record.update(status="dismissed", startup_error=str(exc))
-        write_json(current.meta_path, meta)
-        raise
-    # The owner holds it until its handshake completes, then hands it over exactly once.
-    protocol.deliver(crew, task, assignment_id=assignment["id"], initial=True)
-    record.update(model=model, task=task, status="started")
-    write_json(current.meta_path, meta)
-    add_memory(current.graph, f"session:{meta['id']}", "crew", record["agent"])
-    add_memory(current.graph, record["agent"], "name", display_name)
-    add_memory(current.graph, record["agent"], "assigned", task)
-    if model:
-        add_memory(current.graph, record["agent"], "model", model)
-    launcher = current.directory / f"crew-{name}.sh"
-    viewer = [instructions.python_command(), "-m", "captain_barbossa.protocol_view", str(base)]
-    launcher.write_text(
-        f"#!/bin/sh\nunset CAPTAIN_CREW_LAUNCHER\nexec {shlex.join(viewer)}\n", encoding="utf-8"
-    )
-    launcher.chmod(0o600)
-    try:
-        created, new_pane, tab_id = open_pane(
-            pane,
-            current,
-            board,
-            rec,
-            execution_root,
-            display_name,
-            ["--env", f"CAPTAIN_CREW_LAUNCHER={launcher}"],
-        )
-        record.update(
-            pane=new_pane,
-            tab=tab_id,
-            workspace=pane["workspace_id"],
-            terminal_id=created.get("root_pane" if rec.placement == "tab" else "pane", {}).get(
-                "terminal_id"
-            ),
-            placement=rec.placement,
-            direction=rec.spot.direction,
-            split_pane=rec.spot.pane,
-            auto=rec.spot.reason,
-            column=rec.spot.column,
-            row=rec.spot.row,
-        )
-        write_json(current.meta_path, meta)
-        if rec.spot.reason:
-            add_memory(current.graph, record["agent"], "placement", f"auto: {rec.spot.reason}")
-        runtime.herdr("pane", "rename", new_pane, display_name)
-        if not shell_ready_for_input(new_pane):
-            raise CaptainError(f"Shell in pane {new_pane} is not ready for input.")
-        runtime.herdr(
-            "pane", "run", new_pane, '/bin/sh "$CAPTAIN_CREW_LAUNCHER"', expect_output=False
-        )
-        if tab_id != pane["tab_id"] and (label := Crew.tab_label(current, tab_id)):
-            runtime.herdr("tab", "rename", tab_id, label)
-    except HERDR_ERRORS as exc:
-        print(
-            f"captain: {display_name} runs without its viewer pane: {exc}. The crew is "
-            f"unaffected; its transcript is in {protocol_state.paths(base)['display']}.",
-            file=sys.stderr,
-        )
-    print(json.dumps({key: value for key, value in record.items() if key != "task"}))
+def launch_protocol(crew, binary, model, version, text, history, env, cwd):
+    """Start the protocol owner; recruitment and its optional view share the pane path."""
+    current, record = crew.session, crew.record
+    provider = record["provider"]
+    extra, native_id = history["argv"], None
+    if provider == "claude":
+        native_id, extra = extra[extra.index("--session-id") + 1], []
+    launch = {
+        "provider": provider,
+        "binary": binary,
+        "version": version,
+        "model": model,
+        "native_id": native_id,
+        "options": instructions.protocol_options(
+            provider, text, crew.events, record["outside_dirs"], extra
+        ),
+        "cwd": cwd,
+    }
+    base = protocol_owner.prepare(current, record, launch, env)
+    record["lifetime_id"] = protocol_state.read_launch(base)["lifetime_id"]
+    write_json(current.meta_path, current.meta)
+    protocol_owner.start(base)
+    return base
 
 
 def owner_command(crew, kind, data=None, timeout=0.0, settled=None):
@@ -1147,22 +1049,8 @@ def create_crew(args, pane, project):
             crew.record.update(status="dismissed", startup_error=str(exc))
             write_json(current.meta_path, meta)
             raise
-        if crew.is_protocol and provider != "pi":
-            launch_protocol(
-                crew,
-                current,
-                project,
-                pane,
-                board,
-                rec,
-                binary,
-                model,
-                assignment,
-                args.task,
-                plugin_context,
-                version=version,
-            )
-            return
+        owner_native = crew.is_protocol and provider != "pi"
+        owner_started = False
         try:
             # Reserved before launch; failures before native startup release it below.
             crew.record.update(
@@ -1217,17 +1105,38 @@ def create_crew(args, pane, project):
             private_dir(events.parent)
             events.write_text("", encoding="utf-8")
             events.chmod(0o600)
-            native_argv = [
-                binary,
-                *instructions.native_args(
-                    provider,
-                    instruction_text,
+            overrides = dict(value.split("=", 1) for value in environment[1::2])
+            overrides.pop("CAPTAIN_CREW_LAUNCHER", None)
+            if owner_native:
+                base = launch_protocol(
+                    crew,
+                    binary,
                     model,
-                    events,
-                    add_dirs=crew.record["outside_dirs"],
-                ),
-                *history["argv"],
-            ]
+                    version,
+                    instruction_text,
+                    history,
+                    overrides,
+                    execution_root,
+                )
+                owner_started = True
+                native_argv = [
+                    instructions.python_command(),
+                    "-m",
+                    "captain_barbossa.protocol_view",
+                    str(base),
+                ]
+            else:
+                native_argv = [
+                    binary,
+                    *instructions.native_args(
+                        provider,
+                        instruction_text,
+                        model,
+                        events,
+                        add_dirs=crew.record["outside_dirs"],
+                    ),
+                    *history["argv"],
+                ]
             bridge = None
             if crew.is_protocol and provider == "pi":
                 socket_dir = socket_directory()
@@ -1239,9 +1148,7 @@ def create_crew(args, pane, project):
                 extension_path.chmod(0o600)
                 native_argv.extend(["--extension", str(extension_path)])
             command = shlex.join(native_argv)
-            if managed:
-                overrides = dict(value.split("=", 1) for value in environment[1::2])
-                overrides.pop("CAPTAIN_CREW_LAUNCHER", None)
+            if managed and not owner_native:
                 ref = lifetime.prepare(current, crew.record, native_argv, overrides, execution_root)
                 crew.record["lifetime_id"] = ref
                 write_json(current.meta_path, meta)
@@ -1275,10 +1182,11 @@ def create_crew(args, pane, project):
                 encoding="utf-8",
             )
             launcher.chmod(0o600)
-            created, new_pane, tab_id = open_pane(
-                pane, current, board, rec, execution_root, display_name, environment
-            )
-        except HERDR_ERRORS as exc:
+        except (*HERDR_ERRORS, ValueError) as exc:
+            if owner_started:
+                crew.record.update(status="needs_attention", startup_error=str(exc))
+                write_json(current.meta_path, meta)
+                raise
             # No native task was delivered, so release ownership but retain the failure record.
             with protocol.checkpoint(current.directory) as state:
                 failed = protocol.active(state, crew)
@@ -1295,12 +1203,7 @@ def create_crew(args, pane, project):
             "name": display_name,
             "agent": crew_agent,
             "provider": provider,
-            "pane": new_pane,
-            "tab": tab_id,
             "workspace": pane["workspace_id"],
-            "terminal_id": created.get("root_pane" if placement == "tab" else "pane", {}).get(
-                "terminal_id"
-            ),
             "placement": placement,
             "direction": direction,
             "split_pane": split_pane,
@@ -1316,8 +1219,27 @@ def create_crew(args, pane, project):
         crew.record = record
         meta["crew"][name] = record
         write_json(current.meta_path, meta)
+        if owner_native:
+            # Delivery does not depend on the optional viewer opening successfully.
+            protocol.deliver(crew, args.task, assignment_id=assignment["id"], initial=True)
+        add_memory(current.graph, f"session:{meta['id']}", "crew", crew_agent)
+        add_memory(current.graph, crew_agent, "name", display_name)
+        add_memory(current.graph, crew_agent, "assigned", args.task)
+        if model:
+            add_memory(current.graph, crew_agent, "model", model)
         try:
-            if managed:
+            created, new_pane, tab_id = open_pane(
+                pane, current, board, rec, execution_root, display_name, environment
+            )
+            record.update(
+                pane=new_pane,
+                tab=tab_id,
+                terminal_id=created.get("root_pane" if placement == "tab" else "pane", {}).get(
+                    "terminal_id"
+                ),
+            )
+            write_json(current.meta_path, meta)
+            if managed and not owner_native:
                 if not record["terminal_id"]:
                     actual = runtime.herdr("pane", "get", new_pane).get("pane", {})
                     if (
@@ -1331,11 +1253,6 @@ def create_crew(args, pane, project):
                     record["terminal_id"] = actual.get("terminal_id")
                     write_json(current.meta_path, meta)
                 lifetime.bind(current, ref, record)
-            add_memory(current.graph, f"session:{meta['id']}", "crew", crew_agent)
-            add_memory(current.graph, crew_agent, "name", display_name)
-            add_memory(current.graph, crew_agent, "assigned", args.task)
-            if model:
-                add_memory(current.graph, crew_agent, "model", model)
             if auto:
                 add_memory(current.graph, crew_agent, "placement", f"auto: {auto}")
             runtime.herdr("pane", "rename", new_pane, display_name)
@@ -1344,9 +1261,10 @@ def create_crew(args, pane, project):
                     f"Shell in pane {new_pane} is not ready for input; answer any interactive "
                     "question before retrying."
                 )
-            message_id = protocol.deliver(
-                crew, args.task, assignment_id=assignment["id"], initial=True, queue_only=True
-            )
+            if not owner_native:
+                message_id = protocol.deliver(
+                    crew, args.task, assignment_id=assignment["id"], initial=True, queue_only=True
+                )
             runtime.herdr(
                 "pane", "run", new_pane, '/bin/sh "$CAPTAIN_CREW_LAUNCHER"', expect_output=False
             )
@@ -1354,15 +1272,33 @@ def create_crew(args, pane, project):
                 # Running but held at a screen: the pane stays, and the captain's wait gets
                 # the one needs_attention it would raise itself; the held ring adds none.
                 protocol.attend_startup(crew)
-            protocol.ring(crew, message_id)
+            if not owner_native:
+                protocol.ring(crew, message_id)
             record["status"] = "started"
             if tab_id != pane["tab_id"]:
                 label = Crew.tab_label(current, tab_id)
                 if label:
                     runtime.herdr("tab", "rename", tab_id, label)
         except HERDR_ERRORS as exc:
+            if owner_native:
+                record["status"] = "started"
+                write_json(current.meta_path, meta)
+                print(
+                    f"captain: {display_name} runs without its viewer pane: {exc}. The crew is "
+                    f"unaffected; its transcript is in {protocol_state.paths(base)['display']}.",
+                    file=sys.stderr,
+                )
+                print(json.dumps({key: value for key, value in record.items() if key != "task"}))
+                return
             record["status"] = "needs_attention"
             write_json(current.meta_path, meta)
+            if not record.get("pane"):
+                with protocol.checkpoint(current.directory) as state:
+                    failed = protocol.active(state, crew)
+                    failed.update(state="done", report=f"Recruitment failed before launch: {exc}")
+                record.update(status="dismissed", startup_error=str(exc))
+                write_json(current.meta_path, meta)
+                raise
             try:
                 screen = crew.pane.startup_screen()
             except Exception:  # a diagnostic read must never mask the startup failure

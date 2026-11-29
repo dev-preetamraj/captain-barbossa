@@ -1,5 +1,6 @@
 """pi delivery evidence and authenticated native-TUI channel."""
 
+import io
 import json
 import shutil
 import socket
@@ -9,7 +10,10 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from captain_barbossa import agents
 from captain_barbossa.pi_protocol import Adapter, Listener, extension
 from captain_barbossa.protocol_state import Command, ProtocolError, Refused
 
@@ -34,13 +38,6 @@ class PiProtocolTransportTests(unittest.TestCase):
                 self.adapter.feed({"kind": kind})
         with self.assertRaises(Refused):
             self.adapter.argv()
-
-    def test_native_extension_keeps_gate_separate(self):
-        source = extension("/private/bridge", "x" * 64)
-        self.assertIn("deliverAs:'steer'", source)
-        self.assertIn("pi.on('agent_settled'", source)
-        self.assertNotIn("pi.on('tool_call'", source)
-        self.assertNotIn("setEditorText", source)
 
     def test_private_socket_authentication_and_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -88,6 +85,88 @@ class PiProtocolTransportTests(unittest.TestCase):
             timeout=5,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_abort_requires_confirmed_settlement(self):
+        source = extension("/unused/socket", "x" * 64)
+        probe = source.replace(
+            "import { createConnection } from 'node:net';",
+            "const createConnection = () => socket;",
+        ).replace("export default function(pi)", "function install(pi)")
+        probe += r"""
+const handlers = {}, listeners = {}, frames = [];
+let aborts = 0, idle = false, throws = false;
+const socket = {
+  writableLength: 0,
+  on: (name, fn) => { listeners[name] = fn; },
+  write: line => frames.push(JSON.parse(line)),
+  destroy: () => {},
+};
+const ctx = {
+  isIdle: () => idle,
+  abort: () => { aborts++; if (throws) throw new Error('abort failed'); },
+  sessionManager: {getSessionId: () => 'native', getEntries: () => []},
+  getContextUsage: () => null,
+};
+install({on: (name, fn) => { handlers[name] = fn; }});
+handlers.session_start({}, ctx);
+const send = c => listeners.data(Buffer.from(JSON.stringify(c) + '\n'));
+send({authenticated: true});
+const outcomes = id => frames.filter(f => f.command === id).map(f => f.kind);
+const check = (ok) => { if (!ok) throw new Error(JSON.stringify(frames)); };
+send({op:'abort', id:'stop', data:{}});
+check(aborts === 1 && outcomes('stop').length === 0);
+send({op:'abort', id:'duplicate', data:{}});
+check(aborts === 1 && outcomes('duplicate').join() === 'rejected');
+handlers.agent_settled({aborted:true}, ctx);
+check(outcomes('stop').join() === 'consumed');
+send({op:'abort', id:'natural', data:{}});
+handlers.agent_settled({aborted:false}, ctx);
+check(outcomes('natural').join() === 'rejected');
+idle = true;
+send({op:'abort', id:'idle', data:{}});
+check(outcomes('idle').join() === 'rejected');
+idle = false; throws = true;
+send({op:'abort', id:'failed', data:{}});
+check(outcomes('failed').join() === 'rejected');
+throws = false;
+send({op:'abort', id:'retry', data:{}});
+check(outcomes('retry').length === 0);
+handlers.agent_settled({aborted:true}, ctx);
+check(outcomes('retry').join() === 'consumed');
+handlers.session_shutdown();
+"""
+        result = subprocess.run(
+            ["node", "--input-type=module"],
+            input=probe,
+            text=True,
+            capture_output=True,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_interrupt_cli_recognizes_settlement_before_poll(self):
+        crew = SimpleNamespace(
+            is_dismissed=False,
+            is_background=False,
+            is_protocol=True,
+            record={"agent": "jack"},
+            display_name="Jack",
+        )
+        for kind in ("accepted", "consumed", "rejected", None):
+            outcome = {"kind": kind, "data": {"reason": "not aborted"}} if kind else None
+            with (
+                self.subTest(kind=kind),
+                patch.object(
+                    agents.Crew, "for_args", return_value=(SimpleNamespace(graph={}), crew)
+                ),
+                patch.object(agents, "owner_command", return_value=outcome),
+                patch.object(agents, "add_memory") as memory,
+                patch("sys.stdout", new_callable=io.StringIO) as output,
+            ):
+                agents.interrupt_crew(SimpleNamespace(reason=None), {}, Path("/project"))
+                self.assertEqual(memory.called, kind in ("accepted", "consumed"))
+                self.assertEqual("Interrupted Jack." in output.getvalue(), memory.called)
 
     def test_bad_auth_and_expired_deadline_close_listener(self):
         with tempfile.TemporaryDirectory() as directory:

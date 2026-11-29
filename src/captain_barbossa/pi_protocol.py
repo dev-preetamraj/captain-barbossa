@@ -178,7 +178,7 @@ export default function(pi) {
       } else if (c.op === 'abort') {
         if (ctx.isIdle() || abortId) throw new Error('pi idle or abort pending');
         abortId = c.id;
-        ctx.abort(); emit('accepted', {}, c.id);
+        ctx.abort();
       } else if (c.op === 'model') {
         if (!ctx.isIdle()) throw new Error('model change requires idle pi');
         const slash = c.data.model.indexOf('/');
@@ -187,7 +187,10 @@ export default function(pi) {
         emit('accepted', {}, c.id);
         emit('consumed', {}, c.id);
       } else return fail();
-    } catch (error) { emit('rejected', {reason:String(error)}, c.id); }
+    } catch (error) {
+      if (abortId === c.id) abortId = undefined;
+      emit('rejected', {reason:String(error)}, c.id);
+    }
   }
   pi.on('session_start', (_event, context) => {
     ctx = context;

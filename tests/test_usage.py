@@ -766,6 +766,44 @@ class ProtocolUsageTests(LimitTestCase):
         self.assertEqual((frame["tokens"], frame["context"], frame["limit"]), (1100, 300, 258400))
         self.assertIsNotNone(frame["cost"])
 
+    def test_pi_usage_preserves_native_cost_and_context(self):
+        self.snapshot(
+            "pi",
+            "test-model",
+            {
+                "totals": {"input": 10, "output": 5, "cacheRead": 20, "cacheWrite": 2},
+                "cost": 0.125,
+                "context": {"tokens": 11, "contextWindow": 100, "percent": 11},
+            },
+        )
+        expected = {
+            "input": 10,
+            "output": 5,
+            "cache_read": 20,
+            "cache_write": 2,
+            "tokens": 37,
+            "cost": 0.125,
+            "model": "test-model",
+            "context": 11,
+            "limit": 100,
+            "rate": None,
+        }
+        with patch.object(usage, "_prices", side_effect=AssertionError("pi supplies native cost")):
+            self.assertEqual(usage_for_events(self.events, cached_only=False), expected)
+            frozen = usage.freeze(self.events, "b")
+        self.assertEqual(frozen, {**expected, "context": None, "limit": None})
+        (self.base / "usage.json").unlink()
+        self.assertEqual(usage_for_events(self.events), frozen)
+
+    def test_pi_usage_context_can_be_unknown(self):
+        self.snapshot(
+            "pi",
+            "test-model",
+            {"totals": {"input": 10}, "cost": 0, "context": {"tokens": None, "contextWindow": 100}},
+        )
+        frame = usage_for_events(self.events)
+        self.assertEqual((frame["cost"], frame["context"], frame["limit"]), (0, None, 100))
+
     def test_no_snapshot_yet_is_unknown_not_scraped(self):
         self.snapshot("codex", None, {})
         (self.base / "usage.json").unlink()

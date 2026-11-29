@@ -286,13 +286,7 @@ class CodexTransportTests(unittest.TestCase):
         with self.assertRaises(ProtocolError):
             Adapter({"binary": "codex", "cwd": "/p", "version": "codex-cli 0.171.9"}).argv()
 
-    def test_resume_usage_is_snapshot(self):
-        self.adapter = Adapter(
-            {"binary": "codex", "cwd": "/project", "resume": True, "native_id": "thread"}
-        )
-        _, frames = self.reply(self.adapter.start()[0], {})
-        self.assertEqual(frames[1]["method"], "thread/resume")
-        self.reply(frames[1], {"thread": {"id": "thread"}})
+    def test_usage_is_snapshot(self):
         usage = {
             "total": {"totalTokens": 100},
             "last": {"totalTokens": 20},
@@ -301,6 +295,34 @@ class CodexTransportTests(unittest.TestCase):
         for _ in range(2):
             events, _ = self.notify("thread/tokenUsage/updated", tokenUsage=usage)
             self.assertEqual(events[0].data, usage)
+
+    def test_tui_started_turn_accepts_interrupt_and_steered_mail(self):
+        events, _ = self.notify("turn/started", turn={"id": "tui-turn"})
+        self.assertEqual(events[0].data, {"state": "started", "turn": "tui-turn"})
+        mail = self.adapter.submit(self.command("mail", text="hello"))[0]
+        self.assertEqual(mail["method"], "turn/steer")
+        self.assertEqual(mail["params"]["expectedTurnId"], "tui-turn")
+        stop = self.adapter.interrupt(self.command("stop"))[0]
+        self.assertEqual(stop["params"], {"threadId": "thread", "turnId": "tui-turn"})
+        self.notify("turn/completed", turn={"id": "tui-turn", "status": "interrupted"})
+        with self.assertRaises(Refused):
+            self.adapter.interrupt(self.command("again"))
+        mail = self.adapter.submit(self.command("next", text="hello"))[0]
+        self.assertEqual(mail["method"], "turn/start")
+
+    def test_foreign_start_does_not_replace_active_turn(self):
+        self.notify("turn/started", turn={"id": "tui-turn"})
+        self.adapter.feed(
+            {
+                "method": "turn/started",
+                "params": {"threadId": "foreign", "turn": {"id": "other"}},
+            }
+        )
+        self.assertEqual(self.adapter.turn, "tui-turn")
+        for turn in (None, "", 12):
+            with self.subTest(turn=turn), self.assertRaises(ProtocolError):
+                self.notify("turn/started", turn={"id": turn})
+        self.assertEqual(self.adapter.turn, "tui-turn")
 
     def test_malformed_fails_closed(self):
         for message in (

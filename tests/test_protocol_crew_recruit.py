@@ -137,6 +137,49 @@ class ProtocolCrewRecruitTests(SessionCase):
         ]
         self.assertEqual(typed, [])
 
+    def test_owner_recruit_prepares_history_and_instructions_once(self):
+        with (
+            patch.object(
+                agents.native_history, "prepare", wraps=agents.native_history.prepare
+            ) as history,
+            patch.object(
+                agents.instructions,
+                "agent_instructions",
+                wraps=agents.instructions.agent_instructions,
+            ) as instructions,
+            patch.object(agents.instructions, "native_args") as native_args,
+            patch.object(lifetime, "bind") as bind,
+        ):
+            self.recruit("codex")
+        history.assert_called_once()
+        instructions.assert_called_once()
+        self.assertTrue(instructions.call_args.kwargs["protocol"])
+        native_args.assert_not_called()
+        bind.assert_not_called()
+
+    def test_viewer_failure_does_not_release_owner_assignment_or_lose_mail(self):
+        with patch.object(agents, "open_pane", side_effect=runtime.CaptainError("no viewer")):
+            crew = self.recruit("codex")
+        self.assertEqual(crew.record["status"], "started")
+        self.assertNotIn("pane", crew.record)
+        self.assertNotEqual(protocol.active_assignment(crew)["state"], "done")
+        self.assertEqual(
+            len(list(protocol_state.paths(crew.protocol_base)["commands"].glob("*.json"))), 1
+        )
+        self.assertIn("runs without its viewer pane", self.stderr.getvalue())
+
+    def test_owner_setup_failure_releases_assignment(self):
+        with (
+            patch.object(protocol_owner, "prepare", side_effect=ValueError("bad options")),
+            self.assertRaisesRegex(ValueError, "bad options"),
+        ):
+            self.recruit("codex")
+        current = sessions.Session(self.directory, store.read_json(self.directory / "session.json"))
+        crew = Crew("jack", current.meta["crew"]["jack"], current)
+        self.assertEqual(crew.record["status"], "dismissed")
+        self.assertEqual(protocol.active_assignment(crew)["state"], "done")
+        self.assertFalse(any(call[:2] == ("pane", "split") for call in self.calls))
+
     def test_old_codex_recruits_in_its_native_pane_and_explains_fallback(self):
         crew = self.recruit("codex", version="codex-cli 0.171.9", use_protocol=False)
         self.assertFalse(crew.is_protocol)

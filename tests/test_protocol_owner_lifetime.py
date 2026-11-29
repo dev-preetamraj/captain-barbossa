@@ -166,20 +166,11 @@ class OwnerLifetimeTests(SessionCase):
         self.assertIn("stale incarnation", self.exit(base)["data"]["reason"])
         self.assertEqual(lifetime.read(self.session, self.ref(base))["state"], "prepared")
 
-    def test_owner_outlives_its_recruiter_and_viewer(self):
+    def test_owner_outlives_its_recruiter_without_a_pane(self):
         base = fake_protocol.prepare(self.session, self.crew)
         subprocess.run([sys.executable, "-c", DETACH, *fake_protocol.owner_argv(base)], check=True)
         self.addCleanup(fake_protocol.stop, base)
         self.reach(base, "ready")
-        viewer = subprocess.Popen(
-            [sys.executable, "-m", "captain_barbossa.protocol_view", str(base)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-        )
-        self.addCleanup(viewer.wait)
-        self.addCleanup(viewer.stdout.close)
-        self.assertTrue(viewer.stdout.readline().startswith(b"will | toy toy-1"))
-        viewer.kill()
         epoch = protocol_state.read_launch(base)["epoch"]
         command = protocol_state.publish(base, "submit", epoch=epoch, data={"text": "still here"})
         self.assertTrue(

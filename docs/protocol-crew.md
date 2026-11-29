@@ -56,8 +56,8 @@ pattern, not its single-turn timeout, headless report parser or automatic settle
 A protocol owner survives assignment completion and serves successive assignments.
 
 Recruitment allocates crew and assignment under existing locks, writes a bounded
-launch intent, starts the owner, then starts a plain Herdr viewer. The owner claims
-the intent once, starts the native child through lifetime, completes the protocol
+launch intent, starts the owner, and opens the provider's native pane. The owner
+claims the intent once, connects to the native process, completes the protocol
 handshake and publishes readiness. Failed startup reports error, never done.
 Bind every command/event to session, crew, incarnation, assignment and owner epoch;
 reject stale commands after handoff or resume. Pin checkout, native binary/version,
@@ -72,7 +72,7 @@ Separate display deltas from durable control evidence so verbose output cannot
 silently evict delivery/approval state. Compact only acknowledged control history.
 
 Liveness is the owner lock plus lifetime evidence, not PID, pane presence or a
-heartbeat deadline. A missing viewer does not kill a crew. A lost owner triggers
+heartbeat deadline. Closing the attached Codex TUI does not kill its owner. A lost owner triggers
 guard shutdown, an error notice and retained recovery state, never assignment done.
 Before replacement, prove the old writer stopped; otherwise retain everything and
 refuse resume. Resume is explicit, preserving native session/thread identity and
@@ -88,7 +88,7 @@ report nor `--force`, but shutdown must still be verified. Dismiss revokes new
 commands, interrupts, shuts down the entire managed group (including background
 tasks), drains bounded output, freezes usage, then runs existing native-history and
 worktree retirement. Failed shutdown leaves cleanup pending. Only then close the
-viewer through existing Herdr runtime calls. Viewer exit itself is not dismissal.
+pane through existing Herdr runtime calls. Pane exit itself is not dismissal.
 
 Captain restart reconnects through durable state, not inherited pipes. A Captain
 package update must not turn an old owner into mixed-version code: `captain update`
@@ -175,20 +175,16 @@ verified; do not allow a hook denial to be overturned by an RPC answer.
 
 ## Pane, usage and removal boundary
 
-Herdr shows a read-only plain-text stream: crew/assignment/model header, delivery
-and question status, assistant text, concise tool start/result summaries, permission
-denials, native errors and explicit owner exit. No interactive composer or native
-picker. Display answers as text, sanitize terminal escapes, truncate tool output,
-and keep raw sensitive protocol payloads out of the display. Focus still focuses
-this pane; tell/answer/interrupt/model remain Captain commands. Viewer reconnect
-replays a bounded tail; a slow viewer cannot backpressure the native process.
+Herdr shows the interactive native TUI, not a text replay of the owner's log.
+`protocol_view.py` only attaches Codex to the app-server and sanitizes startup
+errors before printing them. Pi runs its TUI directly. The owner keeps bounded
+`display.jsonl` diagnostics separate from durable control evidence.
 
-`usage.py` accepts owner snapshots in its existing frame shape. Deduplicate by
-native turn/event identity and owner epoch: Claude modelUsage/cost and Codex totals
-are cumulative, so never sum snapshots or resumed totals twice. Preserve per-model
-breakdowns and unknown/stale indicators; Codex cost is unknown unless explicitly
-estimated using the existing pricing path. Freeze final frames before history
-retirement. Dashboard remains its existing plain-text refresh loop.
+`usage.py` accepts owner snapshots in its existing frame shape. Snapshots are
+cumulative and replaced, never summed. Pi supplies totals, cost and current context;
+Claude supplies model usage and estimated cost; Codex cost uses the pricing table.
+Freeze final totals and cost before history retirement. Dashboard remains its
+existing plain-text refresh loop.
 
 Delete Claude/Codex crew branches for typing, echo/draft detection, composer nudges,
 startup/modal/footer recognition, model picker keys and interrupt keystrokes in
@@ -213,7 +209,7 @@ records, with no upward imports from adapters into agents or protocol.
 
 | Workstream | Exclusive files and responsibility |
 | --- | --- |
-| Shared foundation, completed first | `protocol_state.py`: private records, command IDs, snapshots and schema; `protocol_owner.py`: managed process and adapter dispatch; `protocol_view.py`: text rendering |
+| Shared foundation, completed first | `protocol_state.py`: private records, command IDs, snapshots and schema; `protocol_owner.py`: managed process and adapter dispatch; `protocol_view.py`: Codex attachment launcher |
 | Claude crew | `claude_protocol.py`, `tests/test_claude_protocol_transport.py`: stream-json codec, controls, correlation, capabilities |
 | Codex crew | `codex_protocol.py`, `tests/test_codex_protocol_transport.py`: RPC codec, bidirectional ID namespaces, thread/turn state, approval variants |
 | Integrator after adapters | existing agents/protocol/events/crew/instructions/models/usage/dashboard/lifetime and CLI wiring; shared lifecycle tests and docs |
@@ -233,7 +229,7 @@ files; provider crews never edit them concurrently.
    fallback message; do not guess protocol support from the older hook floor.
 2. **Shared foundation:** implement durable command/evidence state and guarded
    owner with fake adapters; test launch claim races, stale incarnations, lock
-   liveness, owner/captain/viewer death, malformed/oversized output and shutdown.
+   liveness, owner/recruiter death, malformed/oversized output and shutdown.
 3. **Parallel adapters:** each crew owns only its two files above; use fake native
    subprocesses and sanitized protocol fixtures. Test out-of-order replies,
    unsolicited notifications, approval duplication, EOF, interrupts, model changes,
@@ -251,8 +247,8 @@ files; provider crews never edit them concurrently.
 ## Adapter contract (frozen)
 
 Phase 2 implements the shared side: `protocol_state.py` (records, ids, schema, the
-types below), `protocol_owner.py` (owner) and `protocol_view.py` (pane). Adapters are
-exercised only through the fake in `tests/fake_protocol.py`.
+types below) and `protocol_owner.py` (owner). Shared owner tests use the fake
+adapter in `tests/fake_protocol.py`.
 
 Socket transport extension: adapters may expose
 `connect(deadline)` after the managed child starts, returning a transport with
@@ -336,8 +332,8 @@ lifetime_id, state launching/starting/ready/stopped/failed/abandoned);
 `intent`/`claimed`/`abandoned` (rename claim, intent unclaimed for twice the claim wait
 expires); `launch.lock` (recruiter) and `owner.lock` (owner); `commands/`;
 `journal.jsonl` (control: owner records received/sent/decision/exit plus control
-events, bounded at 16 MiB with no compaction yet); `display.jsonl` (every record, a
-bounded ring the viewer tails, deduplicated by record number); `usage.json`;
+events, bounded at 16 MiB with no compaction yet); `display.jsonl` (bounded
+diagnostic ring); `usage.json`;
 `native.err` (bounded tail); `owner.log`. `protocol_state.status` reads `lost` when no
 flock holder remains for an unfinished launch.
 
@@ -350,14 +346,11 @@ closes the guard's lifeline, so the guard kills the group.
 
 ## Integration as built
 
-- Recruit: a claude or codex recruit in a durable session gets crew execution
-  `protocol`. After `protocol.begin` it prepares native history (Claude's history session
-  id becomes the pinned `--session-id`), writes the launch record with the adapter
-  options from `instructions.protocol_options`, starts the owner (environment without
-  `HERDR_*`, so native hooks cannot report into the captain's pane), delivers the task,
-  then opens the viewer in the resolved slot running `protocol_view`. A viewer failure
-  only prints a warning. Legacy temporary sessions fall back to pane crew.
-  Codex below 0.172.0 also recruits as a pane crew, and recruit output says so.
+- Recruit: Codex and pi in durable sessions default to `protocol`, while Claude
+  and Grok remain pane crew. Codex starts the app-server owner and opens an attached
+  native pane via `protocol_view`; pi's native pane connects through its bridge
+  extension. Legacy temporary sessions and Codex below 0.172.0 fall back to pane
+  transport, as does an explicit `[crew] transport = "pane"`.
 - Mail: `deliver` still enqueues; `ring`/`drain` become `protocol.relay`, which publishes
   one `submit` per unread message (rendered with the identity block), receipts it on
   journal `consumed`, resubmits a `rejected` one up to `RELAY_ATTEMPTS` (3) times, then
@@ -384,13 +377,19 @@ closes the guard's lifeline, so the guard kills the group.
   installed). A grant spent at PreToolUse is honoured once there, matched by item id.
 - Codex threads: the app-server broadcasts every loaded thread (an attached TUI's
   ephemeral title thread); notifications for another thread are ignored and its approval
-  requests declined.
+  requests declined. A `turn/started` notification for this crew's thread records the
+  active turn even when the native TUI started it, so captain mail uses `turn/steer`
+  and interrupts target that turn.
 - Interrupt: the owner reports `rejected` with `unknown: true` when an interrupt is
   unconfirmed after `INTERRUPT_WAIT` (10 s); an adapter that cannot act on a command
   raises `Refused` and the command is rejected without ending the owner (Codex idle or
   already-pending interrupt). `captain interrupt` prints the outcome. Codex acknowledges
   only after `thread/backgroundTerminals/clean` succeeds: `turn/interrupt` alone leaves
   the shell running. Cleanup stops all background terminals in this crew's thread.
+  Pi reports success only when `agent_settled` confirms `aborted: true`, emitting
+  `consumed`; invoking `ctx.abort()` alone is not confirmation. The captain recognizes
+  that settlement even if it arrives before the CLI polls; natural completion rejects
+  the pending interrupt.
 - Model: Claude waits for the `set_model` acknowledgement; Codex sends experimental
   `thread/settings/update` immediately, idle or busy, and waits for RPC acceptance.
   Shared thread settings apply to subsequent owner and native TUI turns; an active
@@ -406,9 +405,9 @@ closes the guard's lifeline, so the guard kills the group.
   is rejected as unread, so the relay resubmits it.
 - Usage: `usage.py` reads the owner's `usage.json` snapshot (replaced, never summed);
   Claude cost is the native estimate, Codex cost is priced from the totals at the current
-  model.
+  model, and pi supplies its native cost and context window without a pricing lookup.
 - Dismiss revokes the lifetime and waits for the owner to stop and drain its group, then
-  runs history and worktree retirement and closes the viewer. Captain exit does the
+  runs history and worktree retirement and closes the pane. Captain exit does the
   same. `captain update` refuses while any owner or recruiter lock is held under the state
   root and names the crew.
 
@@ -434,7 +433,10 @@ Known gaps for live testing: Codex hook trust under `app-server` has no trust sc
 (hooks must already be trusted from a pane crew; untrusted hooks lose the Stop block and
 the PreToolUse denial of in-sandbox flagged effects, while escalations still reach the
 RPC gate); in-flight crash resume is not wired (no `resume`
-command yet); `focus` focuses the viewer's tab, not the pane.
+command yet); `focus` focuses the crew's tab, not the pane.
+Codex owner resume is not implemented: its handshake always uses `thread/start`.
+The owner `thread/resume` descriptions above are future design, distinct from the
+native TUI's supported attachment to the running owner's thread.
 
 ## Decisions
 
@@ -448,8 +450,7 @@ command yet); `focus` focuses the viewer's tab, not the pane.
   only gate.
 - Process groups: a SIGKILLed native leaves its children running, so the owner stops the
   whole lifetime-managed group before resume or cleanup.
-- The planned native Codex pane accepts user typing and approvals; the legacy text
-  viewer remains read-only.
+- The native Codex pane accepts user typing and approvals; there is no text viewer.
 - Crash resume is explicit, with conservative unknown-outcome handling and no
   automatic replay.
 - Supported native versions start at the spike versions: Claude 2.1.332, Codex

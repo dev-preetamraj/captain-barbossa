@@ -169,17 +169,14 @@ class Adapter:
                 }
                 if self.model:
                     params["model"] = self.model
-                method = "thread/start"
-                if self.launch.get("resume"):
-                    method = "thread/resume"
-                    params["threadId"] = self.launch["native_id"]
-                frames = [{"method": "initialized", "params": {}}, self._request(method, params)]
-            elif method in ("thread/start", "thread/resume"):
+                frames = [
+                    {"method": "initialized", "params": {}},
+                    self._request("thread/start", params),
+                ]
+            elif method == "thread/start":
                 self.thread = result["thread"]["id"]
                 if not isinstance(self.thread, str) or not self.thread:
                     raise ProtocolError("missing thread identity")
-                if self.launch.get("resume") and self.thread != self.launch["native_id"]:
-                    raise ProtocolError("resume changed thread")
                 events.append(
                     Event("ready", data={"native_id": self.thread, "model": result.get("model")})
                 )
@@ -291,7 +288,11 @@ class Adapter:
                     del self.mail[command]
                     events.append(Event("rejected", command, {"reason": UNREAD}))
         elif method == "turn/started":
-            events.append(Event("turn", data={"state": "started", "turn": params["turn"]["id"]}))
+            turn = params["turn"]["id"]
+            if not isinstance(turn, str) or not turn:
+                raise ProtocolError("missing turn identity")
+            self.turn = turn
+            events.append(Event("turn", data={"state": "started", "turn": turn}))
         elif method == "thread/settings/updated":
             events.append(Event("model", data={"model": params["threadSettings"]["model"]}))
         elif method == "thread/tokenUsage/updated":

@@ -56,6 +56,13 @@ class CodexTuiAttachTests(unittest.TestCase):
                 ],
             )
 
+    def test_attachment_requires_codex_and_an_endpoint(self):
+        for launch in ({"provider": "codex"}, {**self.owner.launch, "provider": "claude"}):
+            with self.subTest(launch=launch):
+                protocol_state.write_launch(self.base, {"schema": protocol_state.SCHEMA, **launch})
+                with self.assertRaisesRegex(SystemExit, "requires a Codex launch"):
+                    protocol_view.pane(self.base)
+
     def test_a_launch_without_an_endpoint_has_no_tui(self):
         self.owner.launch.pop("endpoint")
         self.owner._event(Event("tui_ready"))
