@@ -4,5 +4,6 @@
   "captain_version": "0.50.0",
   "options": {},
   "points": {"context": 1},
-  "server_id": "api.example.com"
+  "server_id": "api.example.com",
+  "context_max_bytes": 16384
 }

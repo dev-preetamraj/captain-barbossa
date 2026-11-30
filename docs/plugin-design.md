@@ -206,7 +206,7 @@ Only the session binding that carries it is pulled forward from Later 1, at vers
 - `captain plugin remove NAME`: delete that table; live crew keep their binding until their session is pruned.
 - `captain plugin list`: registered plugins, negotiated versions, denials, active or skipped with the reason.
 - `captain plugin sync [NAME]`: synchronous sync of one or every plugin; also the detached refresh and the org scheduler's entry point.
-- `captain plugin status [NAME]`: `server_id`, current generation, `synced_at`, stale or expired, last failure code, rendered bytes against the ceiling.
+- `captain plugin status [NAME]`: `server_id`, current generation, `synced_at`, stale or expired, last failure code, effective `context_max_bytes`, advisory `requested_context_bytes`, rendered bytes against the ceiling.
 - `--no-plugins` is a captain launch flag only.
   The session records it, so the captain model cannot pass it at recruit to drop a denial.
 
@@ -220,6 +220,9 @@ command = "/usr/local/bin/example"
 required = false
 ```
 
+The optional home-only `context_max_bytes` key sets the plugin's per-role allowance to an integer from 1 through 30,720 bytes.
+The default is 16,384 bytes.
+Sync rejects an invalid value with `invalid_context_budget`.
 Names match `[a-z][a-z0-9-]{0,31}`.
 The `plugin` verb is captain-only like every non-protocol verb.
 
@@ -250,7 +253,7 @@ Golden envelopes live in `docs/plugin-protocol/`, and tests compare captain's re
 
 ```json
 {"protocol": 1, "call": "sync", "captain_version": "0.50.0", "options": {},
- "points": {"context": 1}, "server_id": "api.example.com"}
+ "points": {"context": 1}, "server_id": "api.example.com", "context_max_bytes": 16384}
 ```
 
 ```json
@@ -266,7 +269,10 @@ Error, for any call:
 ```
 
 - `options` is the `options` table of the home registration, `{}` when absent.
+- `points.context.requested_context_bytes` in the `hello` response is an optional positive integer surfaced in `captain plugin status` alongside the allowance from home settings.
 - `server_id` in the request is the last one published, or `null`; in the response it is a non-empty string of at most 256 bytes.
+- `context_max_bytes` at the top level of the `sync` request is the effective per-role allowance.
+  Existing clients may ignore it.
 - `expires_at` is required, RFC 3339 with an explicit offset.
 - `path` is relative, `/`-separated, without `.` or `..` parts, unique; `roles` is a subset of `captain` and `crew`; `files` may be `[]`.
 - Error codes are plugin-owned strings matching `[a-z_]{1,64}`; captain records the code in `status.json` and never puts the message into a prompt.
@@ -289,13 +295,14 @@ The freshness line reads `(stale)` instead once the generation is over 24 hours 
 
 The byte contract, which a plugin uses for admission:
 
-- Count `len(section.encode("utf-8"))` of the exact text appended, heading, freshness line, file headings and newlines included, before any escaping a provider applies.
-- Per-plugin ceiling: 8,192 bytes for each role's section.
-- Aggregate ceiling: 16,384 bytes of plugin sections per launch.
+- Measure the exact section appended at launch in UTF-8 bytes, including the leading newline, headings and freshness line, before any provider escaping.
+- The default per-role allowance is 16 KiB per plugin and the aggregate limit is 32 KiB per launch.
 - `text` must contain no control characters other than LF and TAB, so provider escaping at most doubles it.
-- Worst case for the one provider that escapes (codex): about 12,000 bytes of instructions, 64,000 for the escaped digest and 32,768 for escaped plugin context, which stays under Linux's 131,072-byte limit on one argument; the token cost is about 4,000 tokens per agent.
-- A section over its ceiling fails sync with `context_too_large`, and a forbidden byte with `invalid_context`; the current generation keeps serving.
-- Past the aggregate ceiling, later plugins are omitted whole and replaced by one line naming the plugin and the byte counts; nothing is ever truncated.
+- On Linux, the single encoded Codex `developer_instructions` argument must fit within 32 memory pages including its terminator.
+  Captain removes the smallest necessary tail of the recovery digest to fit the argument.
+- Sync preserves the current snapshot when a section exceeds the allowance (`context_too_large`) or contains a forbidden control character (`invalid_context`).
+- Launch omits whole sections that exceed their current allowance or the remaining shared budget.
+  Captain includes an omission notice if the notice itself fits.
 
 Raising a ceiling later is compatible, since a section admitted under a smaller one still fits.
 
@@ -334,7 +341,8 @@ Every cell is a test row: the denied command and each alias above are refused or
 - `config.py`: a cached `home_settings()` that `settings()` reuses, so the registry is read from home only and costs no extra read.
 - `cli.py`: `--no-plugins`, the `plugin` verb and the `recover` key.
 - `agents.py`, `background.py`, `do.py`, `events.py`, `approval.py`, `pi_history.py`: the injection, pinning, refusal and gate adapters, each a no-op without a binding.
-- `docs/plugins.md`, `docs/plugin-protocol/*.json`; a pointer in `docs/settings.md`; `defaults.toml` unchanged, since `[plugins]` is a registry the user writes and the contract numbers are not settings.
+- `docs/plugins.md` and `docs/plugin-protocol/*.json` describe registration and the wire contract.
+- `defaults.toml` supplies the per-plugin context allowance used when a home registration omits it.
 
 Tests, one file per behaviour, written first:
 

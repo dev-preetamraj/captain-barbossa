@@ -3,10 +3,11 @@
 import json
 import stat
 import threading
+from pathlib import Path
 
 from captain_barbossa import plugins, store
 from tests.home_isolation import SessionCase
-from tests.plugin_fixture import FakePlugin, register, snapshot, unregister
+from tests.plugin_fixture import FakePlugin, clear_settings, register, snapshot, unregister
 
 
 class MirrorPublicationTests(SessionCase):
@@ -57,7 +58,7 @@ class MirrorPublicationTests(SessionCase):
             ({**snapshot(), "expires_at": "tomorrow"}, "invalid_manifest"),
             ({**snapshot(), "server_id": ""}, "invalid_manifest"),
             (snapshot(crew="bell\x07"), "invalid_context"),
-            (snapshot(crew="x" * plugins.PLUGIN_CEILING), "context_too_large"),
+            (snapshot(crew="x" * (16 * 1024)), "context_too_large"),
         ):
             with self.subTest(code=code, reply=str(reply)[:60]):
                 self.plugin.script(sync=reply)
@@ -68,6 +69,42 @@ class MirrorPublicationTests(SessionCase):
                 self.assertEqual(self.generations(), [current])
                 self.assertEqual(store.read_json(self.mirror / "status.json")["error"], code)
                 self.assertEqual([p.name for p in self.mirror.glob(".tmp-*")], [])
+
+    def test_context_budget_accepts_exact_maximum_and_keeps_it_on_overflow(self) -> None:
+        settings = Path.home() / ".captain" / "settings.toml"
+        registration = settings.read_text(encoding="utf-8")
+        maximum = 30 * 1024
+        settings.write_text(f"{registration}context_max_bytes = {maximum}\n", encoding="utf-8")
+        clear_settings()
+        overhead = 1 + len(
+            plugins.render("example", snapshot(crew="")["files"], "crew", 0, True).encode()
+        )
+        body = "x" * (maximum - overhead)
+        self.plugin.script(sync=snapshot(crew=body))
+        generation = plugins.sync("example")
+        self.assertIn(body, plugins.section("example", generation, "crew"))
+
+        self.plugin.script(sync=snapshot(crew=body + "x"))
+        with self.assertRaises(plugins.PluginError) as caught:
+            plugins.sync("example")
+        self.assertEqual(caught.exception.code, "context_too_large")
+        self.assertEqual(self.generations(), [generation])
+        self.assertEqual(plugins.pointer("example")["generation"], generation)
+
+    def test_context_budget_refuses_out_of_range_home_overrides(self) -> None:
+        generation = plugins.sync("example")
+        settings = Path.home() / ".captain" / "settings.toml"
+        registration = settings.read_text(encoding="utf-8")
+        for budget in (0, 30 * 1024 + 1):
+            with self.subTest(budget=budget):
+                settings.write_text(
+                    f"{registration}context_max_bytes = {budget}\n", encoding="utf-8"
+                )
+                clear_settings()
+                with self.assertRaises(plugins.PluginError) as caught:
+                    plugins.sync("example")
+                self.assertEqual(caught.exception.code, "invalid_context_budget")
+                self.assertEqual(plugins.pointer("example")["generation"], generation)
 
     def test_a_missed_deadline_is_a_timeout_failure(self):
         current = plugins.sync("example")

@@ -36,8 +36,8 @@ POINTS = {"context": (1,), "crew_denials": (1,)}
 ROLES = ("captain", "crew")
 DEADLINES = {"hello": 10, "sync": 120}
 MAX_OUTPUT = 4 * 1024 * 1024
-PLUGIN_CEILING = 8_192
-TOTAL_CEILING = 16_384
+MAX_PLUGIN_CONTEXT_BYTES = 30 * 1024
+TOTAL_CEILING = 32 * 1024
 REFRESH_SECONDS = 900
 STALE_SECONDS = 86_400
 # Launch paths with no gate captain can trust to stop a shell command before it runs.
@@ -59,6 +59,7 @@ class Negotiated:
     denials: tuple
     refresh: int
     mismatch: str | None
+    requested_context_bytes: int | None = None
 
 
 def registered():
@@ -79,7 +80,22 @@ def directory(name):
     return state_root() / "plugins" / name
 
 
-def request(call, options, *, points=None, server_id=None):
+def _default_context_max_bytes() -> int:
+    return config.defaults()["plugins"]["context_max_bytes"]
+
+
+def _context_max_bytes(entry: dict) -> int:
+    limit = entry.get("context_max_bytes", _default_context_max_bytes())
+    if type(limit) is not int or not 1 <= limit <= MAX_PLUGIN_CONTEXT_BYTES:
+        raise PluginError(
+            "invalid_context_budget",
+            f"context_max_bytes in home settings must be an integer from 1 to "
+            f"{MAX_PLUGIN_CONTEXT_BYTES}",
+        )
+    return limit
+
+
+def request(call, options, *, points=None, server_id=None, context_max_bytes=None):
     payload = {
         "protocol": PROTOCOLS[-1],
         "call": call,
@@ -90,7 +106,13 @@ def request(call, options, *, points=None, server_id=None):
         supported = {point: list(versions) for point, versions in POINTS.items()}
         payload["supported"] = {"protocol": list(PROTOCOLS), "points": supported}
     else:
-        payload.update(points=points, server_id=server_id)
+        payload.update(
+            points=points,
+            server_id=server_id,
+            context_max_bytes=(
+                _default_context_max_bytes() if context_max_bytes is None else context_max_bytes
+            ),
+        )
     return payload
 
 
@@ -177,7 +199,7 @@ def negotiate(name, hello):
     protocols = _versions(hello.get("protocol"))
     if not set(protocols) & set(PROTOCOLS):
         problems.append(f"speaks transport {protocols}; captain speaks {list(PROTOCOLS)}")
-    versions, denials = {}, ()
+    versions, denials, requested_context_bytes = {}, (), None
     points = hello.get("points") if isinstance(hello.get("points"), dict) else {}
     for point, spec in points.items():
         spec = spec if isinstance(spec, dict) else {}
@@ -185,6 +207,10 @@ def negotiate(name, hello):
         common = set(offered) & set(POINTS.get(point, ()))
         if common:
             versions[point] = max(common)
+            if point == "context":
+                requested = spec.get("requested_context_bytes")
+                if type(requested) is int and requested > 0:
+                    requested_context_bytes = requested
         elif spec.get("required") is True:
             supported = list(POINTS.get(point, ()))
             problems.append(f"requires {point} v{offered}; captain supports {supported}")
@@ -200,7 +226,9 @@ def negotiate(name, hello):
             problems.append("crew_denials commands are not lists of words")
     refresh = hello.get("refresh_interval")
     refresh = refresh if type(refresh) is int and refresh > 0 else REFRESH_SECONDS
-    return Negotiated(versions, denials, refresh, "; ".join(problems) or None)
+    return Negotiated(
+        versions, denials, refresh, "; ".join(problems) or None, requested_context_bytes
+    )
 
 
 def _options(entry):
@@ -222,7 +250,7 @@ def render(name, files, role, synced_at, stale):
     return text + "".join(f"\n### {item['path']}\n{item['text']}" for item in chosen)
 
 
-def validate(name, reply):
+def validate(name, reply, *, context_max_bytes=None):
     """The checked snapshot from a sync response, or why it cannot be published."""
     server_id, expires_at, files = (reply.get(key) for key in ("server_id", "expires_at", "files"))
     if not isinstance(server_id, str) or not server_id or len(server_id.encode()) > 256:
@@ -257,12 +285,12 @@ def validate(name, reply):
         seen.add(path)
         if FORBIDDEN.search(item["text"]):
             raise PluginError("invalid_context", f"{path} has a control character")
+    limit = _default_context_max_bytes() if context_max_bytes is None else context_max_bytes
     for role in ROLES:
-        size = len(render(name, files, role, 0, True).encode())
-        if size > PLUGIN_CEILING:
-            raise PluginError(
-                "context_too_large", f"{role} section is {size} bytes, over {PLUGIN_CEILING}"
-            )
+        section = render(name, files, role, 0, True)
+        size = len(f"\n{section}".encode()) if section else 0
+        if size > limit:
+            raise PluginError("context_too_large", f"{role} section is {size} bytes, over {limit}")
     return {"server_id": server_id, "expires_at": expires.timestamp(), "files": files}
 
 
@@ -382,13 +410,16 @@ def _sync(name, entry, root):
     if "context" not in found.versions:
         return None
     last = _read(root / "current.json") or {}
+    limit = _context_max_bytes(entry)
     payload = request(
         "sync",
         _options(entry),
         points={"context": found.versions["context"]},
         server_id=last.get("server_id"),
+        context_max_bytes=limit,
     )
-    generation = _publish(root, validate(name, checked(invoke(entry, payload))))
+    snapshot = validate(name, checked(invoke(entry, payload)), context_max_bytes=limit)
+    generation = _publish(root, snapshot)
     collect(root)
     return generation
 
@@ -462,7 +493,7 @@ def spawn(argv):
 
 
 def context(bound, role):
-    """Every bound plugin's section for this role, within the aggregate ceiling.
+    """Render bound sections within the current approvals and the aggregate ceiling.
 
     A captain binding names active plugins and reads their current generations; a crew
     binding names the generations it pinned. A plugin that does not fit is omitted whole.
@@ -471,6 +502,7 @@ def context(bound, role):
         chosen = bound["generations"]
     else:
         chosen = {name: (pointer(name) or {}).get("generation") for name in bound["active"]}
+    entries = registered()
     parts, total = [], 0
     for name, generation in chosen.items():
         body = section(name, generation, role) if generation else ""
@@ -478,10 +510,14 @@ def context(bound, role):
             continue
         text = "\n" + body
         size = len(text.encode())
-        if total + size > TOTAL_CEILING:
+        limit = 0
+        with contextlib.suppress(PluginError):
+            limit = _context_max_bytes(entries.get(name, {}))
+        if size > limit or total + size > TOTAL_CEILING:
+            budget = f"{limit}-byte allowance" if size > limit else f"{TOTAL_CEILING}-byte total"
             text = (
                 f"\n[plugin {name}: context omitted, {size} bytes would pass the "
-                f"{TOTAL_CEILING}-byte total; see captain plugin status]\n"
+                f"{budget}; see captain plugin status]\n"
             )
             size = len(text.encode())
             if total + size > TOTAL_CEILING:
@@ -530,6 +566,9 @@ def status(name):
     now = time.time()
     hello = _read(directory(name) / "hello.json")
     negotiated = negotiate(name, hello) if hello else None
+    limit = None
+    with contextlib.suppress(PluginError):
+        limit = _context_max_bytes(registered().get(name, {}))
     return {
         "name": name,
         "generation": generation,
@@ -541,6 +580,8 @@ def status(name):
         "versions": negotiated.versions if negotiated else {},
         "mismatch": negotiated.mismatch if negotiated else None,
         "denials": [list(rule) for rule in negotiated.denials] if negotiated else [],
+        "context_max_bytes": limit,
+        "requested_context_bytes": negotiated.requested_context_bytes if negotiated else None,
         "bytes": {
             role: len(section(name, generation, role, now).encode()) if generation else 0
             for role in ROLES
