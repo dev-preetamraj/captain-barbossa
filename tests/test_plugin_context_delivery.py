@@ -6,13 +6,15 @@ import json
 import os
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 from captain_barbossa import agents, background, cli, launch, models, plugins, sessions, store
 from tests.home_isolation import SessionCase
-from tests.plugin_fixture import FakePlugin, register, snapshot, unregister
+from tests.plugin_fixture import FakePlugin, clear_settings, register, snapshot, unregister
 
 PROVIDERS = ("claude", "codex", "pi", "grok")
+DEFAULT_CONTEXT_BYTES = 16 * 1024
 
 
 class ContextDeliveryTests(SessionCase):
@@ -26,15 +28,28 @@ class ContextDeliveryTests(SessionCase):
         self.current = sessions.session(self.project, self.pane, create=True)
         self.popen = self.enterContext(patch.object(plugins, "spawn"))
 
-    def launch(self, provider="claude", enabled=True):
-        """The instruction text the native CLI receives, unescaped."""
+    def command(self, provider: str, enabled: bool = True) -> list[str]:
         command, _ = launch.prepare_launch(
             self.current, self.project, provider, f"/bin/{provider}", None, plugins=enabled
         )
+        return command
+
+    def launch(self, provider="claude", enabled=True):
+        """The instruction text the native CLI receives, unescaped."""
+        command = self.command(provider, enabled)
         if provider == "codex":
             value = next(arg for arg in command if arg.startswith("developer_instructions="))
             return json.loads(value.partition("=")[2])
         return command[command.index("--append-system-prompt") + 1]
+
+    def sync_captain_section(self, plugin: FakePlugin, character: str, budget: int) -> str:
+        empty = snapshot(captain="", crew=None)["files"]
+        overhead = 1 + len(plugins.render(plugin.name, empty, "captain", 0, True).encode())
+        copies, remainder = divmod(budget - overhead, len(character.encode()))
+        body = character * copies + "a" * remainder
+        plugin.script(sync=snapshot(captain=body, crew=None))
+        plugins.sync(plugin.name)
+        return body
 
     def section(self, text):
         return text[text.index("## Plugin context: example") :]
@@ -55,33 +70,48 @@ class ContextDeliveryTests(SessionCase):
                 self.assertLess(text.index("truncated"), text.index("## Plugin context"))
 
     def test_section_bytes_are_raw_utf8_with_headings_and_the_ceiling_is_inclusive(self):
-        empty = [{"path": "context/captain.md", "roles": ["captain"], "text": ""}]
-        overhead = len(plugins.render("example", empty, "captain", 0, True).encode())
-        room = plugins.PLUGIN_CEILING - overhead
-        body = "é" * (room // 2) + "a" * (room % 2)
-        self.plugin.script(sync=snapshot(captain=body))
-        generation = plugins.sync("example")
-        text = plugins.section("example", generation, "captain")
-        self.assertEqual(len(text.encode("utf-8")), plugins.PLUGIN_CEILING)
-        self.assertEqual(
-            text,
-            plugins.render(
-                "example",
-                [{**empty[0], "text": body}],
-                "captain",
-                plugins.manifest("example", generation)["synced_at"],
-                False,
-            ),
-        )
+        body = self.sync_captain_section(self.plugin, "é", DEFAULT_CONTEXT_BYTES)
+        text = plugins.context(plugins.binding(), "captain")
+        self.assertEqual(len(text.encode("utf-8")), DEFAULT_CONTEXT_BYTES)
+        self.assertIn(f"\n### context/captain.md\n{body}", text)
         self.plugin.script(sync=snapshot(captain=body + "a"))
         with self.assertRaises(plugins.PluginError) as caught:
             plugins.sync("example")
         self.assertEqual(caught.exception.code, "context_too_large")
 
+    def test_two_default_size_sections_fit_the_full_launch_budget(self) -> None:
+        second = FakePlugin(self.root, "beta")
+        register(self.plugin, second)
+        first_body = self.sync_captain_section(self.plugin, "x", DEFAULT_CONTEXT_BYTES)
+        second_body = self.sync_captain_section(second, "y", DEFAULT_CONTEXT_BYTES)
+
+        text = plugins.context(plugins.binding(), "captain")
+
+        self.assertEqual(len(text.encode()), 32 * 1024)
+        self.assertIn(first_body, text)
+        self.assertIn(second_body, text)
+
+    def test_removed_home_override_omits_cached_oversized_context_from_new_launch(self) -> None:
+        settings = Path.home() / ".captain" / "settings.toml"
+        registration = settings.read_text(encoding="utf-8")
+        settings.write_text(f"{registration}context_max_bytes = 30720\n", encoding="utf-8")
+        clear_settings()
+        body = self.sync_captain_section(self.plugin, "x", 30 * 1024)
+        generation = plugins.pointer("example")["generation"]
+        self.assertIn(body, self.launch())
+
+        settings.write_text(registration, encoding="utf-8")
+        clear_settings()
+        text = self.launch()
+
+        self.assertNotIn("## Plugin context: example", text)
+        self.assertIn("[plugin example: context omitted", text)
+        self.assertIn(body, plugins.section("example", generation, "captain"))
+
     def test_aggregate_ceiling_omits_later_plugins_whole_and_says_so(self):
         others = [FakePlugin(self.root, name) for name in ("beta", "gamma")]
         register(self.plugin, *others)
-        body = "z" * (plugins.PLUGIN_CEILING - 200)
+        body = "z" * (DEFAULT_CONTEXT_BYTES - 200)
         for plugin in (self.plugin, *others):
             plugin.script(sync=snapshot(captain=body))
             plugins.sync(plugin.name)
@@ -93,6 +123,36 @@ class ContextDeliveryTests(SessionCase):
         added = text[text.index("## Plugin context: example") :]
         self.assertLessEqual(len(added.encode()), plugins.TOTAL_CEILING)
         self.assertEqual(added.count(body), 2)
+
+    def test_codex_linux_argument_keeps_full_plugin_context_and_shortens_escaped_digest(
+        self,
+    ) -> None:
+        second = FakePlugin(self.root, "beta")
+        register(self.plugin, second)
+        first_body = self.sync_captain_section(self.plugin, "\\", DEFAULT_CONTEXT_BYTES)
+        second_body = self.sync_captain_section(second, '"', DEFAULT_CONTEXT_BYTES)
+        huge = {"preferences": ["keep this preference"], "filler": "\\" * 50_000}
+        argument_limit = 131_071
+
+        with (
+            patch.object(launch.recovery, "digest", return_value=huge),
+            patch.object(launch, "linux_argument_limit", return_value=1_000_000) as limit,
+        ):
+            original = next(
+                arg for arg in self.command("codex") if arg.startswith("developer_instructions=")
+            )
+            limit.return_value = argument_limit
+            fitted = next(
+                arg for arg in self.command("codex") if arg.startswith("developer_instructions=")
+            )
+
+        self.assertGreater(len(original.encode()), argument_limit)
+        self.assertLessEqual(len(fitted.encode()), argument_limit)
+        text = json.loads(fitted.partition("=")[2])
+        self.assertIn("keep this preference", text)
+        self.assertIn("truncated; run CAPTAIN recover", text)
+        self.assertIn(first_body, text)
+        self.assertIn(second_body, text)
 
     def test_stale_generation_says_so_and_expired_one_injects_nothing(self):
         generation = plugins.sync("example")

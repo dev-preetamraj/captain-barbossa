@@ -20,19 +20,24 @@ Pass `--required` when a launch must not proceed if this plugin cannot activate.
 [plugins.example]
 command = "/usr/local/bin/example"
 required = false
+# context_max_bytes = 30_720
 ```
 
 Only this home file registers plugins.
 A repository's `.captain/settings.toml` `[plugins]` table is ignored whole, so cloning a repo can never activate one.
 An `options` table under `[plugins.example]` is passed to the plugin unchanged.
-A malformed entry (a bad name, no `command` string, a value of the wrong type) is ignored silently, like any other wrong-typed setting; a non-boolean `required` counts as `false`.
+Set `context_max_bytes` in the plugin's home registration to approve a per-role allowance from 1 through 30,720 bytes (30 KiB).
+The default is 16,384 bytes (16 KiB).
+Captain ignores registrations with an invalid name or a missing or non-string `command`.
+A non-boolean `required` counts as `false`.
+Sync reports `invalid_context_budget` if the configured allowance is outside the range or has the wrong type.
 A file that is not valid TOML still fails every command, as described in [settings.md](settings.md#malformed-files).
 
 | Command | What it does |
 | --- | --- |
 | `captain plugin list` | Registered plugins, active or skipped, and their negotiated versions |
 | `captain plugin sync [NAME]` | Refresh one or every mirror now |
-| `captain plugin status [NAME]` | JSON: generation, `server_id`, freshness, expiry, last failure, bytes per role, denials |
+| `captain plugin status [NAME]` | JSON: generation, `server_id`, freshness, expiry, last failure, `context_max_bytes`, `requested_context_bytes`, bytes per role, denials |
 | `captain plugin remove NAME` | Unregister; crew already running keep what they pinned |
 | `captain --no-plugins` | Launch with no plugin context and no plugin denials for this whole session |
 
@@ -62,13 +67,21 @@ A crew pins the generation it was recruited with, so a later sync never changes 
 
 A plugin uses this rule to admit its own content:
 
-- Bytes are `len(section.encode("utf-8"))` of the exact section above: heading, freshness line, file headings and newlines included, before any escaping a provider applies.
-- Each role's section is at most 8,192 bytes per plugin.
-- All plugin sections in one launch total at most 16,384 bytes.
+- Measure the exact section appended at launch in UTF-8 bytes, including the leading newline, headings and freshness line, before any provider escaping.
+- Each role's section defaults to at most 16 KiB (`16,384` bytes) per plugin, or the user-approved `[plugins.NAME] context_max_bytes` in `~/.captain/settings.toml` (`1` through `30,720` bytes, 30 KiB).
+- All plugin sections in one launch share at most 32 KiB (`32,768` bytes), counting each section's leading separator so two default-size 16 KiB entries fit.
 - File text may contain no control character other than LF and TAB.
 
-A sync whose section is too large fails with `context_too_large`, and one with a forbidden character with `invalid_context`; the previous generation keeps serving.
-When several plugins pass the total, later ones are omitted whole and replaced by one line naming the plugin; nothing is truncated.
+A plugin can advertise its preferred allowance as a positive integer in `points.context.requested_context_bytes` in its `hello` reply.
+`captain plugin status` reports the request and the configured allowance.
+Captain sends the effective allowance as top-level `context_max_bytes` in every `sync` request.
+A section over its allowance fails sync with `context_too_large`.
+A section with a forbidden character fails with `invalid_context`.
+Both failures preserve the previous snapshot.
+Launch omits whole sections that exceed their current allowance or the remaining shared budget.
+Captain adds an omission notice when there is room.
+On Linux, if Codex's encoded startup argument would exceed the kernel limit, Captain shortens the recovery digest and keeps the plugin sections intact.
+`captain recover` returns the full recovery digest.
 
 ## Crew command denial
 

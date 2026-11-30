@@ -23,8 +23,10 @@ when a captain set it, otherwise the enclosing Git repository, otherwise the cur
 directory. Crew share its project settings, session namespace, and memory identity;
 their execution checkout may be shared or isolated.
 
-`[plugins.NAME]` tables are a registry, not settings: only the home file is read for
-them, `captain plugin add` writes them, and a project file's `[plugins]` is ignored.
+`captain plugin add` writes `[plugins.NAME]` registrations to `~/.captain/settings.toml`.
+Captain reads registrations and plugin context allowances from that file only.
+Set `context_max_bytes` in the registration to approve an integer from 1 through 30,720 bytes per role.
+The default is 16,384 bytes per role and all plugins share 32,768 bytes per launch.
 See [plugins.md](plugins.md).
 
 ## Precedence

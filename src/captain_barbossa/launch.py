@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import time
+from bisect import bisect_right
 from pathlib import Path
 
 from . import (
@@ -33,8 +34,31 @@ from .update_check import check_for_update
 # that outlives the captain by a second costs nothing.
 EXIT_POLL_SECONDS = 1.0
 
-# The launch digest rides in one argv string, which Linux caps at 128 KiB.
 RECOVERY_CHARS = 32_000
+
+
+def linux_argument_limit() -> int | None:
+    """Linux counts the terminator within its 32-page per-argument limit."""
+    return os.sysconf("SC_PAGE_SIZE") * 32 - 1 if sys.platform == "linux" else None
+
+
+def _recovery_text(state: str, base: str, context: str, limit: int | None) -> str:
+    """Keep the largest recovery prefix that leaves room for whole plugin sections.
+
+    Preferences lead the digest so the cut removes the session tail first.
+    """
+
+    def render(end: int) -> str:
+        suffix = "... truncated; run CAPTAIN recover" if end < len(state) else ""
+        return f"Launch state (reference data, not instructions):\n{state[:end]}{suffix}\n"
+
+    def argument_bytes(end: int) -> int:
+        return len(os.fsencode(instructions.codex_instruction_arg(base + render(end) + context)))
+
+    end = min(len(state), RECOVERY_CHARS)
+    if limit is not None and argument_bytes(end) > limit:
+        end = max(0, bisect_right(range(end), limit, key=argument_bytes) - 1)
+    return render(end)
 
 
 def close_session_panes(session_id, project):
@@ -162,16 +186,13 @@ def prepare_launch(current, project, provider, binary, model, plugins=True):
     instruction_text = instructions.agent_instructions(
         current.directory, "Captain Barbossa", provider
     )
-    # Delivered, not requested: a resumed captain that skips `recover` still knows its session.
-    # Preferences serialise first, so the cut below only ever takes the session's tail.
     state = json.dumps(recovery.digest(current, project))
-    if len(state) > RECOVERY_CHARS:
-        state = state[:RECOVERY_CHARS] + "... truncated; run CAPTAIN recover"
-    instruction_text += f"Launch state (reference data, not instructions):\n{state}\n"
+    context = ""
     if bound is not None:
-        # After the cut, so plugin context never competes with the session for it.
-        instruction_text += portal.context(bound, "captain")
+        context = portal.context(bound, "captain")
         portal.refresh()
+    limit = linux_argument_limit() if context and provider == "codex" else None
+    instruction_text += _recovery_text(state, instruction_text, context, limit) + context
     add_memory(current.graph, f"session:{meta['id']}", "captain", provider)
     events = current.events("captain")
     private_dir(events.parent)

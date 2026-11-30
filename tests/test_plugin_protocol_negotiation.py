@@ -9,7 +9,15 @@ from unittest.mock import patch
 
 from captain_barbossa import __version__, launch, plugins
 from tests.home_isolation import SessionCase
-from tests.plugin_fixture import FakePlugin, clear_settings, golden, hello, register, unregister
+from tests.plugin_fixture import (
+    FakePlugin,
+    clear_settings,
+    golden,
+    hello,
+    register,
+    snapshot,
+    unregister,
+)
 
 
 class ProtocolNegotiationTests(SessionCase):
@@ -53,6 +61,35 @@ class ProtocolNegotiationTests(SessionCase):
     def test_refresh_interval_defaults_to_900_seconds(self):
         self.assertEqual(plugins.negotiate("example", hello()).refresh, 900)
         self.assertEqual(plugins.negotiate("example", hello(refresh_interval=60)).refresh, 60)
+
+    def test_requested_context_budget_requires_home_approval(self) -> None:
+        register(self.plugin)
+        requested = 30 * 1024
+        response = hello()
+        response["points"]["context"]["requested_context_bytes"] = requested
+        self.plugin.script(hello=response, sync=snapshot(captain="x" * (20 * 1024)))
+        repo_settings = self.project / ".captain" / "settings.toml"
+        repo_settings.parent.mkdir()
+        approval = f"context_max_bytes = {requested}\n"
+        repo_settings.write_text(f"[plugins.example]\n{approval}", encoding="utf-8")
+
+        with self.assertRaises(plugins.PluginError) as caught:
+            plugins.sync("example")
+        self.assertEqual(caught.exception.code, "context_too_large")
+        report = plugins.status("example")
+        self.assertEqual(report["requested_context_bytes"], requested)
+        self.assertEqual(report["context_max_bytes"], 16 * 1024)
+        self.assertEqual(self.plugin.requests()[-1]["context_max_bytes"], 16 * 1024)
+
+        self.settings.write_text(
+            self.settings.read_text(encoding="utf-8") + approval, encoding="utf-8"
+        )
+        clear_settings()
+        generation = plugins.sync("example")
+
+        self.assertEqual(self.plugin.requests()[-1]["context_max_bytes"], requested)
+        self.assertEqual(plugins.status("example")["context_max_bytes"], requested)
+        self.assertIn("x" * (20 * 1024), plugins.section("example", generation, "captain"))
 
     def test_mixed_versions_pick_the_highest_common_and_skip_optional_points(self):
         response = hello(context=(1, 2, 7))

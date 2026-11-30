@@ -303,6 +303,10 @@ def codex_hook(event, hook):
     ]
 
 
+def codex_instruction_arg(text: str) -> str:
+    return "developer_instructions=" + json.dumps(text, ensure_ascii=False)
+
+
 def protocol_options(provider, instructions, events, add_dirs=(), extra=()):
     """Launch options for a protocol crew's adapter: the pane crew's instructions and
     guards, without the pane. Codex runs like pane crew (on-request): PreToolUse denies
@@ -316,7 +320,7 @@ def protocol_options(provider, instructions, events, add_dirs=(), extra=()):
             "args": ["--append-system-prompt", instructions, *extra],
         }
     hook = [*hook[:-1], "--environment"]
-    args = ["-c", "developer_instructions=" + json.dumps(instructions, ensure_ascii=False)]
+    args = ["-c", codex_instruction_arg(instructions)]
     args += ["-c", "features.hooks=true"]
     for event in ("SessionStart", "Stop", "PreToolUse"):
         args += codex_hook(event, hook)
@@ -348,7 +352,7 @@ def native_args(provider, instructions, model=None, events=None, add_dirs=()):
         # No hooks to flag effects: its auto mode is the whole gate, a documented gap.
         flags += ["--permission-mode", "auto"] if crew else []
     else:
-        flags = ["-c", "developer_instructions=" + json.dumps(instructions, ensure_ascii=False)]
+        flags = ["-c", codex_instruction_arg(instructions)]
         if hook:
             # Codex hashes the literal command for trust; bind identity from launch env.
             hook = [*hook[:-1], "--environment"]

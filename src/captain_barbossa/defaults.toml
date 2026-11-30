@@ -36,6 +36,11 @@ user_enabled = true
 # lead every launch digest, which is cut at 32000, so it must stay below 16000.
 user_limit = 4000
 
+[plugins]
+# Default startup allowance per plugin and role in bytes. Put this key in a home
+# [plugins.NAME] registration to approve a different allowance for that plugin.
+context_max_bytes = 16_384
+
 [lifetime]
 # Seconds allowed for the managed native group to start.
 startup_timeout = 5.0
