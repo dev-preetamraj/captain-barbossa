@@ -3,12 +3,12 @@
 How code in `src/captain_barbossa/` and `tests/` is written. Each rule has a stable id
 for review citations ("CODING_STANDARDS.md S-2"). Setup, commits, branching and release
 are in [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md); the module
-ownership rule, the flat-package rule, comment rules and test-file naming are in
+ownership rule, the package-layer rule, comment rules and test-file naming are in
 AGENTS.md and are not repeated here. Ruff (`E4 E7 E9 F I`, line length 100) and
 `ruff format` already enforce import order, unused names and formatting: do not cite
 those here.
 
-## Design (SOLID, as it applies to a flat function-first package)
+## Design (SOLID, as it applies to a layered function-first package)
 
 - **S-1 Single responsibility = one module owns one subject** (AGENTS.md). A diff that
   makes a module change for a second, unrelated reason (Divergent Change) violates it.
@@ -46,20 +46,29 @@ those here.
 
 ## Coupling
 
-- **C-1 Dependency direction.** Lower tiers never import higher ones at module level:
-  1. `runtime` (stdlib only)
-  2. `store`, then `config`, `events`, `sessions`, `pane`, `prompts`, `layout`, `models`
-  3. `crew`, `protocol`, `memory`, `usage`, `instructions`, `inspection`, `placement`,
-     `dashboard`, `do`, `onboarding`, `update_check`
-  4. `agents`, then `cli` (only `cli` imports `agents`; nothing imports `cli` but
+- **C-1 Dependency direction.** The subpackages are layers; a module imports its own
+  layer or lower, never higher, at module level. Lowest first:
+  0. `foundation/` (`config`, `processes`, `runtime`, `safe_read`, `sessions`,
+     `store`)
+  1. `transport/` (the native CLI protocol adapters and `protocol_state`)
+  2. `native/` (`approval`, `eventlog`, `instructions`, `models`, `pane`, `usage`,
+     native history), `checkout/` (`execution`, `results`, `worktrees`), and root
+     `lifetime` and `protocol_view`
+  3. `coordination/` (`background`, `crew`, `events`, `protocol`, `protocol_owner`)
+  4. `workspace/` (`dashboard`, `layout`, `onboarding`, `placement`, `prompts`),
+     `lifecycle/` (`recovery`, `retention`, `retirement`) and root `memory`
+  5. `commands/` (`agents`, `do`, `inspection`, `launch`, `plugins`, `profiles`,
+     `update_check`)
+  6. `cli`, then `__main__` (only `cli` imports `commands`; nothing imports `cli` but
      `__main__`)
 
-  Imports within a tier are fine if acyclic. `config` must not import `models` (its
-  docstring says why).
+  `tests/test_modules_import_without_cycles.py` enforces the order. Imports within a
+  layer are fine if acyclic. `foundation.config` must not import `native.models` (its
+  docstring says why). Layer membership and root placement are AGENTS.md's.
 - **C-2 No import cycles.** A function-local import is allowed only to break a cycle a
   module-level import would create, and needs a comment naming the cycle. Existing
-  ones: `events.mail_context`/`receipt_for` -> `protocol`, `pane.inbox_line` ->
-  `instructions`/`models`, `protocol.poll` -> `crew`. Adding another needs a reason the
+  ones: `events.mail_context`/`receipt_for` and the hook handlers -> `protocol`,
+  `events` -> `crew`. Adding another needs a reason the
   reviewer can check.
 - **C-3 No reaching into privates.** A `_name` belongs to its module. Neither
   `from .x import _y` nor `x._y` from another module; promote the name (drop the
@@ -80,8 +89,10 @@ those here.
   flag behind a `global` with a comment saying why it is process-wide
   (`store._warned_temp_state_root`, `usage._refreshed` under `_refresh_lock`). Anything
   else that must survive a call goes to disk via `store` (S-1, IO-1).
-- **C-6 No re-export shims** (AGENTS.md). The one sanctioned exception is
-  `memory.append_event`, kept because pre-0.30 hook settings bake that import string;
+- **C-6 No re-export shims** (AGENTS.md); a moved name moves every caller, test,
+  `mock.patch` target and `-m` module string with it. The one sanctioned exception is
+  `memory.append_event` (root `memory` re-exporting `coordination.events.append_event`),
+  kept because pre-0.30 hook settings bake that import string;
   copy its comment shape if another persisted string ever forces one.
 
 ## Errors
