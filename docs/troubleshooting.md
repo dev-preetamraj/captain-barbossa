@@ -11,8 +11,8 @@ Read the affected pane and `captain status` before retrying a blocked action. Th
 
 | Symptom | Next step |
 | --- | --- |
-| `captain: command not found` | Run `uv tool update-shell` and restart the terminal. |
-| An old Git installation does not update from PyPI | Switch once with `uv tool install --force captain-barbossa`, then use `captain update`. |
+| `captain: command not found` | Run the [installer](install.md#install-the-tool) and open a new terminal if it configures your PATH. If needed, add the directory printed by the installer to your PATH. |
+| An old Git installation does not update from PyPI | Follow the [manual migration instructions](install.md#install-manually-with-uv), then use `captain update`. |
 | Launch requires an interactive terminal | Run `captain` directly in a terminal, not through a pipe or noninteractive script. Outside Herdr, interactive launch can bootstrap a workspace. |
 
 ## Crew startup and completion

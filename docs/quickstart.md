@@ -4,7 +4,15 @@ description: Start a captain, recruit a reviewer, acknowledge its report, and di
 section: Getting started
 order: 3
 ---
-This walkthrough takes you from a terminal captain to one completed crew assignment. Run it in your project inside an interactive Herdr workspace after installing the tool and signing in to Codex.
+This walkthrough takes you from a terminal captain to one completed crew assignment. Sign in to Codex and run the walkthrough in your project inside an interactive Herdr workspace.
+
+## Install Captain Barbossa
+
+```sh
+curl -LsSf https://captainbarbossa.com/install.sh | sh
+```
+
+If the installer configures your PATH, open a new terminal before continuing. See [Install](install.md) for requirements.
 
 ## Start a captain
 
