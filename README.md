@@ -15,18 +15,18 @@ graph memory stored outside the repo and a curated repo scope committed with it.
 ## Requirements
 
 - macOS or Linux, Python 3.11+
-- [uv](https://docs.astral.sh/uv/getting-started/installation/)
+- `curl` for the installer
 - [Herdr](https://herdr.dev/docs/cli-reference/), as your terminal workspace
 - Claude Code, Codex, pi and/or Grok, installed and already signed in
 
 ## Install
 
 ```sh
-uv tool install captain-barbossa
+curl -LsSf https://captainbarbossa.com/install.sh | sh
 ```
 
-If your shell cannot find `captain` afterward, run `uv tool update-shell` and
-restart the terminal.
+The installer adds uv if needed. If it updates your PATH, open a new terminal
+before running `captain`.
 
 ## Upgrade
 

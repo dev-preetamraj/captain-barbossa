@@ -9,7 +9,7 @@ Install Captain Barbossa before starting a captain in your project. You need you
 ## Requirements
 
 - macOS or Linux and Python 3.11 or newer.
-- [uv](https://docs.astral.sh/uv/getting-started/installation/).
+- `curl` for the installer, or [uv](https://docs.astral.sh/uv/getting-started/installation/) for manual installation.
 - [Herdr](https://herdr.dev/docs/cli-reference/) for terminal captains and pane crew.
 - Claude Code, Codex, pi, or Grok, installed and signed in.
 
@@ -18,11 +18,18 @@ A desktop host using a pi RPC launch plan needs no Herdr to prepare its captain 
 ## Install the tool
 
 ```sh
-uv tool install captain-barbossa
-captain --version
+curl -LsSf https://captainbarbossa.com/install.sh | sh
 ```
 
-If your shell cannot find `captain`, run `uv tool update-shell` and restart the terminal. To replace an older Git-based installation with the PyPI package, use `uv tool install --force captain-barbossa`.
+The script uses Astral's official installer if uv is missing, then installs or upgrades Captain Barbossa from PyPI. It does not use `sudo`. If the installer configures your PATH, open a new terminal before running `captain --version`.
+
+### Install manually with uv
+
+```sh
+uv tool install captain-barbossa
+```
+
+If your shell cannot find `captain`, run `uv tool update-shell` and open a new terminal. To replace an older Git-based installation with the PyPI package, use `uv tool install --force captain-barbossa`.
 
 ## Create optional settings
 
