@@ -337,7 +337,7 @@ Every cell is a test row: the denied command and each alias above are refused or
 
 #### Files
 
-- `src/captain_barbossa/plugins.py`: registration, transport, negotiation, mirror, rendering and the denial matcher; it is imported only when a plugin is registered or a binding exists.
+- `src/captain_barbossa/commands/plugins.py`: registration, transport, negotiation, mirror, rendering and the denial matcher; it is imported only when a plugin is registered or a binding exists.
 - `config.py`: a cached `home_settings()` that `settings()` reuses, so the registry is read from home only and costs no extra read.
 - `cli.py`: `--no-plugins`, the `plugin` verb and the `recover` key.
 - `agents.py`, `background.py`, `do.py`, `events.py`, `approval.py`, `pi_history.py`: the injection, pinning, refusal and gate adapters, each a no-op without a binding.

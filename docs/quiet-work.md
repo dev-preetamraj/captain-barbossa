@@ -330,7 +330,7 @@ whole instruction up front:
 Investigation sits on the line and splits by the rule: one question is `quiet`, an
 open-ended "find out why this is slow" is crew.
 
-## Instruction deltas (`src/captain_barbossa/instructions.py`)
+## Instruction deltas (`src/captain_barbossa/native/instructions.py`)
 
 Token cost is characters over four. Net as built: **+10 lines, ~+161 tokens** for the
 first six deltas, then **+3 lines, ~+60 tokens** for the always-offload rule (G) - **+13

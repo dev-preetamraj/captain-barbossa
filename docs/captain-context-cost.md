@@ -31,7 +31,7 @@ context component.
 - Host: this machine, `claude` 2.1.278, model `claude-opus-5[1m]`, cwd
   `/Users/preetam/code/projects/captain-barbossa`, 2026-09-20.
 - Captain-equivalent runs use the real launch flags from
-  `src/captain_barbossa/instructions.py:141` (`native_args`): `--append-system-prompt
+  `src/captain_barbossa/native/instructions.py:141` (`native_args`): `--append-system-prompt
   <role instructions>` plus `--settings <hooks json>`.
 - Totals are reproducible. Identical configs re-run to the exact same total
   (`--strict-mcp-config` gave 29,341 twice; `--tools Workflow` gave 17,119 twice;
@@ -213,7 +213,7 @@ they apply to are larger.
 | 2a | ...structurally: drop unused plugin bundles | part of the 4,693 | `/plugin` , or remove from `enabledPlugins` in `~/.claude/settings.json`. Currently installed: `sales` (36 skills), `marketing` (8), `design` (7), `operations` (9), `product-management` (8), `clerk` (10), `ponytail`. `sales` alone is the largest block. |
 | 3 | Turn off MCP servers | **2,603** (lower bound) | `--strict-mcp-config`, or disconnect unused connectors on claude.ai. Measured with 2 of 5 servers connected; the true figure for all 234 tools is UNMEASURED and larger. |
 | 4 | Trim project `CLAUDE.md` / `AGENTS.md` | up to 2,628 | that delta also contains git status, so the editable part is ~1,600 (project `CLAUDE.md`) |
-| 5 | Trim captain role instructions | up to 2,309 | `src/captain_barbossa/instructions.py` — the only Captain Barbossa-controlled item on this list |
+| 5 | Trim captain role instructions | up to 2,309 | `src/captain_barbossa/native/instructions.py` — the only Captain Barbossa-controlled item on this list |
 | — | `--disallowedTools` | **0** | measured no-op; does not remove schemas |
 | — | `--restricted` | 12,960 | measured, but removes `Bash` and all code-running tools. Not viable for a captain. |
 
