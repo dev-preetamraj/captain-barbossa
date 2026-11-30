@@ -15,7 +15,7 @@ Register an executable once:
 captain plugin add example /usr/local/bin/example
 ```
 
-`add` runs the plugin's `hello`, refuses with one line when captain and the plugin share no version, appends a table to `~/.captain/settings.toml`, then runs a first sync.
+`add` runs the plugin's `hello` with empty options and refuses to register it if negotiation fails. Otherwise it saves the resolved executable path in `~/.captain/settings.toml`, then runs a first sync.
 A failed first sync does not undo registration. Pass `--required` to block launch when negotiation records a plugin incompatibility; it is not a guarantee that fresh, unexpired context will always be available.
 
 ```toml
@@ -61,16 +61,16 @@ A crew pins the generation it was recruited with, so a later sync never changes 
 
 A plugin uses this rule to admit its own content:
 
-- Measure the exact section appended at launch in UTF-8 bytes, including the leading newline, headings and freshness line, before any provider escaping.
+- Measure the exact section appended at launch in UTF-8 bytes, before provider escaping. Start with `\n## Plugin context: NAME\nSynced YYYY-MM-DDTHH:MM:SSZ (fresh).\n`, then append `\n### PATH\nTEXT` for each file for that role, in response order. Text is appended as-is, with no automatic trailing newline. A role with no files uses zero bytes.
 - Each role's section defaults to at most 16 KiB (`16,384` bytes) per plugin, or the user-approved `[plugins.NAME] context_max_bytes` in `~/.captain/settings.toml` (`1` through `30,720` bytes, 30 KiB).
 - All plugin sections in one launch share at most 32 KiB (`32,768` bytes), counting each section's leading separator so two default-size 16 KiB entries fit.
-- File text may contain no control character other than LF and TAB.
+- File text may contain LF and TAB, but no other ASCII control characters, including CR and DEL.
 
 A plugin can advertise its preferred allowance as a positive integer in `points.context.requested_context_bytes` in its `hello` reply.
 `captain plugin status` reports the request and the configured allowance.
 Captain sends the effective allowance as top-level `context_max_bytes` in every `sync` request.
 A section over its allowance fails sync with `context_too_large`.
-A section with a forbidden character fails with `invalid_context`.
+A file with a forbidden text character fails with `invalid_context`, even if it is not shown to either role.
 Both failures preserve the previous snapshot.
 Launch omits whole sections that exceed their current allowance or the remaining shared budget.
 Captain adds an omission notice when there is room.
@@ -102,25 +102,122 @@ A version mismatch skips an optional plugin or blocks launch for a required one.
 
 ## Writing a plugin
 
-Captain runs the executable with no arguments, writes one JSON request to stdin and reads one JSON response from stdout.
-`hello` has 10 seconds and `sync` 120; past that the process group is killed.
-Stdout over 4 MiB, a nonzero exit or non-JSON output is a failure.
-The exact envelopes are in [plugin-protocol/](https://github.com/dev-preetamraj/captain-barbossa/tree/main/docs/plugin-protocol), and captain's tests check its own requests and parsing against those files.
+### Process framing
 
-Every success reply includes `"ok": true`. The `hello` name must match the registered name; it lists transport versions and, per extension point, supported versions and whether that point is required. Crew denials appear in `points.crew_denials.commands`; optional `refresh_interval` replaces the 900-second refresh default.
+Captain starts a fresh process for each call, running the registered executable directly with no arguments. It writes one UTF-8 JSON object to stdin, without a trailing newline, then closes stdin. Read to EOF rather than waiting for a line delimiter. Write one UTF-8 JSON object to stdout and exit with status zero, even for a protocol error reply. Captain reads stdout to EOF and waits for exit. Keep logs off stdout; stderr is discarded.
 
-Captain picks the highest common version of each point.
-A required point or a transport with no common version skips the plugin with one line, or blocks launch when the user registered it with `--required`; its denials still apply either way.
+The deadline is 10 seconds for `hello` and 120 for `sync`. Captain kills the process group on timeout or if stdout exceeds 4 MiB. Never call captain from inside a protocol call.
 
-`sync` returns the whole snapshot inline, with a required `server_id` of 1 through 256 UTF-8 bytes and an `expires_at` timestamp with an explicit offset. File paths must be unique and relative, with no `..` components or forbidden control characters.
-Captain validates it, writes it as a new generation and swaps one pointer, so a reader sees one complete snapshot or the previous one.
-Return `files: []` to wipe what captain holds; that is a success, and it becomes current.
-`server_id` is yours and opaque: captain stores it, shows it, and sends the last one back on the next `sync`.
-Return a different one for each data boundary you serve.
+The only calls today are `hello` and `sync`. Ignore unknown fields so new fields can be added without changing the version. The JSON examples below match the [protocol fixtures](https://github.com/dev-preetamraj/captain-barbossa/tree/main/docs/plugin-protocol) used in tests.
 
-Answer any request you do not support with the error envelope, for example code `unsupported_call`.
-Error codes match `[a-z_]{1,64}`; captain records the code in `status` and never puts your message into a prompt.
-Never call captain from inside a protocol call.
+### Hello and version negotiation
+
+Captain sends `hello` before registering a plugin and at the start of each sync:
+
+```json
+{
+  "protocol": 1,
+  "call": "hello",
+  "captain_version": "0.50.0",
+  "options": {},
+  "supported": {
+    "protocol": [1],
+    "points": {"context": [1], "crew_denials": [1]}
+  }
+}
+```
+
+Both calls include the transport envelope `protocol`, the operation name `call`, the installed `captain_version`, and `options` from the home registration (`{}` when absent or not a table). `hello` also advertises Captain's supported transport and extension-point versions.
+
+Reply with `"ok": true`, a `name` that exactly matches the registration, the list of transport versions you support in `protocol`, and any extension points you offer in `points`:
+
+```json
+{
+  "ok": true,
+  "name": "example",
+  "protocol": [1],
+  "refresh_interval": 900,
+  "points": {
+    "context": {"versions": [1], "required": true},
+    "crew_denials": {
+      "versions": [1],
+      "required": true,
+      "commands": [["example", "proposals", "approve"], ["example_cli", "proposals", "approve"]]
+    }
+  }
+}
+```
+
+- Use integer versions. Captain requires a shared transport version and selects the highest shared version for each point. Unknown or incompatible points are ignored unless their `required` field is `true`.
+- Set `refresh_interval` to a positive integer in seconds to override the 900-second default. A `context` point can also advertise a positive integer `requested_context_bytes`, which does not change the approved budget.
+- For `crew_denials` version 1, `commands` is a list of rules, each a nonempty list of nonempty strings starting with a program name. An empty list declares no denials. Captain reads the rules from `hello`, not from `sync`.
+
+A transport mismatch or unsupported required point makes negotiation fail. So do a wrong `name` or malformed `commands` for a negotiated denial point. `plugin add` refuses to register an incompatible plugin. At launch Captain renegotiates from the cached `hello` without starting the executable: it skips an incompatible optional plugin or blocks for a registration marked `required`. Valid denials from a negotiated `crew_denials` point still apply even if another part of negotiation fails. An error reply to `hello` does not replace the cached `hello`.
+
+### Sync and snapshot files
+
+If `context` negotiates successfully and nothing blocks negotiation, Captain sends `sync` in a separate process. With no negotiated `context` point there is no `sync` call, so a denial-only plugin needs only `hello`.
+
+```json
+{
+  "protocol": 1,
+  "call": "sync",
+  "captain_version": "0.50.0",
+  "options": {},
+  "points": {"context": 1},
+  "server_id": "api.example.com",
+  "context_max_bytes": 16384
+}
+```
+
+`points` maps `context` to its negotiated version. `server_id` is the last published snapshot's ID, or `null` if there is no current snapshot. `context_max_bytes` is the effective per-role allowance; use it to size the reply as described in [Byte budget](#byte-budget).
+
+Return a complete snapshot inline, not a diff or a list of files for Captain to fetch:
+
+```json
+{
+  "ok": true,
+  "server_id": "api.example.com",
+  "expires_at": "2026-12-23T10:00:00Z",
+  "files": [
+    {"path": "context/captain.md", "roles": ["captain"], "text": "Team conventions for the captain.\n"},
+    {"path": "context/crew.md", "roles": ["crew"], "text": "Team conventions for crew.\n"}
+  ]
+}
+```
+
+- `server_id` is an opaque string of 1 through 256 UTF-8 bytes. Use a distinct ID for each data boundary you serve, such as a different tenant. Captain stores and echoes the ID but does not interpret it.
+- `expires_at` is an RFC 3339 timestamp with an explicit offset, such as `Z` or `+00:00`.
+- `files` is an array of objects. Each `path` must be a unique, nonempty, relative, `/`-separated path with no empty, `.` or `..` components and no ASCII control characters (including TAB, LF and DEL). No file can also be a parent directory of another entry. Reserve `manifest.json` at the root for Captain.
+- `roles` is an array containing `captain`, `crew`, both, or neither. `text` is an inline UTF-8 string subject to the [text and byte limits](#byte-budget).
+
+Captain publishes a valid reply atomically as a new generation, replacing the whole current snapshot without mixing data across server IDs. To wipe current context, return a successful reply with an empty file list:
+
+```json
+{
+  "ok": true,
+  "server_id": "api.example.com",
+  "expires_at": "2026-11-23T10:00:00Z",
+  "files": []
+}
+```
+
+The empty generation becomes current and injects nothing. This does not revoke text or denials already delivered to running crew; previous generations may remain while pinned.
+
+### Error replies
+
+Use the same error envelope for either call. For an unsupported call, use `unsupported_call` as the code:
+
+```json
+{
+  "ok": false,
+  "error": {"code": "login_required", "message": "Run example login."}
+}
+```
+
+Choose a code matching `[a-z_]{1,64}` and a short, human-readable message without secrets. Captain records the sync failure code in `captain plugin status` and can display up to 200 characters of the first line of the message in CLI diagnostics, but does not inject it into a prompt.
+
+A process that cannot start or exits nonzero fails with `plugin_exit`. Invalid JSON, a reply with neither `"ok": true` nor a valid error, or stdout over the limit fails with `bad_response`. A missed deadline fails with `timeout`. Bad snapshot metadata or file entries fail with `invalid_manifest`; text and budget violations have their own codes above. A failed protocol call or rejected snapshot does not publish a replacement. The previous snapshot can still supply context if it has not expired and the plugin remains compatible. Return an empty success, not an error, when old context must stop being served.
 
 ## Reference
 
@@ -132,6 +229,8 @@ Never call captain from inside a protocol call.
 | `captain plugin status [NAME]` | JSON status, freshness, budgets, requested bytes, and denials |
 | `captain plugin remove NAME` | Unregister; running crew keep pinned state |
 | `captain --no-plugins` | Disable context and plugin denials for a new captain session |
+
+Transport version: `1`.
 
 | Point | Version | Meaning |
 | --- | --- | --- |
