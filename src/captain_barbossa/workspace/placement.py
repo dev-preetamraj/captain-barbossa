@@ -178,7 +178,7 @@ class Placement:
 
     def column_stack(self, panes, column, captain):
         """One column's panes top to bottom. The captain is its own column's top pane,
-        and on its own tab column 1 holds nothing else (section 1 of docs/placement.md).
+        and on its own tab column 1 holds nothing else (docs/placement.md, "Column 1 of the captain's tab").
         """
         stack = list(panes.get(column) or ())
         return [self.pane["pane_id"], *stack] if column == 1 and captain else stack

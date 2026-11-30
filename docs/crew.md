@@ -1,4 +1,10 @@
-# Crew lifecycle
+---
+title: Crew
+description: Recruit, supervise, and retire foreground or background crew with explicit assignments and checkout choices.
+section: Concepts
+order: 5
+---
+A crew works one assignment in the captain's checkout or an isolated worktree. This guide is for captains recruiting and supervising foreground or read-only background workers.
 
 ## Recruiting crew
 
@@ -27,12 +33,11 @@ session:
 
 ```sh
 captain crew --task "Review the current changes"
-captain crew gibbs --task "Review the current changes"
+captain crew Gibbs --task "Review the current changes"
 ```
 
-Every crew gets a one-word Pirates of the Caribbean name: Jack, Will,
-Elizabeth, Gibbs, Anamaria, Pintel, Ragetti, Cotton, Marty, Tia, Davy, or Sao,
-assigned in that order and skipping names already in use. A dismissed crew's
+Every crew gets a one-word Pirates of the Caribbean name from a fixed pool of
+36, beginning Jack, Will, Elizabeth, and Gibbs, skipping names already in use. A dismissed crew's
 name returns to the pool automatically; the next recruit, automatic or named,
 gets it back with a fresh assignment. `crew NAME --handoff <old-assignment-id>`
 is only needed to carry the old assignment forward instead of starting fresh.
@@ -43,24 +48,57 @@ pane/tab label, and the name in memory, `wait`, `focus`, `model`, and `dismiss`.
 New crew panes/tabs open in the same workspace and project without stealing
 focus, and the task is submitted once the native agent is ready. A task that
 never starts, or an agent waiting for approval, preserves the pane for
-inspection. Protocol delivery is mail plus one doorbell: the message is durable
-before the pane is touched, so it is queued for the crew to read or bounced.
+inspection. Mail is durable before delivery. Pane transport uses a doorbell;
+protocol transport delivers through its managed owner rather than typing the body.
 The startup launcher deletes itself before starting the native CLI and removes
 its path from that process's environment. Crew may inspect project files and Git,
 read repo state, add session memory, and use `ask`, `done`, and `check` for their
 own assignment. `memory show` is forced to repo scope. Crew cannot inspect other
 session/project state or recruit, answer, reassign, or dismiss crew.
 
-Placement flags and tab shapes are documented in
-[placement.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/placement.md).
-Model tiers and defaults are documented in
-[settings.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/settings.md).
+A direct command without `--background` or a background profile opens a pane;
+the read-only background default is a captain instruction, not automatic CLI conversion.
 
-## Shared checkout and session cleanup
+## Checkout and results
 
-Crew share the captain working tree, including dirty, staged, and untracked files.
-Give writers disjoint owned paths and serialize same-file work. Overlapping active
-assignments fail with `[owned-path-conflict]`.
+Crew share the captain working tree by default, including dirty, staged, and
+untracked files. Give writers disjoint paths and serialize same-file work.
+Overlapping active ownership in a shared checkout fails with `[owned-path-conflict]`.
+
+Isolation ships disabled. With `[crew] isolation_enabled = true`, `--checkout auto`
+puts writable recruits with no owned paths or overlapping ownership in detached
+worktrees, sharing otherwise. `--checkout shared` and `--checkout worktree` force
+the choice; explicit worktree use fails while isolation is disabled. External
+owned paths cannot use worktree isolation.
+
+```sh
+captain result show <result-id>
+captain result apply <result-id>
+captain result discard <result-id> --reason "superseded"
+captain worktree list
+```
+
+Results contain owned paths only. Review before applying them to the captain
+checkout, unstaged. Discarding results requires user authorization.
+
+## Recruitment profiles
+
+`--profile NAME` selects `[profiles.NAME]` from settings. Profiles bundle agent,
+model, execution, checkout, and placement, but never tasks, ownership, or action
+grants. Explicit flags win; omitted profile keys keep normal defaults. There is
+no implicit default profile. `--foreground` overrides background execution.
+Recruitment saves effective choices and their sources in the crew record.
+
+## Foreground transport
+
+`[crew] transport = "protocol"` is the shipped default for Codex and pi. Codex
+uses a managed app-server and native remote TUI; pi uses its native TUI with a
+private extension bridge. These owners handle mail, approvals, interruption,
+and model changes without relying on terminal scraping for protocol delivery.
+`transport = "pane"` selects pane-driven delivery. Claude and Grok retain pane
+transport; background runs are separate from this choice.
+
+## Native-history cleanup
 
 Before targeted native-history deletion, cleanup verifies authoritative writer shutdown and freezes
 usage. The ownership manifest is crew-only and incarnation-scoped: only locally recorded
@@ -86,7 +124,7 @@ daemon, worker pool, or automatic staging/commit.
 
 Lifecycle:
 
-1. Recruitment refuses placement flags, `--owns`, `--handoff`, write grants, a
+1. Recruitment refuses placement flags, `--owns`, `--handoff`, `--verify`, write grants, a
    non-finite `[crew] background_timeout`, and the `claude` and `grok` agents (a
    headless claude turn still runs the user's hooks and settings allow rules; grok
    documents no flag to drop its MCP servers and plugins) before reserving
@@ -167,7 +205,9 @@ New recruits receive separate crew-incarnation, assignment, and message IDs.
 `crew --owns PATH --allow ACTION` records ownership and grants; repeat either
 flag as needed. `read` and `search` are always granted. Other actions are `edit`,
 `test`, `build`, `format`, `commit`, `version`, and `delete`. Overlapping active
-ownership is refused, and `check` requires owned paths for mutation actions.
+ownership in the same checkout is refused. `check edit` also permits claiming
+unowned, unprotected checkout paths through the native edit tool; other mutation
+actions require owned paths.
 An owned path may be absolute, outside the checkout: it is recorded resolved, runs
 shared (never in a worktree), is passed to Codex as `--add-dir` and to Claude as an
 additional directory, and is left out of Git's unlanded check. `.git` anywhere, `/`,
@@ -202,8 +242,9 @@ Reassignment requires `done`, acknowledgement of prior notifications, and the
 exact handoff ID. Stale assignment, incarnation, and question IDs are refused.
 
 `assign`, `tell`, and `answer` reach a crew as mail.
-Each writes the message to a durable file, then rings the pane. Claude hooks deliver
-and receipt the body. For other providers, the first ring carries the body plus a
+Each writes the message to a durable file. Protocol transport relays it through
+its managed owner. With pane transport, Claude hooks deliver and receipt the body.
+For other pane-transport providers, the first ring carries the body plus a
 line to run `captain inbox NAME`; once that body lands, it counts as delivered even
 without an inbox read. Dismissal therefore keeps the report check.
 A later ring is the inbox line alone. `captain inbox NAME` remains a manual re-read
@@ -215,7 +256,7 @@ stop. Supported Codex crew (0.164.0+, once the user trusts the launch hooks in
 Codex's review prompt) block the same way; untrusted or older Codex falls back to
 `notify`. Pi cannot block, so acting on delivered mail and finishing with `done`
 remain instructions for it. See
-[crew-mail.md](crew-mail.md) for the doorbell's gates and bounce handling.
+[assignments and mail](assignments.md) for delivery and acknowledgement.
 
 ## Waiting for crew to finish
 
@@ -229,12 +270,12 @@ captain wait --all --json --timeout 0
 
 For protocol crew, `wait` returns a notification with `status`, `delivery_id`,
 `crew`, `assignment_id`, and the full, untruncated summary. `--json`
-selects JSON output. Statuses distinguish `working`, `asked`, `awaiting_approval`,
+selects JSON output. Statuses distinguish `asked`, `awaiting_approval`,
 `needs_attention`, `done`, `held`, `bounced`, `timeout`, and `error`; `idle` is only
 the reply to acknowledging the final `done`. Native idle is activity evidence only;
 assignment completion requires explicit `done`.
-Crew never stop at a native permission prompt, so there is nothing to approve by
-keystroke. Claude crew launch with `--permission-mode auto`; the PreToolUse hook
+Crew normally run without permission prompts; older or untrusted pane-mode Codex
+can fall back to native prompts. Do not approve them by keystroke. Claude crew launch with `--permission-mode auto`; the PreToolUse hook
 passes the tool, command/paths, cwd, and active assignment grants to
 `approval.decide`. A writer (edit grant) edits, builds and tests inside the checkout
 unasked, and native Edit/Write claim unowned checkout paths under the recruitment
@@ -259,7 +300,7 @@ The grant is consumed on first exact match and never inherited by handoff.
 PermissionRequest is total for Claude and Codex: allow when granted, otherwise deny.
 Recruit-time `--allow` is unchanged. Reads pass wherever they point.
 
-Codex crew above the version floor (`native/models.py`) launch with
+With pane transport, Codex crew above the version floor (`native/models.py`) launch with
 `check_for_update_on_startup=false` and no `approvals_reviewer`, and register four
 identical hook commands: SessionStart, Stop, PreToolUse and PermissionRequest. The
 user trusts them once in the pane (`wait` reports untrusted hooks); captain never
@@ -274,9 +315,10 @@ scratch across crew (a known ceiling). Hook and captain commands are written wit
 `python3` sibling of the interpreter, since Codex trust hashes the literal command.
 See the [native hook contract](https://code.claude.com/docs/en/hooks#pretooluse-decision-control).
 
-`wait` returns only when a notification carries a delivery ID. Native work and
-inactivity (Stop, turn complete) never notify, so healthy quiet runs the timeout out
-and `done` is the one completion delivery. Every tick reads Herdr's agent status by
+Except for timeouts and final acknowledgement replies, `wait` returns a
+notification carrying a delivery ID. Native inactivity never proves completion.
+Protocol transport uses owner evidence; the following pane checks apply to pane
+transport. Each polling tick reads Herdr's agent status by
 pane ID, so a crew not yet registered by name still reads. A `blocked` status is one
 `needs_attention` delivery with the visible screen and the sampled Herdr status or
 read error; it is not reported again until a successful non-blocked read ends that
@@ -309,8 +351,8 @@ every notification is acknowledged fails: dismiss the crew or hand off. After th
 acknowledgement, text `wait` prints "done acknowledged; dismiss or hand off". Timeouts
 have no delivery ID and do not imply completion. `--timeout 0` polls once; the
 default is 86400 seconds. Neither waiting nor timing out retries a terminal prompt.
-Mail is durable before the pane is touched, so a delivery is never uncertain: it
-is either queued for the crew to read, or `bounced` with its reason.
+Mail is durable before the pane is touched. Queued, held, bounced, and delivered
+states are tracked explicitly; uncertain native ingestion is not proof of delivery.
 
 Legacy crew, recorded before crew incarnations, are retired: `wait` and `tell`
 refuse them with an error to dismiss and recruit a fresh crew, and `status` shows
@@ -375,8 +417,9 @@ captain model Jack strong
 captain model Will cheap
 ```
 
-This drives the CLI's own `/model` command through Herdr and verifies the
-result: without the CLI's own confirmation line naming that model, the command
+Protocol transport asks the owner to switch models and verifies its result.
+Pane transport drives the CLI's `/model` command through Herdr: without the CLI's
+own confirmation line naming that model, the command
 reports an error without recording a successful switch. Codex keeps the reasoning level it
 already had. A confirmed switch updates the session and memory; the pane, the
 conversation, and the assignment are untouched. The switch stays inside the
@@ -395,7 +438,17 @@ that confirm step can persist the default.
 If the installed native picker does not offer the requested model, the switch
 fails; a tier in Captain's catalog does not guarantee native availability.
 
-## Dismissing crew
+## Interrupting a turn
+
+```sh
+captain interrupt Jack --reason "wrong file, reassigning"
+```
+
+For foreground crew this stops the current turn without discarding the conversation
+or assignment. The reason is recorded in session memory. Background interruption
+requests cancellation of its single run instead.
+
+## Dismissing
 
 ```sh
 captain dismiss Jack
@@ -411,7 +464,9 @@ Once its report is acknowledged, the captain dismisses it without asking, with n
 Git verification failures and unreachable reported commits still block dismissal.
 The captain asks the user only before dismissing unreported crew.
 Dismissal is permanent, so commit only when the user explicitly requested it.
-Uncommitted work requires `--confirm-unlanded` for forced, retry and dead-workspace dismissals without an acknowledged report.
+Without an acknowledged report, uncommitted work can require `--confirm-unlanded`.
+`--force` skips the report, acknowledgement, and unlanded checks, but not worktree
+result safety or managed-writer shutdown.
 
 A crew whose Herdr workspace is gone (captain or Herdr exited) can still be
 dismissed from a new workspace with `captain --session ID dismiss Jack`, but only
@@ -446,3 +501,33 @@ Shared-checkout crew can collide directly. Every crew carries this contract:
 Assignment records reject overlapping declared ownership and `check` validates
 grants, but nothing locks files or intercepts arbitrary native tools. Keep the
 native sandbox enabled; these commands are not broad native allow rules.
+
+## Reference
+
+| Option or setting | Effect or shipped default |
+| --- | --- |
+| `--task TEXT` | Required assignment |
+| `--owns PATH`, `--allow ACTION` | Repeatable ownership and grants |
+| `--agent`, `--model` | Override provider and tier or model |
+| `--profile NAME` | Apply an explicit recruitment preset |
+| `--background`, `--foreground` | Mutually exclusive execution choices |
+| `--checkout auto\|shared\|worktree` | Checkout choice; default `auto` |
+| `--placement`, `--p` | `pane`, `tab`, or `auto` |
+| `--split-pane ID_OR_AUTO` | Select the pane to split |
+| `--direction vertical\|horizontal\|auto` | Select split direction |
+| `--handoff ID` | Carry a completed assignment forward |
+| `--verify TARGET` | Completion check; needs test permission |
+| `[crew] agent` | Empty, follows the captain |
+| `[crew] model` | `cheap` |
+| `[crew] placement` | `auto` |
+| `[crew] isolation_enabled` | `false` |
+| `[crew] transport` | `protocol` for supported foreground providers |
+| `[crew] background_timeout` | `1800` seconds |
+
+## See also
+
+- [Assignments and mail](assignments.md)
+- [Ownership and guardrails](ownership.md)
+- [Placement](placement.md)
+- [Models and tiers](models.md)
+- [Settings](settings.md)

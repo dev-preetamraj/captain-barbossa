@@ -2,7 +2,7 @@
 
 Rules and orientation for AI agents working in this repository. Setup, checks, and
 commit style are in [CONTRIBUTING.md](CONTRIBUTING.md); user-facing behavior is in
-[README.md](README.md); current scope is in [docs/plan.md](docs/plan.md).
+[README.md](README.md); current scope is in [docs/_internal/plan.md](docs/_internal/plan.md).
 
 ## What this is
 
@@ -82,8 +82,8 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
                   update, init, status, dashboard, relayout, dismiss, memory
   __main__.py     layer 7: entry point for python -m captain_barbossa
 tests/            unittest suite; Herdr and model sessions are mocked, a real PTY is used
-docs/             plan.md is current scope; settings, placement, dashboard, memory,
-                  crew-lifecycle and troubleshooting are the user guides
+docs/             user guides, the source for the website
+  _internal/      plan.md (current scope), designs and research
 ```
 
 Key facts:
@@ -218,6 +218,9 @@ Key facts:
   `uv run --locked pre-commit run --all-files --hook-stage pre-push`.
 - Keep changes to the requested scope. Add a focused regression test for changed
   behavior; use temp directories outside the checkout for test state.
+- A change to user-facing behavior (commands, flags, settings, defaults, output) updates its
+  `docs/*.md` page in the same commit, per "Writing docs" in CONTRIBUTING.md; plans,
+  designs and research go in `docs/_internal/`, which the website never publishes.
 - Commits follow Conventional Commits with a subject under 72 characters. Never add
   `Co-Authored-By` or other AI attribution to commits or PRs.
 - Keep Captain and generated instruction state outside the repo. The one

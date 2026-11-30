@@ -1,9 +1,15 @@
-# Memory
+---
+title: Memory
+description: Store session notes, project facts, team decisions, and cross-project preferences in the appropriate memory scope.
+section: Guides
+order: 12
+---
 
-Captain stores graph relationships and launch metadata in four scopes.
-Session and project memory live outside the repository in the durable state
-root, so both survive OS temp cleanup; repo memory is committed with the code
-and shared by the team; user memory holds your own preferences for every project:
+Captain stores graph relationships in four scopes so users can separate temporary work from durable decisions and preferences. Session metadata and assignment state live alongside, but separately from, graph memory.
+
+## Storage and scopes
+
+Session and project memory live outside the repository in the durable state root. Repo memory is committed with the code; user memory holds preferences across projects.
 
 ```text
 <project>/.captain/graph.json     # curated --scope repo facts, committed
@@ -36,11 +42,7 @@ durable session.
 through version control. It is curated, not a dump: architectural decisions,
 methods, conventions, and their rationale, nothing else.
 
-You choose the content; the code fixes the shape. Only an explicit
-`memory add --scope repo` writes it, with no inference, extraction, or
-summarising step anywhere in the write path. Session facts are never
-promoted into it, nothing is auto-committed, and crew reports, lifecycle
-events, timestamps, and machine paths stay out.
+You choose the content; the code fixes the shape. Explicit `memory add --scope repo` writes facts, and `memory init --apply` can seed them from rulebook bullets using a fixed parser. Neither path uses model inference. Session facts are not automatically promoted, and nothing is auto-committed. Keep reports, lifecycle events, timestamps, and machine paths out of this curated graph.
 
 ```sh
 captain memory add "placement" decided "declared tab shapes" \
@@ -67,10 +69,7 @@ the same facts always produce byte-identical bytes regardless of the order
 they were written in. Re-adding a fact is an idempotent no-op, not a second
 row.
 
-Changing a recorded fact is an explicit supersede, never newest-wins. A write
-whose subject and relation are already on record is refused; `--supersede`
-replaces that one row (and drops the object it orphans), leaving exactly the
-bytes recording the new fact first would have produced:
+Changing a recorded fact is an explicit supersede, never newest-wins. A `decided` relation allows one object per subject; changing it requires `--supersede`. `method` and `convention` allow multiple objects, but changing an existing fact's rationale also requires `--supersede`. Replacement removes orphaned nodes and preserves deterministic bytes:
 
 ```sh
 captain memory add "placement" decided "free-form splits" \
@@ -93,6 +92,17 @@ project and session; only explicitly saved project facts carry into other sessio
 `CAPTAIN_MEMORY_ROOT` before starting captain to redirect both roots at once
 (used for test isolation and custom retention); it must point outside the
 project.
+
+## Seed from the project rulebook
+
+`captain memory init` reads `AGENTS.md`, falling back to `CLAUDE.md`, or the file named by `--from PATH`. It parses top-level bullets under Rules, Key facts, or Conventions sections, including nested sections, into `convention` facts.
+
+```sh
+captain memory init
+captain memory init --apply
+```
+
+The default is a preview. `--apply` adds new facts only; existing conflicts and overlong fields are reported and left alone, never silently truncated or superseded.
 
 ## User scope
 
@@ -149,8 +159,7 @@ captain saves user requests, scope and decisions to session memory unasked, so a
 resumed captain knows them. The JSON digest holds user preferences first, then the
 session title, crew reports from done assignments, session, project and repo
 memory, active assignments and owned
-paths, pending questions, wait deliveries and queued crew mail. Each section (and each memory scope) includes
-at most 25 entries with full text; `omitted` counts the remaining entries explicitly.
+paths, pending questions, wait deliveries, queued crew mail, lifetimes, worktrees, and result artifacts. List sections and each non-user memory scope include at most 25 entries with full stored text; `omitted` counts remaining entries. User preferences are loaded separately in full.
 Saved deliveries retain their IDs; queued notices have `delivery_id: null` until
 `wait` surfaces them. Recovery reads stored state only, without Herdr, native-event
 polling, acknowledgements or writes. Use `wait --all --json --timeout 0` for fresh
@@ -182,7 +191,9 @@ inspection. Crew can inspect only repo state.
 Protocol state stays session-local and is separate from graph memory. Questions,
 reports, original tasks, and message delivery records survive captain restarts;
 legacy crew are not silently adopted into the protocol. See
-[crew-lifecycle.md](crew-lifecycle.md) for explicit completion and acknowledgements.
+[assignments and mail](assignments.md) for explicit completion and acknowledgements.
+
+State reads validate existing directories without repairing them. Symlinks, non-directories, directories owned by another user, and group- or world-writable state directories are refused with the affected path.
 
 `memory query TEXT` performs case-insensitive literal substring search over stored
 subjects, relations, and objects in session, project, repo, and user memory. It prints
@@ -201,8 +212,11 @@ the legacy temp root are pruned. A session that still holds unresolved work is
 kept at any age: an unfinished assignment or an unacknowledged outcome of a crew
 that is not dismissed, protocol state that cannot be read, unresolved artifacts,
 an unsettled managed lifetime, or native-history cleanup not recorded `complete`.
+
+### Crew native-history cleanup
+
 Native cleanup first requires authoritative writer shutdown and freezes usage, then
-considers only session identities recorded for that crew incarnation—never captain or
+considers only session identities recorded for that crew incarnation, never captain or
 unrelated history. Missing manifests are reported unsupported and cause no deletion;
 missing hooks, unknown writers, ambiguous identity, unsupported/partial providers, and
 shared sidecar uncertainty leave non-complete journals that retain the session instead
@@ -213,3 +227,23 @@ committed repo graph are never removed.
 captain memory prune
 captain memory prune --older-than 30
 ```
+
+## Reference
+
+| Scope or option | Purpose or default |
+| --- | --- |
+| `session` | Default add scope; working notes for this session |
+| `project` | Facts for later sessions on this machine |
+| `repo` | Curated team facts in `.captain/graph.json` |
+| `user` | Standing preferences across projects; never permissions |
+| `--because TEXT` | Required rationale for repo facts only |
+| `--supersede` | Explicit replacement for repo and user facts |
+| `show --all` / `show --json` | All rows / full graph data |
+| `init --from PATH` / `--apply` | Select a rulebook / write the previewed additions |
+| `prune --older-than DAYS` | Age threshold, default `7`; unresolved work remains protected |
+
+## See also
+
+- [Assignments and mail](assignments.md)
+- [Settings](settings.md)
+- [Troubleshooting](troubleshooting.md)

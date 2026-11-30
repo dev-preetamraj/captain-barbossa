@@ -75,6 +75,31 @@ messages and PR titles, and runs tests on Linux and macOS with Python 3.11 and
 the checkout. CI runs for pull requests and pushes to `main`; local hooks must be
 installed to guard your pushes.
 
+## Writing docs
+
+`docs/*.md` is the website's content source. Keep design notes and plans in
+`docs/_internal/`, not in the published page set. Check behavior against `src/`,
+`defaults.toml`, and CLI help before documenting it.
+
+Each page starts with YAML frontmatter:
+
+```yaml
+---
+title: Settings
+description: Configure Captain Barbossa with layered settings and explicit overrides.
+section: Guides
+order: 14
+---
+```
+
+Use the site navigation's group name and global page order (currently 1 through
+18). Follow with one or two sentences explaining the page and its audience, then
+reader-ordered sections. Use only `##` and `###` headings in sentence case; no H1,
+since the site renders the title. Put flags, keys, and defaults in `## Reference`
+when needed, and end with `## See also` containing two to five relative links
+such as `settings.md`. Write plain Markdown, not HTML or MDX; give every fenced
+code block a language and avoid em-dashes. The description is also the meta description.
+
 ## Write a useful commit message
 
 Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
@@ -113,7 +138,7 @@ checklist. Maintainers should merge only after the CI checks pass.
 
 Keep runtime state outside the repository, preserve native agent permissions,
 and ask the user for missing agent and pane/tab choices. Follow the current
-[plan](docs/plan.md).
+[plan](docs/_internal/plan.md).
 
 When changing dependencies, use `uv add` (or `uv add --dev`) and commit both
 `pyproject.toml` and `uv.lock`. Validate packaging changes with `uv build`.

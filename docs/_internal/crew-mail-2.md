@@ -3,7 +3,7 @@
 Status: phases 1 and 2 implemented on `fix/comms-hook-delivery`, after 0.27.1.
 Supersedes the transport half of [crew-mail.md](crew-mail.md) (shipped 0.22.0).
 The mail directory, the receipt, the bounce and the assignment protocol in
-[crew-lifecycle.md](crew-lifecycle.md) survive unchanged.
+[crew.md](../crew.md) survive unchanged.
 
 [What shipped](#what-shipped) records the delta, including two hook-contract
 findings and one claim below that live testing disproved.

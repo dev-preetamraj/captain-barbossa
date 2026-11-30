@@ -56,7 +56,7 @@ from ..transport.protocol_state import (
 )
 from . import events
 
-# Adapter classes by provider; the contract is in docs/protocol-crew.md.
+# Adapter classes by provider; the contract is in docs/_internal/protocol-crew.md.
 ADAPTERS = {
     "claude": claude_protocol.Adapter,
     "codex": codex_protocol.Adapter,

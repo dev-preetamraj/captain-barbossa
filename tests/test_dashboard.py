@@ -275,7 +275,7 @@ class DashboardRenderTests(DashboardCase):
 
 
 class AccountingTests(DashboardCase):
-    """The binding rules from docs/dashboard-layout.md: retired spend, totals, unknowns."""
+    """Rules from docs/_internal/dashboard-layout.md: retired spend, totals, unknowns."""
 
     def frame(self, size=ROOMY):
         store.write_json(self.directory / "captain.json", {"provider": "claude", "pane": "w1:p1"})
