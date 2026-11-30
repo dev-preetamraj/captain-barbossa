@@ -13,10 +13,11 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import agents, config, runtime, sessions, store
-from captain_barbossa.placement import Placement
-from captain_barbossa.runtime import CaptainError
-from captain_barbossa.sessions import Session
+from captain_barbossa.commands import agents
+from captain_barbossa.foundation import config, runtime, sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.foundation.sessions import Session
+from captain_barbossa.workspace.placement import Placement
 from tests.home_isolation import SessionCase
 
 

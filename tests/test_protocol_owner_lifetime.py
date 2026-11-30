@@ -11,8 +11,11 @@ from unittest.mock import patch
 import fake_protocol
 from home_isolation import SessionCase
 
-from captain_barbossa import lifetime, protocol_owner, protocol_state, sessions, store
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import lifetime
+from captain_barbossa.coordination import protocol_owner
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.transport import protocol_state
 
 DETACH = (
     "import subprocess,sys; subprocess.Popen(sys.argv[1:], start_new_session=True, "

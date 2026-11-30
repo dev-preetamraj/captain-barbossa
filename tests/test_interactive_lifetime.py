@@ -13,8 +13,9 @@ from unittest.mock import Mock, patch
 
 from home_isolation import SessionCase
 
-from captain_barbossa import lifetime, sessions, store
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import lifetime
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
 
 
 class InteractiveLifetimeTests(SessionCase):
@@ -192,7 +193,8 @@ class InteractiveLifetimeTests(SessionCase):
         ref = self.prepare([sys.executable, "-c", "import time; time.sleep(30)"])
         code = (
             "import os,sys; from pathlib import Path; "
-            "from captain_barbossa import lifetime,sessions,store; "
+            "from captain_barbossa import lifetime; "
+            "from captain_barbossa.foundation import sessions,store; "
             "p=Path(sys.argv[1]); s=sessions.Session(p,store.read_json(p/'session.json')); "
             "c=lifetime.claim(s,sys.argv[2]); job=c.__enter__(); "
             "job.start(detached=True); os._exit(0)"

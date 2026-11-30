@@ -5,7 +5,8 @@ import io
 import json
 import unittest
 
-from captain_barbossa import cli, memory, sessions, store
+from captain_barbossa import cli, memory
+from captain_barbossa.foundation import sessions, store
 from tests.home_isolation import SessionCase
 
 

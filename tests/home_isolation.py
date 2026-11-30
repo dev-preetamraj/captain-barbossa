@@ -59,7 +59,7 @@ atexit.register(shutil.rmtree, ROOT, ignore_errors=True)
 def pane_transport(case):
     """Pin claude and codex recruits to pane crew, the transport the calling tests exercise
     ([crew] transport = "pane"); protocol crew have their own tests."""
-    from captain_barbossa import agents
+    from captain_barbossa.commands import agents
 
     case.enterContext(patch.object(agents, "protocol_transport", return_value=False))
 

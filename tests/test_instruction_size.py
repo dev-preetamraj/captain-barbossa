@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from captain_barbossa import cli
-from captain_barbossa import instructions as instruction_prompts
+from captain_barbossa.native import instructions as instruction_prompts
 
 
 class InstructionSizeTests(unittest.TestCase):

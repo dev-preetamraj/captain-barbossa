@@ -8,19 +8,13 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from captain_barbossa import (
-    agents,
-    approval,
-    cli,
-    do,
-    events,
-    pi_history,
-    protocol,
-    sessions,
-    store,
-)
-from captain_barbossa.approval import Verdict
-from captain_barbossa.crew import Crew
+from captain_barbossa import cli
+from captain_barbossa.commands import agents, do
+from captain_barbossa.coordination import events, protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.native import approval, pi_history
+from captain_barbossa.native.approval import Verdict
 from tests.home_isolation import SessionCase
 
 DENIALS = [["example", "proposals", "approve"], ["example_cli", "proposals", "approve"]]
@@ -162,7 +156,9 @@ class ClaudeHookDenialTests(SessionCase):
         store.write_json(self.current.meta_path, self.current.meta)
         protocol.begin(self.crew, self.project, "run tests", ["src"], ["edit", "test"])
         self.crew.events.parent.mkdir(parents=True, exist_ok=True)
-        self.enterContext(patch("captain_barbossa.crew.Pane.agent_status", return_value="working"))
+        self.enterContext(
+            patch("captain_barbossa.coordination.crew.Pane.agent_status", return_value="working")
+        )
 
     def hook(self, command, kind="PreToolUse", tool="Bash"):
         event = {
@@ -254,7 +250,7 @@ class LaunchPathMatrixTests(SessionCase):
             self.bind("pi", "foreground", managed=False)
 
     def test_pi_foreground_crew_extension_carries_the_gate(self):
-        from captain_barbossa import native_history
+        from captain_barbossa.native import native_history
 
         crew = Crew(
             "jack",

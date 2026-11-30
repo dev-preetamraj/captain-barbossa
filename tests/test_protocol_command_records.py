@@ -3,8 +3,9 @@ journal, refuse unknown schemas and read liveness from flocks alone."""
 
 from home_isolation import SessionCase
 
-from captain_barbossa import protocol_state, sessions, store
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.transport import protocol_state
 
 
 class CommandRecordTests(SessionCase):

@@ -4,10 +4,11 @@ import os
 import time
 from unittest.mock import patch
 
-from captain_barbossa import protocol, sessions, store
-from captain_barbossa.crew import CODEX_TITLE_PROMPT, Crew
-from captain_barbossa.pane import Pane, modal_start, startup_screen_name
-from captain_barbossa.runtime import HERDR_ERRORS, CaptainError
+from captain_barbossa.coordination import protocol
+from captain_barbossa.coordination.crew import CODEX_TITLE_PROMPT, Crew
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import HERDR_ERRORS, CaptainError
+from captain_barbossa.native.pane import Pane, modal_start, startup_screen_name
 from tests.home_isolation import SessionCase
 
 PROMPT = ["Allow Write to a.py?", "1. Yes", "2. No"]

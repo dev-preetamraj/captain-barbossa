@@ -11,8 +11,9 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import cli, onboarding
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import cli
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.workspace import onboarding
 
 CREATED = {"root_pane": {"pane_id": "wZ:p1"}}
 OUTSIDE = {key: "" for key in ("HERDR_WORKSPACE_ID", "HERDR_TAB_ID", "HERDR_PANE_ID")}
@@ -59,7 +60,9 @@ class OnboardingTests(unittest.TestCase):
             patch.object(onboarding.runtime, "executable", lambda name: f"/bin/{name}")
         )
         self.enterContext(patch.object(onboarding, "project_root", lambda: self.project))
-        self.enterContext(patch("captain_barbossa.onboarding.sys.stdin.isatty", lambda: True))
+        self.enterContext(
+            patch("captain_barbossa.workspace.onboarding.sys.stdin.isatty", lambda: True)
+        )
         self.exec = self.enterContext(patch.object(onboarding.os, "execv"))
         self.popen = self.enterContext(patch.object(onboarding.subprocess, "Popen"))
         self.enterContext(patch.object(onboarding.time, "sleep", lambda seconds: None))
@@ -147,7 +150,7 @@ class OnboardingTests(unittest.TestCase):
         """`python -m captain_barbossa` leaves a non-executable argv[0]; the new pane
         exec'd it and died with the terminal already handed to Herdr."""
         self.answer(True)
-        module = str(Path(onboarding.__file__).parent / "__main__.py")
+        module = str(Path(cli.__file__).parent / "__main__.py")
         with patch.object(onboarding.sys, "argv", [module]):
             with patch.object(onboarding.shutil, "which", lambda name: f"/bin/{name}"):
                 onboarding.bootstrap(self.args())
@@ -284,7 +287,7 @@ class OnboardingTests(unittest.TestCase):
 
     def test_non_tty_keeps_todays_error_without_asking(self):
         confirm = self.answer(True)
-        with patch("captain_barbossa.onboarding.sys.stdin.isatty", lambda: False):
+        with patch("captain_barbossa.workspace.onboarding.sys.stdin.isatty", lambda: False):
             self.assertEqual(self.run_cli(), (1, "captain: Run captain inside a Herdr workspace."))
         confirm.assert_not_called()
 

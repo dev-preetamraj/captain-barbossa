@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from captain_barbossa.protocol_state import Event, Refused
+from captain_barbossa.transport.protocol_state import Event, Refused
 
 ORPHAN = "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
 
@@ -97,7 +97,7 @@ def native(modes):
 
 
 def owner(base, overrides):
-    from captain_barbossa import protocol_owner
+    from captain_barbossa.coordination import protocol_owner
 
     protocol_owner.ADAPTERS["toy"] = Adapter
     for name, value in json.loads(overrides).items():
@@ -116,7 +116,7 @@ def owner_argv(base, **overrides):
 
 
 def prepare(session, crew, *modes):
-    from captain_barbossa import protocol_owner
+    from captain_barbossa.coordination import protocol_owner
 
     launch = {
         "provider": "toy",
@@ -148,7 +148,7 @@ def until(check, timeout=10):
 
 def stop(base, process=None):
     """Shut a test owner down through its own command, killing it only as a last resort."""
-    from captain_barbossa import protocol_state
+    from captain_barbossa.transport import protocol_state
 
     try:
         if protocol_state.status(base) == "ready":
@@ -163,7 +163,7 @@ def stop(base, process=None):
 
 
 def display(base):
-    from captain_barbossa import protocol_state
+    from captain_barbossa.transport import protocol_state
 
     path = protocol_state.paths(base)["display"]
     return [json.loads(line) for line in path.read_bytes().splitlines()] if path.exists() else []

@@ -9,8 +9,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import agents, cli, launch, memory, runtime, sessions, store
-from captain_barbossa import pane as panes
+from captain_barbossa import cli, memory
+from captain_barbossa.commands import agents, launch
+from captain_barbossa.foundation import runtime, sessions, store
+from captain_barbossa.native import pane as panes
 from tests.home_isolation import pane_transport
 
 

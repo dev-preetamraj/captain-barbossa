@@ -6,7 +6,9 @@ from unittest.mock import patch
 import fake_protocol
 from home_isolation import SessionCase
 
-from captain_barbossa import protocol_owner, protocol_state, sessions, store
+from captain_barbossa.coordination import protocol_owner
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.transport import protocol_state
 
 
 class InterruptOutcomeTests(SessionCase):

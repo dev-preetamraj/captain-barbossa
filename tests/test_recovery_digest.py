@@ -8,17 +8,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import (
-    cli,
-    instructions,
-    launch,
-    memory,
-    protocol,
-    recovery,
-    sessions,
-    store,
-)
-from captain_barbossa.crew import Crew
+from captain_barbossa import cli, memory
+from captain_barbossa.commands import launch
+from captain_barbossa.coordination import protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.lifecycle import recovery
+from captain_barbossa.native import instructions
 from tests.home_isolation import SessionCase
 
 

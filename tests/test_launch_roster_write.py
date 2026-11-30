@@ -7,7 +7,9 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from captain_barbossa import cli, launch, runtime, sessions, store
+from captain_barbossa import cli
+from captain_barbossa.commands import launch
+from captain_barbossa.foundation import runtime, sessions, store
 from tests.home_isolation import HERDR, SessionCase
 
 

@@ -9,7 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from captain_barbossa import memory, store
+from captain_barbossa import memory
+from captain_barbossa.foundation import store
 
 
 class TruncateLabelTests(unittest.TestCase):

@@ -14,9 +14,11 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import agents, launch, protocol, sessions, store
-from captain_barbossa.crew import Crew
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa.commands import agents, launch
+from captain_barbossa.coordination import protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
 from tests.home_isolation import SessionCase
 
 

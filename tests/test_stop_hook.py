@@ -9,9 +9,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import cli, eventlog, events, protocol, sessions, store
-from captain_barbossa.crew import Crew
-from captain_barbossa.pane import Pane
+from captain_barbossa import cli
+from captain_barbossa.coordination import events, protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.native import eventlog
+from captain_barbossa.native.pane import Pane
 from tests.home_isolation import SessionCase
 
 
@@ -122,7 +125,7 @@ class StopHookTests(SessionCase):
     def test_a_receipt_that_fails_leaves_the_mail_queued(self):
         """Stamped only after the flush, so a lost hook re-delivers rather than loses."""
         self.mail()
-        with patch("captain_barbossa.events.receipt_for", side_effect=OSError("disk")):
+        with patch("captain_barbossa.coordination.events.receipt_for", side_effect=OSError("disk")):
             printed = self.hook({"hook_event_name": "UserPromptSubmit"})
         self.assertIn("do the thing", printed)
         self.assertEqual(len(self.still_queued()), 1)
@@ -275,7 +278,7 @@ class StopHookTests(SessionCase):
         with (
             patch.object(cli, "parser", side_effect=AssertionError("hook built the parser")),
             patch(
-                "captain_barbossa.launch.check_for_update",
+                "captain_barbossa.commands.launch.check_for_update",
                 side_effect=AssertionError("update check"),
             ),
             contextlib.redirect_stdout(io.StringIO()),
@@ -296,7 +299,7 @@ class HookRegistrationTests(unittest.TestCase):
     """
 
     def registered(self):
-        from captain_barbossa import instructions
+        from captain_barbossa.native import instructions
 
         args = instructions.native_args("claude", "instructions", events=Path("/tmp/events.jsonl"))
         return set(json.loads(args[args.index("--settings") + 1])["hooks"])
@@ -311,6 +314,6 @@ class HookRegistrationTests(unittest.TestCase):
         self.assertTrue({"Notification", "PermissionRequest"} <= self.registered())
 
     def test_a_provider_without_settings_registers_nothing(self):
-        from captain_barbossa import instructions
+        from captain_barbossa.native import instructions
 
         self.assertNotIn("--settings", instructions.native_args("codex", "instructions"))

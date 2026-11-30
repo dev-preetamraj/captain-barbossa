@@ -11,7 +11,7 @@ import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from captain_barbossa import config
+from captain_barbossa.foundation import config
 
 GOLDEN = Path(__file__).resolve().parent.parent / "docs" / "plugin-protocol"
 

@@ -259,7 +259,7 @@ The grant is consumed on first exact match and never inherited by handoff.
 PermissionRequest is total for Claude and Codex: allow when granted, otherwise deny.
 Recruit-time `--allow` is unchanged. Reads pass wherever they point.
 
-Codex crew above the version floor (`models.py`) launch with
+Codex crew above the version floor (`native/models.py`) launch with
 `check_for_update_on_startup=false` and no `approvals_reviewer`, and register four
 identical hook commands: SessionStart, Stop, PreToolUse and PermissionRequest. The
 user trusts them once in the pane (`wait` reports untrusted hooks); captain never

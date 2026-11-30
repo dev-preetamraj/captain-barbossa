@@ -4,10 +4,13 @@ import os
 import unittest
 from unittest.mock import patch
 
-from captain_barbossa import agents, cli, protocol, runtime, sessions
-from captain_barbossa import pane as panes
-from captain_barbossa.crew import Crew
-from captain_barbossa.pane import Pane
+from captain_barbossa import cli
+from captain_barbossa.commands import agents
+from captain_barbossa.coordination import protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import runtime, sessions
+from captain_barbossa.native import pane as panes
+from captain_barbossa.native.pane import Pane
 from tests.home_isolation import HERDR, SessionCase, pane_transport
 
 

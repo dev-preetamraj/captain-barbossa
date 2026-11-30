@@ -175,11 +175,11 @@ verified; do not allow a hook denial to be overturned by an RPC answer.
 ## Pane, usage and removal boundary
 
 Herdr shows the interactive native TUI, not a text replay of the owner's log.
-`protocol_view.py` only attaches Codex to the app-server and sanitizes startup
+`transport/protocol_view.py` only attaches Codex to the app-server and sanitizes startup
 errors before printing them. Pi runs its TUI directly. The owner keeps bounded
 `display.jsonl` diagnostics separate from durable control evidence.
 
-`usage.py` accepts owner snapshots in its existing frame shape. Snapshots are
+`native/usage.py` accepts owner snapshots in its existing frame shape. Snapshots are
 cumulative and replaced, never summed. Pi supplies totals, cost and current context;
 Claude supplies model usage and estimated cost; Codex cost uses the pricing table.
 Freeze final totals and cost before history retirement. Dashboard remains its
@@ -187,9 +187,9 @@ existing plain-text refresh loop.
 
 Delete Claude/Codex crew branches for typing, echo/draft detection, composer nudges,
 startup/modal/footer recognition, model picker keys and interrupt keystrokes in
-`pane.py` and `agents.py`. Remove their ring/landing/screen polling paths from
-`protocol.py`, their notify-derived activity fallback and Claude hook-mail delivery
-from protocol-crew `events.py` paths, and their native-history usage scraping from
+`native/pane.py` and `commands/agents.py`. Remove their ring/landing/screen polling paths from
+`coordination/protocol.py`, their notify-derived activity fallback and Claude hook-mail delivery
+from protocol-crew `coordination/events.py` paths, and their native-history usage scraping from
 protocol-crew usage selection. Delete provider-specific tests that only assert old
 keystrokes after replacement tests pass. Do not delete entire shared modules:
 pi/grok still need pane transport; captain/legacy records may still need history
@@ -208,14 +208,14 @@ records, with no upward imports from adapters into agents or protocol.
 
 | Workstream | Exclusive files and responsibility |
 | --- | --- |
-| Shared foundation, completed first | `protocol_state.py`: private records, command IDs, snapshots and schema; `protocol_owner.py`: managed process and adapter dispatch; `protocol_view.py`: Codex attachment launcher |
-| Claude crew | `claude_protocol.py`, `tests/test_claude_protocol_transport.py`: stream-json codec, controls, correlation, capabilities |
-| Codex crew | `codex_protocol.py`, `tests/test_codex_protocol_transport.py`: RPC codec, bidirectional ID namespaces, thread/turn state, approval variants |
+| Shared foundation, completed first | `transport/protocol_state.py`: private records, command IDs, snapshots and schema; `coordination/protocol_owner.py`: managed process and adapter dispatch; `transport/protocol_view.py`: Codex attachment launcher |
+| Claude crew | `transport/claude_protocol.py`, `tests/test_claude_protocol_transport.py`: stream-json codec, controls, correlation, capabilities |
+| Codex crew | `transport/codex_protocol.py`, `tests/test_codex_protocol_transport.py`: RPC codec, bidirectional ID namespaces, thread/turn state, approval variants |
 | Integrator after adapters | existing agents/protocol/events/crew/instructions/models/usage/dashboard/lifetime and CLI wiring; shared lifecycle tests and docs |
 
 Adapters import only lower-level utilities/contracts; the owner imports adapters,
 not vice versa. If the contract needs another shared definition, finish that change
-before either crew uses it. No re-export shims, subpackages or duplicate owner loops.
+before either crew uses it. No re-export shims or duplicate owner loops.
 Reuse lifetime directly; extract a shared primitive only if background and protocol
 both actually need it, updating both callers together. One integrator owns shared
 files; provider crews never edit them concurrently.
@@ -245,8 +245,8 @@ files; provider crews never edit them concurrently.
 
 ## Adapter contract (frozen)
 
-Phase 2 implements the shared side: `protocol_state.py` (records, ids, schema, the
-types below) and `protocol_owner.py` (owner). Shared owner tests use the fake
+Phase 2 implements the shared side: `transport/protocol_state.py` (records, ids, schema, the
+types below) and `coordination/protocol_owner.py` (owner). Shared owner tests use the fake
 adapter in `tests/fake_protocol.py`.
 
 Socket transport extension: adapters may expose
@@ -401,7 +401,7 @@ closes the guard's lifeline, so the guard kills the group.
 - Codex steering: mail published while a `turn/start` is unanswered is held and steered
   into that turn; a steer accepted into a turn that ends before its user item appears
   is rejected as unread, so the relay resubmits it.
-- Usage: `usage.py` reads the owner's `usage.json` snapshot (replaced, never summed);
+- Usage: `native/usage.py` reads the owner's `usage.json` snapshot (replaced, never summed);
   Claude cost is the native estimate, Codex cost is priced from the totals at the current
   model, and pi supplies its native cost and context window without a pricing lookup.
 - Dismiss revokes the lifetime and waits for the owner to stop and drain its group, then

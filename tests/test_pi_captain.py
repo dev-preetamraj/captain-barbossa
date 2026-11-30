@@ -12,11 +12,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import cli, launch, models, runtime, sessions
-from captain_barbossa import instructions as instruction_prompts
-from captain_barbossa import pane as panes
-from captain_barbossa.pane import Pane
-from captain_barbossa.pi_captain import captain_extension
+from captain_barbossa import cli
+from captain_barbossa.commands import launch
+from captain_barbossa.foundation import runtime, sessions
+from captain_barbossa.native import instructions as instruction_prompts
+from captain_barbossa.native import models
+from captain_barbossa.native import pane as panes
+from captain_barbossa.native.pane import Pane
+from captain_barbossa.native.pi_captain import captain_extension
 from tests.home_isolation import HERDR, SessionCase
 
 HARNESS = r"""

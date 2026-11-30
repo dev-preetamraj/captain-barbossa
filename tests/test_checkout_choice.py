@@ -6,8 +6,11 @@ import os
 import unittest
 from unittest.mock import patch
 
-from captain_barbossa import agents, cli, config, runtime, sessions, store, worktrees
-from captain_barbossa.crew import Crew
+from captain_barbossa import cli
+from captain_barbossa.checkout import worktrees
+from captain_barbossa.commands import agents
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import config, runtime, sessions, store
 from tests.home_isolation import HERDR, SessionCase
 
 

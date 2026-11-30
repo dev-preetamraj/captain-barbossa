@@ -9,8 +9,9 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from captain_barbossa import eventlog, sessions, store
-from captain_barbossa import instructions as instruction_prompts
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.native import eventlog
+from captain_barbossa.native import instructions as instruction_prompts
 from tests.home_isolation import HERDR, SessionCase
 
 

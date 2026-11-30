@@ -6,8 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import dashboard, runtime, sessions, store
-from captain_barbossa.usage import RATE_WINDOW
+from captain_barbossa.foundation import runtime, sessions, store
+from captain_barbossa.native.usage import RATE_WINDOW
+from captain_barbossa.workspace import dashboard
 from tests.home_isolation import HERDR, SessionCase
 
 # A tall, wide pane: individual tests narrow or shorten it on purpose.
@@ -180,7 +181,9 @@ class DashboardRenderTests(DashboardCase):
                         "assignments": {"a1": {"incarnation_id": "i1", **fields}},
                     },
                 )
-                with patch("captain_barbossa.background_state.alive", return_value=True):
+                with patch(
+                    "captain_barbossa.coordination.background_state.alive", return_value=True
+                ):
                     row = self.line(self.render(), "Elizabeth")
                 self.assertIn(expected, row.split())
                 self.assertNotIn("started", row)

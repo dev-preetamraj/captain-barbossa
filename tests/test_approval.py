@@ -9,8 +9,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import events, protocol, sessions, store
-from captain_barbossa.approval import (
+from captain_barbossa.coordination import events, protocol
+from captain_barbossa.coordination.crew import Crew, event_status
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.native.approval import (
     FLAGGED,
     REASONS,
     Decision,
@@ -19,8 +22,6 @@ from captain_barbossa.approval import (
     decide,
     recipe_flag,
 )
-from captain_barbossa.crew import Crew, event_status
-from captain_barbossa.runtime import CaptainError
 from tests.home_isolation import SessionCase
 
 PROJECT = "/repo"
@@ -421,7 +422,7 @@ class ApprovalTests(unittest.TestCase):
         )
 
     def test_read_only_probes_are_not_mistaken_for_destructive_or_captain_calls(self):
-        probe = "from captain_barbossa.pane import Pane; print(Pane(1).composer(2))"
+        probe = "from captain_barbossa.native.pane import Pane; print(Pane(1).composer(2))"
         heredoc = 'python3 - "$TMPDIR/x.json" <<EOF\nimport json,sys\nprint(json.load(open(sys.argv[1])))\nEOF'
         self.check(
             [
@@ -462,10 +463,13 @@ class ApprovalTests(unittest.TestCase):
                 ("git push --force; git branch --show-current", "flagged-history"),
                 (f'uv run --locked python -c "{probe}"', "captain-inline"),
                 (
-                    'python3 -c "import captain_barbossa.protocol as p; p.bounce(1)"',
+                    'python3 -c "import captain_barbossa.coordination.protocol as p; p.bounce(1)"',
                     "captain-inline",
                 ),
-                ('python3 -c "from captain_barbossa.agents import crew"', "captain-inline"),
+                (
+                    'python3 -c "from captain_barbossa.commands.agents import crew"',
+                    "captain-inline",
+                ),
                 ("./evil.sh --help", "unknown-command"),
                 ("mytool --help; rm -rf x", "flagged-loss"),
                 ("mytool rm --help | python3 -c 'import os; os.remove(1)'", "flagged-loss"),
@@ -739,7 +743,9 @@ class ApprovalHookTests(SessionCase):
         store.write_json(self.current.meta_path, self.current.meta)
         self.assignment = protocol.begin(self.crew, self.project, "edit src", ["src"], ["edit"])
         self.crew.events.parent.mkdir(parents=True, exist_ok=True)
-        self.enterContext(patch("captain_barbossa.crew.Pane.agent_status", return_value="working"))
+        self.enterContext(
+            patch("captain_barbossa.coordination.crew.Pane.agent_status", return_value="working")
+        )
 
     def hook(self, tool="Bash", inputs=None, **extra):
         event = {
@@ -757,7 +763,7 @@ class ApprovalHookTests(SessionCase):
         return json.loads(output.getvalue() or "{}"), logged
 
     def test_codex_session_start_observes_stamped_identity_without_claude_delivery(self):
-        from captain_barbossa import native_history
+        from captain_barbossa.native import native_history
 
         self.crew.record["provider"] = "codex"
         store.write_json(self.current.meta_path, self.current.meta)

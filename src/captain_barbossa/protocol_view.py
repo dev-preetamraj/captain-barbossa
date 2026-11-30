@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from .protocol_state import read_launch
+from .transport.protocol_state import read_launch
 
 LINE_LIMIT = 4000
 POLL = 0.2

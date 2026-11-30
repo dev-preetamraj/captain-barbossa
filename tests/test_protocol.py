@@ -9,10 +9,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import agents, eventlog, events, protocol, sessions, store
-from captain_barbossa.crew import Crew
-from captain_barbossa.pane import DRAFT_GATE, UNREADABLE_EXPIRY, UNREADABLE_GATE, Pane
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa.commands import agents
+from captain_barbossa.coordination import events, protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.native import eventlog
+from captain_barbossa.native.pane import DRAFT_GATE, UNREADABLE_EXPIRY, UNREADABLE_GATE, Pane
 from tests.home_isolation import SessionCase
 
 # ProtocolTests.setUp stubs nudge_block, so a test of the gate itself restores this.
@@ -89,7 +92,7 @@ class ProtocolTests(SessionCase):
         self.assertTrue(held("src/a.py"))
 
     def test_isolated_ownership_uses_registered_root_and_identity(self):
-        from captain_barbossa import execution, worktrees
+        from captain_barbossa.checkout import execution, worktrees
 
         isolated = self.project.parent / "isolated"
         isolated.mkdir()
@@ -718,7 +721,9 @@ class ProtocolTests(SessionCase):
             "will", {"name": "Will", "agent": "will", "incarnation_id": "second"}, self.current
         )
         # Another execution root still writes the same absolute file.
-        self.enterContext(patch("captain_barbossa.protocol.root", return_value=self.root / "wt"))
+        self.enterContext(
+            patch("captain_barbossa.coordination.protocol.root", return_value=self.root / "wt")
+        )
         with self.assertRaisesRegex(CaptainError, "owned-path-conflict"):
             protocol.begin(other, self.project, "task", [str(outside / "a.md")], ["edit"])
         other.record["worktree_id"] = "w"
@@ -937,7 +942,7 @@ class HookDeliveryTests(unittest.TestCase):
             nudge.assert_called_once_with(self.crew, None)
 
     def test_the_wake_line_names_no_command_to_run(self):
-        from captain_barbossa.pane import WAKE_LINE, inbox_line
+        from captain_barbossa.native.pane import WAKE_LINE, inbox_line
 
         self.assertEqual(inbox_line(self.crew), WAKE_LINE)
         self.assertNotIn("inbox", WAKE_LINE)
@@ -1336,7 +1341,7 @@ class ApprovalDedupeTests(unittest.TestCase):
         return response["status"]
 
     def test_large_hook_payload_preserves_identity_and_wait_progress(self):
-        from captain_barbossa import events
+        from captain_barbossa.coordination import events
 
         event = {
             "hook_event_name": "PostToolUse",

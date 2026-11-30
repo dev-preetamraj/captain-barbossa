@@ -7,8 +7,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import protocol_owner, protocol_state, protocol_view
-from captain_barbossa.protocol_state import Event
+from captain_barbossa import protocol_view
+from captain_barbossa.coordination import protocol_owner
+from captain_barbossa.transport import protocol_state
+from captain_barbossa.transport.protocol_state import Event
 
 
 class CodexTuiAttachTests(unittest.TestCase):

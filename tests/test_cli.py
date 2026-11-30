@@ -12,10 +12,15 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import agents, cli, dashboard, models, protocol, sessions, store
-from captain_barbossa.crew import Crew
-from captain_barbossa.pane import Pane
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import cli
+from captain_barbossa.commands import agents
+from captain_barbossa.coordination import protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.native import models
+from captain_barbossa.native.pane import Pane
+from captain_barbossa.workspace import dashboard
 from tests.home_isolation import SessionCase, pane_transport
 
 
@@ -441,7 +446,7 @@ class CliCommandTests(SessionCase):
         self.assertEqual((self.directory / "protocol.json").read_bytes(), before)
         files = sorted(self.directory.rglob("*"))
         with (
-            patch("captain_barbossa.runtime.herdr", side_effect=AssertionError("herdr")),
+            patch("captain_barbossa.foundation.runtime.herdr", side_effect=AssertionError("herdr")),
             contextlib.redirect_stderr(io.StringIO()) as error,
         ):
             self.assertEqual(self.run_cli("wait", "Jack", "--timeout", "0")[0], 1)
@@ -498,7 +503,7 @@ class CliCommandTests(SessionCase):
         args = SimpleNamespace(session=self.current.meta["id"], all=False)
         with (
             patch.object(agents.runtime, "herdr", return_value={"agent": {"agent_status": "done"}}),
-            patch("captain_barbossa.pane.Pane.lines", return_value=[]),
+            patch("captain_barbossa.native.pane.Pane.lines", return_value=[]),
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
             agents.status_crew(args, self.pane, self.project)

@@ -2,9 +2,10 @@
 
 import unittest
 
-from captain_barbossa import eventlog, events
-from captain_barbossa.runtime import CaptainError
-from captain_barbossa.store import write_json
+from captain_barbossa.coordination import events
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.foundation.store import write_json
+from captain_barbossa.native import eventlog
 from tests.home_isolation import SessionCase
 
 

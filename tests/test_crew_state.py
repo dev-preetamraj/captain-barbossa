@@ -7,12 +7,13 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import eventlog, events, instructions
-from captain_barbossa.agents import unreserved
-from captain_barbossa.crew import Crew, CrewState, declared_state, event_status
-from captain_barbossa.runtime import CaptainError
-from captain_barbossa.sessions import Session
-from captain_barbossa.store import write_json
+from captain_barbossa.commands.agents import unreserved
+from captain_barbossa.coordination import events
+from captain_barbossa.coordination.crew import Crew, CrewState, declared_state, event_status
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.foundation.sessions import Session
+from captain_barbossa.foundation.store import write_json
+from captain_barbossa.native import eventlog, instructions
 
 
 class CrewStateTests(unittest.TestCase):
@@ -27,10 +28,12 @@ class CrewStateTests(unittest.TestCase):
         self.assignment = {"incarnation_id": "first", "state": "working", "question": None}
         self.save_assignment()
         self.pane_status = self.enterContext(
-            patch("captain_barbossa.crew.Pane.agent_status", return_value="idle")
+            patch("captain_barbossa.coordination.crew.Pane.agent_status", return_value="idle")
         )
-        self.enterContext(patch("captain_barbossa.crew.Pane.lines", return_value=[]))
-        self.delivery = self.enterContext(patch("captain_barbossa.events.deliver_mail"))
+        self.enterContext(patch("captain_barbossa.coordination.crew.Pane.lines", return_value=[]))
+        self.delivery = self.enterContext(
+            patch("captain_barbossa.coordination.events.deliver_mail")
+        )
 
     def save_assignment(self):
         write_json(
@@ -193,7 +196,7 @@ class CrewStateTests(unittest.TestCase):
 
     def test_unknown_tool_defers_but_records_working_evidence(self):
         with patch(
-            "captain_barbossa.events.permission_decision",
+            "captain_barbossa.coordination.events.permission_decision",
             return_value=events.Decision("unknown-tool"),
         ):
             self.append(hook_event_name="Notification", notification_type="permission_prompt")

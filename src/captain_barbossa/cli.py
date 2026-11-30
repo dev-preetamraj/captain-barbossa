@@ -7,8 +7,10 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, config, dashboard, do, events, inspection, protocol, recovery
-from .agents import (
+from . import __version__
+from .checkout.execution import active_project
+from .commands import do, inspection
+from .commands.agents import (
     create_crew,
     dismiss_crew,
     focus_crew,
@@ -20,21 +22,30 @@ from .agents import (
     tell_crew,
     wait_crew,
 )
-from .crew import Crew
-from .events import mail_context, receipt_for
-from .execution import active_project
-from .launch import LaunchPlanError, launch, launch_plan
-from .layout import HERDR_DIRECTIONS
+from .commands.launch import LaunchPlanError, launch, launch_plan
+from .commands.update_check import upgrade
+from .coordination import events, protocol
+from .coordination.crew import Crew
+from .coordination.events import mail_context, receipt_for
+from .foundation import config
+from .foundation.runtime import HERDR_ERRORS, CaptainError, current_pane
+from .foundation.sessions import (
+    find_session,
+    project_sessions,
+    read_session,
+    rename_session,
+    session_card,
+)
+from .foundation.store import project_root
+from .lifecycle import recovery
+from .lifecycle.retention import PRUNE_DAYS
+from .lifecycle.retirement import artifact_command
 from .memory import REPO_RELATIONS, RULEBOOK_FILES, memory
-from .models import PROVIDERS, TIER_NAMES, models_for, tiers_for
-from .onboarding import bootstrap
-from .prompts import PLACEMENTS, pick_session
-from .retention import PRUNE_DAYS
-from .retirement import artifact_command
-from .runtime import HERDR_ERRORS, CaptainError, current_pane
-from .sessions import find_session, project_sessions, read_session, rename_session, session_card
-from .store import project_root
-from .update_check import upgrade
+from .native.models import PROVIDERS, TIER_NAMES, models_for, tiers_for
+from .workspace import dashboard
+from .workspace.layout import HERDR_DIRECTIONS
+from .workspace.onboarding import bootstrap
+from .workspace.prompts import PLACEMENTS, pick_session
 
 VERIFY_HELP = "Makefile target captain runs at done; its receipt rides the report"
 
@@ -555,13 +566,13 @@ def main(argv=None):
             current = read_session(project, args.session)
             digest = recovery.digest(current, project)
             if current.meta.get("plugins"):
-                from .plugins import context
+                from .commands.plugins import context
 
                 digest["plugins"] = context(current.meta["plugins"], "captain")
             print(json.dumps(digest))
             return 0
         if args.command == "plugin":
-            from .plugins import command
+            from .commands.plugins import command
 
             return command(args)
         if args.command == "update":

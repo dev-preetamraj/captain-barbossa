@@ -7,11 +7,14 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import agents, cli, dashboard, launch, runtime, sessions, store
-from captain_barbossa.pane import Pane
-from captain_barbossa.placement import Placement
-from captain_barbossa.runtime import CaptainError
-from captain_barbossa.sessions import Session
+from captain_barbossa import cli
+from captain_barbossa.commands import agents, launch
+from captain_barbossa.foundation import runtime, sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.foundation.sessions import Session
+from captain_barbossa.native.pane import Pane
+from captain_barbossa.workspace import dashboard
+from captain_barbossa.workspace.placement import Placement
 from tests.home_isolation import HERDR, SessionCase, pane_transport
 
 PANE = {

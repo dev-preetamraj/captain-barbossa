@@ -6,10 +6,13 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import agents, background, cli, config, profiles, protocol, runtime, sessions
-from captain_barbossa.pane import Pane
-from captain_barbossa.placement import Placement
-from captain_barbossa.store import read_json
+from captain_barbossa import cli
+from captain_barbossa.commands import agents, profiles
+from captain_barbossa.coordination import background, protocol
+from captain_barbossa.foundation import config, runtime, sessions
+from captain_barbossa.foundation.store import read_json
+from captain_barbossa.native.pane import Pane
+from captain_barbossa.workspace.placement import Placement
 from tests.home_isolation import SessionCase, pane_transport
 
 

@@ -2,8 +2,9 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from captain_barbossa import config, models, runtime
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa.foundation import config, runtime
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.native import models
 
 PI_TABLE = """provider      model                context  max-out  thinking  images
 ollama        llama3.2:3b          128K     16.4K    no        no

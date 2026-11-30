@@ -12,8 +12,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import inspection, safe_read, store
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa.commands import inspection
+from captain_barbossa.foundation import safe_read, store
+from captain_barbossa.foundation.runtime import CaptainError
 
 
 class InspectionTests(unittest.TestCase):
@@ -240,7 +241,8 @@ class InspectionTests(unittest.TestCase):
         )
 
     def test_registered_crew_worktree_and_original_checkout_remain_inspectable(self):
-        from captain_barbossa import sessions, worktrees
+        from captain_barbossa.checkout import worktrees
+        from captain_barbossa.foundation import sessions
 
         self.init_git()
         current = sessions.session(

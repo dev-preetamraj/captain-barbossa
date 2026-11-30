@@ -13,18 +13,12 @@ from unittest.mock import patch
 
 import questionary
 
-from captain_barbossa import (
-    agents,
-    cli,
-    config,
-    dashboard,
-    launch,
-    models,
-    runtime,
-    sessions,
-    store,
-)
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import cli
+from captain_barbossa.commands import agents, launch
+from captain_barbossa.foundation import config, runtime, sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.native import models
+from captain_barbossa.workspace import dashboard
 
 PANE = {"workspace_id": "w1", "tab_id": "w1:t1", "pane_id": "w1:p1"}
 

@@ -7,11 +7,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import cli, protocol, sessions, store
-from captain_barbossa.crew import Crew
-from captain_barbossa.pane import DRAFT_EXPIRY, DRAFT_GATE, Pane
-from captain_barbossa.protocol import DRAIN_INTERVAL
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import cli
+from captain_barbossa.coordination import protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.coordination.protocol import DRAIN_INTERVAL
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.native.pane import DRAFT_EXPIRY, DRAFT_GATE, Pane
 from tests.home_isolation import SessionCase
 
 

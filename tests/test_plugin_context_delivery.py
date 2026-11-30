@@ -9,7 +9,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import agents, background, cli, launch, models, plugins, sessions, store
+from captain_barbossa import cli
+from captain_barbossa.commands import agents, launch, plugins
+from captain_barbossa.coordination import background
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.native import models
 from tests.home_isolation import SessionCase
 from tests.plugin_fixture import FakePlugin, clear_settings, register, snapshot, unregister
 

@@ -4,7 +4,8 @@ import subprocess
 import sys
 import unittest
 
-from captain_barbossa import events, memory
+from captain_barbossa import memory
+from captain_barbossa.coordination import events
 
 
 class LegacyHookImportTest(unittest.TestCase):

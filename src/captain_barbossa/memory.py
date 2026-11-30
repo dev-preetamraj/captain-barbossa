@@ -8,15 +8,12 @@ import stat
 import sys
 from pathlib import Path
 
-from . import config
-
-# Sessions launched before 0.30.0 baked `from captain_barbossa.memory import append_event`
-# into their native CLI hook settings; that string outlives the upgrade that moved it.
-from .events import append_event as append_event
-from .retention import prune_sessions
-from .runtime import CaptainError, check_text
-from .sessions import read_session, session
-from .store import (
+# Old native hook settings import append_event through this module.
+from .coordination.events import append_event as append_event
+from .foundation import config
+from .foundation.runtime import CaptainError, check_text
+from .foundation.sessions import read_session, session
+from .foundation.store import (
     USER_NAMESPACE,
     lock,
     private_dir,
@@ -30,6 +27,7 @@ from .store import (
     write_json,
     write_text,
 )
+from .lifecycle.retention import prune_sessions
 
 
 def empty_graph():

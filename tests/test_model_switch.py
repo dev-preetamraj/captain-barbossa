@@ -5,10 +5,13 @@ import os
 import unittest
 from unittest.mock import patch
 
-from captain_barbossa import agents, cli, config, models, runtime, sessions, store
-from captain_barbossa import pane as panes
-from captain_barbossa.pane import Pane
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import cli
+from captain_barbossa.commands import agents
+from captain_barbossa.foundation import config, runtime, sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.native import models
+from captain_barbossa.native import pane as panes
+from captain_barbossa.native.pane import Pane
 from tests.home_isolation import HERDR, SessionCase, pane_transport
 from tests.test_submit import codex_context_screen, pi_update_screen
 

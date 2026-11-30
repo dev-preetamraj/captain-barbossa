@@ -6,8 +6,11 @@ import json
 import os
 from unittest.mock import patch
 
-from captain_barbossa import cli, config, launch, memory, recovery, sessions, store
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import cli, memory
+from captain_barbossa.commands import launch
+from captain_barbossa.foundation import config, sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.lifecycle import recovery
 from tests.home_isolation import SessionCase
 
 
