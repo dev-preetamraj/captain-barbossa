@@ -51,8 +51,13 @@ class DeliveryStateTests(SessionCase):
         self.assertEqual({(r["what"], r["assignment"]) for r in records}, {("submit", assignment)})
         launch = protocol_state.read_launch(base)
         self.assertEqual((launch["state"], launch["native_id"]), ("ready", "toy-session"))
+        # The toy native emits text and usage after consumed; usage is published atomically.
+        usage_path = protocol_state.paths(base)["usage"]
+        self.assertTrue(
+            fake_protocol.until(usage_path.exists), (self.root / "owner.err").read_text()
+        )
         self.assertIn("heard hi", self.texts(base))
-        usage = json.loads(protocol_state.paths(base)["usage"].read_text())
+        usage = json.loads(usage_path.read_text())
         self.assertEqual((usage["epoch"], usage["snapshot"]), (epoch, {"tokens": 7}))
 
     def test_stale_or_malformed_commands_are_rejected_unsent(self):
