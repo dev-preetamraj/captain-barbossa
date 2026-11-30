@@ -3,7 +3,8 @@
 Each call is one process with one JSON request and one JSON response. `sync` returns a
 whole snapshot, which captain publishes as an immutable generation behind one atomically
 replaced pointer, so a reader sees one complete snapshot or the previous one. Launch reads
-only cached state and never waits on a plugin; docs/plugin-design.md is the wire contract.
+only cached state and never waits on a plugin. See docs/_internal/plugin-design.md
+for the wire contract.
 """
 
 import contextlib

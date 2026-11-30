@@ -1,0 +1,20 @@
+name: Docs site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - '!docs/_internal/**'
+
+permissions: {}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Trigger Amplify build
+        env:
+          AMPLIFY_DOCS_WEBHOOK_URL: ${{ secrets.AMPLIFY_DOCS_WEBHOOK_URL }}
+        run: curl --fail --silent --output /dev/null --max-time 30 --request POST -- "$AMPLIFY_DOCS_WEBHOOK_URL"

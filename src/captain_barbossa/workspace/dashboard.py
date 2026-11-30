@@ -17,7 +17,7 @@ from ..native.models import MODELS
 from ..native.usage import RATE_WINDOW, model_for_events, usage_for_events
 
 # Label, base width, right-aligned. A column grows to fit its content; the base keeps
-# the frame steady when a number briefly shortens. See docs/dashboard-layout.md.
+# the frame steady when a number briefly shortens. See docs/_internal/dashboard-layout.md.
 # CUM/NOW split the two units apart: TOK and $ accumulate over every API call the
 # session has made, CTX is only the last one. Without it a cumulative count sits beside
 # a percentage that resets and reads as the same number (Codex issue 3630).

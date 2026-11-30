@@ -149,7 +149,7 @@ its source. Explicit flags win; split flags imply a pane. Recruitment prints eac
 choice's source. Only an empty crew agent with no captain metadata needs a picker
 (or explicit `--agent` in a non-TTY). Only the captain recruits; crew forward
 delegation requests to it. See
-[crew-lifecycle.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/crew-lifecycle.md)
+[crew.md](docs/crew.md)
 for naming, launch behavior, checkout modes, failure handling, and editing guardrails.
 
 Claude crew use the native pane path. Codex protocol crew have a detached owner
@@ -163,7 +163,7 @@ native TUI and managed pane writer; a private authenticated extension socket car
 mail and controls, alongside the existing approval/history extension. Grok and
 `--background` crew are unchanged. `[crew] transport = "pane"` falls back to the
 pane-driven Codex/pi paths; see
-[protocol-crew.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/protocol-crew.md).
+[protocol-crew.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/_internal/protocol-crew.md).
 
 Crew use the captain working tree by default, including its dirty, staged, and
 untracked files. Give simultaneous shared-checkout writers disjoint files and
@@ -180,7 +180,7 @@ placement. Flags override profile keys; omitted keys retain existing defaults.
 `--foreground` overrides background execution. Profiles
 print and persist their effective choices and sources, and never grant assignment
 permissions. See
-[settings.md](docs/settings.md#explicit-recruitment-profiles) for examples and restrictions.
+[settings.md](docs/settings.md#recruitment-profiles) for examples and restrictions.
 
 ## Placing crew
 
@@ -271,8 +271,8 @@ security boundary; grok has no hooks, so only its auto mode applies.
 Notifications repeat until acknowledged with `--ack`; `--json` returns a stable
 envelope with status, delivery ID, crew, assignment ID, and summary.
 `--timeout SECONDS` overrides the 86400-second default. It follows native
-lifecycle events, with pane-tail fallbacks documented in
-[crew-lifecycle.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/crew-lifecycle.md).
+lifecycle events, with transport-specific behavior documented in
+[assignments.md](docs/assignments.md).
 
 ## Sending a follow-up
 
@@ -313,7 +313,7 @@ Newly launched crew may omit `--assignment` on `ask`, `done`, and `check`: their
 launch-bound `CAPTAIN_ASSIGNMENT` is validated against crew identity, incarnation,
 and the active assignment. Missing or stale context fails; captain calls and
 replacement assignments still require explicit IDs. See
-[crew-lifecycle.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/crew-lifecycle.md)
+[assignments.md](docs/assignments.md)
 for assignment and event-cursor behavior.
 
 ## Checking crew status
@@ -326,7 +326,7 @@ captain status --all
 `status` prints each crew's name, provider, model, pane, task, and evidence-based
 `state:… source:… detail`. Missing evidence stays `unknown`; native idle is not done.
 `--all` includes dismissed crew. See
-[crew-lifecycle.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/crew-lifecycle.md)
+[crew.md](docs/crew.md)
 for fallbacks and output details.
 
 ## Watching crew token usage
@@ -374,7 +374,7 @@ captain focus Jack
 
 Names are case-insensitive; crew IDs and Herdr agent names also work.
 `focus` has no flags and never sends input or interrupts work. See
-[crew-lifecycle.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/crew-lifecycle.md)
+[crew.md](docs/crew.md)
 for pane moves and name resolution.
 
 ## Switching a running crew's model
@@ -389,7 +389,7 @@ captain model Will cheap
 
 The model argument accepts a tier, model ID, or alias. The command verifies
 the native CLI's confirmation and keeps the pane, conversation, and assignment.
-See [crew-lifecycle.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/crew-lifecycle.md)
+See [crew.md](docs/crew.md)
 for provider-specific effects and failure behavior.
 
 ## Dismissing crew
@@ -398,8 +398,8 @@ for provider-specific effects and failure behavior.
 captain dismiss Jack
 ```
 
-`dismiss` permanently closes the pane, records the dismissal, and permits name
-reuse with an explicit handoff.
+`dismiss` permanently closes the pane, records the dismissal, and frees the name
+for reuse. An explicit handoff is needed only to carry the old assignment forward.
 Once a crew's done report is acknowledged, the captain dismisses it without asking; dirty owned files do not block it, but Git verification failures and unreachable reported commits do.
 After any dismissal, auto-placed foreground crew are repacked into the configured tab shapes, filling gaps from the last occupied slots and closing emptied trailing tabs.
 Use `captain relayout` to repack manually; tabs containing hand-placed or non-crew panes stay untouched.
@@ -412,7 +412,7 @@ workspace gone: no done report is needed, no pane is closed, unlanded work is
 still refused, and a managed writer stays `cleanup_pending` until its shutdown is
 confirmed, or until its owner is confirmed dead with its process group gone
 (e.g. after a Herdr restart). See
-[crew-lifecycle.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/crew-lifecycle.md)
+[crew.md](docs/crew.md)
 for dismissal and shared-checkout guardrails.
 
 ## Inspecting files, state, and Git
@@ -440,7 +440,7 @@ config are refused. Git must be root-owned at `/usr/bin/git` on Linux or the
 Command Line Tools installation on macOS; the macOS `/usr/bin/git` launcher is
 not used. Reads accept regular UTF-8 text files; enumeration skips symlinks and
 `.git`, and direct symlink reads fail. Native sandbox permissions still apply. See
-[crew-lifecycle.md](docs/crew-lifecycle.md) for protocol and safety limits.
+[ownership.md](docs/ownership.md) for protocol and safety limits.
 
 ## Running work without a crew pane
 
@@ -682,7 +682,7 @@ name, ID, or Herdr agent name.
 See [CONTRIBUTING.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/CONTRIBUTING.md)
 for setting up a checkout, running checks, and the commit/PR workflow. Current
 implementation scope is tracked in
-[docs/plan.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/plan.md).
+[docs/_internal/plan.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/_internal/plan.md).
 
 Related CLIs: [Herdr](https://herdr.dev/docs/cli-reference/) and
 [Codex's additional instructions](https://learn.chatgpt.com/docs/config-file/config-reference).

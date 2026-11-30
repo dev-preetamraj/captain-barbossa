@@ -1,9 +1,11 @@
-# Plugins
+---
+title: Plugins
+description: Register organization plugins that supply launch context and crew command denials, or implement the plugin protocol.
+section: Guides
+order: 15
+---
 
-A plugin is an executable your organization installs so captain carries its context and policy without a fork.
-It adds a context section to every captain and crew launch, and it can forbid crew a list of commands.
-With no plugin registered, captain behaves exactly as it does without this feature.
-The design and its reasoning are in [plugin-design.md](plugin-design.md); this page is the user and author guide.
+Plugins are executables that supply organization context and crew command denials without a Captain fork. This guide covers registration for users and the protocol for plugin authors.
 
 ## Using a plugin
 
@@ -14,7 +16,7 @@ captain plugin add example /usr/local/bin/example
 ```
 
 `add` runs the plugin's `hello`, refuses with one line when captain and the plugin share no version, appends a table to `~/.captain/settings.toml`, then runs a first sync.
-Pass `--required` when a launch must not proceed if this plugin cannot activate.
+A failed first sync does not undo registration. Pass `--required` to block launch when negotiation records a plugin incompatibility; it is not a guarantee that fresh, unexpired context will always be available.
 
 ```toml
 [plugins.example]
@@ -23,7 +25,7 @@ required = false
 # context_max_bytes = 30_720
 ```
 
-Only this home file registers plugins.
+Plugin names match `[a-z][a-z0-9-]{0,31}`. Only this home file registers plugins.
 A repository's `.captain/settings.toml` `[plugins]` table is ignored whole, so cloning a repo can never activate one.
 An `options` table under `[plugins.example]` is passed to the plugin unchanged.
 Set `context_max_bytes` in the plugin's home registration to approve a per-role allowance from 1 through 30,720 bytes (30 KiB).
@@ -32,14 +34,6 @@ Captain ignores registrations with an invalid name or a missing or non-string `c
 A non-boolean `required` counts as `false`.
 Sync reports `invalid_context_budget` if the configured allowance is outside the range or has the wrong type.
 A file that is not valid TOML still fails every command, as described in [settings.md](settings.md#malformed-files).
-
-| Command | What it does |
-| --- | --- |
-| `captain plugin list` | Registered plugins, active or skipped, and their negotiated versions |
-| `captain plugin sync [NAME]` | Refresh one or every mirror now |
-| `captain plugin status [NAME]` | JSON: generation, `server_id`, freshness, expiry, last failure, `context_max_bytes`, `requested_context_bytes`, bytes per role, denials |
-| `captain plugin remove NAME` | Unregister; crew already running keep what they pinned |
-| `captain --no-plugins` | Launch with no plugin context and no plugin denials for this whole session |
 
 Launch never waits on a plugin.
 It injects what the last successful sync published and starts a detached `captain plugin sync` when that sync is older than the plugin's refresh interval (900 seconds unless the plugin says otherwise).
@@ -98,26 +92,27 @@ It over-refuses on purpose, for example `echo "example proposals approve"`, and 
 
 Codex's hooks run only after the user trusts them, which captain never does on their behalf, so a denial there could silently not apply.
 While any denial is active, captain refuses those paths with one line rather than launching crew it cannot hold to it.
-The captain itself is never denied.
+The captain itself is never denied. Denials are checked before assignment grants, so a grant does not lift plugin policy. Existing crew keep their pinned policy even if a later captain launch uses `--no-plugins`.
+
+## Diagnose missing context
+
+Run `captain plugin status [NAME]` to inspect expiry, negotiated versions, the last failure, configured allowance, and requested bytes. Run `captain plugin sync [NAME]` to refresh a mirror. Expired snapshots, invalid content, and whole-section budget omissions can explain missing context.
+
+A version mismatch skips an optional plugin or blocks launch for a required one. Upgrade the incompatible side, unregister it, or explicitly opt out for a new session with `--no-plugins`; retained crew denials still apply where recorded.
 
 ## Writing a plugin
 
 Captain runs the executable with no arguments, writes one JSON request to stdin and reads one JSON response from stdout.
 `hello` has 10 seconds and `sync` 120; past that the process group is killed.
 Stdout over 4 MiB, a nonzero exit or non-JSON output is a failure.
-The exact envelopes are in [plugin-protocol/](plugin-protocol/), and captain's tests check its own requests and parsing against those files.
+The exact envelopes are in [plugin-protocol/](https://github.com/dev-preetamraj/captain-barbossa/tree/main/docs/plugin-protocol), and captain's tests check its own requests and parsing against those files.
 
-`hello` lists the transport versions and, per extension point, the versions the plugin speaks and whether it requires that point:
-
-| Point | Version | Meaning |
-| --- | --- | --- |
-| `context` | 1 | `sync` returns files, roles and a required `expires_at` |
-| `crew_denials` | 1 | `commands`, each a list of words starting with a program name |
+Every success reply includes `"ok": true`. The `hello` name must match the registered name; it lists transport versions and, per extension point, supported versions and whether that point is required. Crew denials appear in `points.crew_denials.commands`; optional `refresh_interval` replaces the 900-second refresh default.
 
 Captain picks the highest common version of each point.
 A required point or a transport with no common version skips the plugin with one line, or blocks launch when the user registered it with `--required`; its denials still apply either way.
 
-`sync` returns the whole snapshot inline.
+`sync` returns the whole snapshot inline, with a required `server_id` of 1 through 256 UTF-8 bytes and an `expires_at` timestamp with an explicit offset. File paths must be unique and relative, with no `..` components or forbidden control characters.
 Captain validates it, writes it as a new generation and swaps one pointer, so a reader sees one complete snapshot or the previous one.
 Return `files: []` to wipe what captain holds; that is a success, and it becomes current.
 `server_id` is yours and opaque: captain stores it, shows it, and sends the last one back on the next `sync`.
@@ -126,3 +121,36 @@ Return a different one for each data boundary you serve.
 Answer any request you do not support with the error envelope, for example code `unsupported_call`.
 Error codes match `[a-z_]{1,64}`; captain records the code in `status` and never puts your message into a prompt.
 Never call captain from inside a protocol call.
+
+## Reference
+
+| Command | What it does |
+| --- | --- |
+| `captain plugin add NAME COMMAND [--required]` | Negotiate, register in home settings, then sync |
+| `captain plugin list [NAME]` | Show registrations and negotiated versions |
+| `captain plugin sync [NAME]` | Refresh one or all mirrors; one sync per plugin at a time |
+| `captain plugin status [NAME]` | JSON status, freshness, budgets, requested bytes, and denials |
+| `captain plugin remove NAME` | Unregister; running crew keep pinned state |
+| `captain --no-plugins` | Disable context and plugin denials for a new captain session |
+
+| Point | Version | Meaning |
+| --- | --- | --- |
+| `context` | `1` | Snapshot files, roles, and expiry |
+| `crew_denials` | `1` | Command word lists starting with a program name |
+
+| Limit | Value |
+| --- | --- |
+| Default per-plugin, per-role section | 16,384 bytes |
+| Home-registration `context_max_bytes` | Integer from 1 through 30,720 |
+| Combined launch context | 32,768 bytes |
+| `hello` / `sync` timeout | 10 / 120 seconds |
+| Maximum stdout | 4 MiB |
+| Default refresh interval | 900 seconds |
+| Stale annotation | After 24 hours |
+
+## See also
+
+- [Settings](settings.md)
+- [Context and cost](context-cost.md)
+- [Quiet turns](quiet.md)
+- [Troubleshooting](troubleshooting.md)

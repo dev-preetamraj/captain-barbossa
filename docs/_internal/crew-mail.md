@@ -2,7 +2,7 @@
 
 Status: shipped in 0.22.0. Supersedes nothing; it changes how `assign`, `tell`
 and `answer` reach a crew, and leaves the assignment protocol in
-[crew-lifecycle.md](crew-lifecycle.md) intact.
+[crew.md](../crew.md) intact.
 
 ## The problem this solves
 

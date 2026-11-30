@@ -3,8 +3,8 @@
 One private directory per crew incarnation. Publishers add commands atomically under a
 short lock; only the owner appends the journal and display. Control evidence and display
 deltas are separate files, so verbose output never evicts delivery or approval state.
-The record types here are the adapter contract (docs/protocol-crew.md), so adapters
-import nothing above this module.
+The record types here are the adapter contract (docs/_internal/protocol-crew.md), so
+adapters import nothing above this module.
 """
 
 import json

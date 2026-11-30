@@ -1,12 +1,20 @@
-# Dashboard
+---
+title: Dashboard
+description: Read current context, cumulative tokens, and estimated cost for the captain and crew.
+section: Guides
+order: 13
+---
 
-`captain dashboard` refreshes a plain-text table of the session's captain and
-crew in the current pane. It refreshes every 2 seconds by default; use
-`--interval SECONDS` to change that.
+`captain dashboard` shows a plain-text usage table for users monitoring a session's captain and crew. It refreshes every 2 seconds by default.
+
+## Open the dashboard
+
+Use `--interval SECONDS` to change the refresh cadence or `--once` to print one frame and exit.
 
 ```sh
 captain dashboard
 captain dashboard --interval 5
+captain dashboard --once
 captain dashboard --refresh-prices
 ```
 
@@ -14,7 +22,7 @@ A captain can also open it for you: set `[dashboard] enabled = true` in
 `.captain/settings.toml` and launching `captain` splits a second pane below
 itself, titled **Dashboard**, running the same table. It is off by default;
 `captain --no-dashboard` skips it for one launch even when it is enabled. See
-[settings.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/settings.md)
+[settings](settings.md)
 for every dashboard setting.
 
 ```text
@@ -29,15 +37,12 @@ TOTAL includes retired(1): 3.10M tok/$0.56; USD list est; rounded
 ## Rows and columns
 
 A `CAPTAIN` row leads the table, then one row per current crew in recruit
-order. The captain writes the same lifecycle hook events its crew do, so it
-carries usage too; its live status is matched by pane, since the captain has
-no agent name of its own. Every frame re-reads the roster, so crew recruited
+order. Captain usage appears when readable native evidence is available; its live status is matched by pane. Every frame re-reads the roster, so crew recruited
 while it runs appear in the next frame, and any row the dashboard cannot read
 degrades to `-` instead of breaking the frame.
 
 - `AGENT` is `provider/model`, with a trailing `-YYYYMMDD` and the provider's
-  own prefix dropped (`claude-opus-5` reads `claude/opus-5`). It follows a
-  model switched mid-session, not the one recruited with.
+  own prefix dropped (`claude-opus-5` reads `claude/opus-5`). The model comes from usage evidence when available, otherwise the launch record.
 - `STATUS` comes from Herdr in one call per frame, like `captain status`. A
   background crew has no pane, so its `STATUS` is the state `captain status`
   reports for it (`working`, `done` or `failed`), never its record's `started`.
@@ -48,36 +53,28 @@ degrades to `-` instead of breaking the frame.
 - `CUM TOK` is session-cumulative, all four token kinds summed over every API
   call so far, in `k`/`M`/`B` at three significant digits. It survives `/clear`:
   a crew that starts a new transcript keeps the spend from its earlier one.
-- `CUM $` is cumulative USD at list price.
+- `CUM $` is cumulative USD, estimated from price data or reported by the native provider.
 - `$/h 10m` is a rate, not a total: the turns in the trailing 10 minutes,
   extrapolated to an hour. The header names the window because the number alone
   does not, and a rate that never said which minutes it covered would be
   unreadable.
 
 `$0.00` under `$/h 10m` is correct, not a broken column. It means that crew has
-spent nothing in the last 10 minutes—it is not burning. That is exactly what
+spent nothing in the last 10 minutes; it is not burning. That is exactly what
 Will's row above shows: `$0.09` cumulative from work it already did, and a zero
-rate because it has been quiet longer than the window. `CUM $` never falls; the
-rate drops to zero as soon as the window empties, and climbs again on the next
-turn.
+rate because it has been quiet longer than the window. Cumulative usage remains while the rate falls as timestamped turns leave the window. Price updates or model changes can revise cost estimates.
 
-A zero is always a measured zero. The dashboard never fabricates one: `-` means
-the value is unknown—no usage it could read, or turns that carry no timestamp—
+Zero is not a placeholder for unavailable usage: `-` means
+the value is unknown (no readable usage or no timestamped turns),
 and `$?` means the price could not be resolved. So `$0.00` says "nothing", `-`
 says "cannot tell", and the two are never interchanged.
 
 ## Cumulative usage and live context
 
-`CUM` and `NOW` are different units and do not compare. A single reply to you is
-many API calls—one per tool use—and every one of them re-sends the whole
-conversation, so the same context is counted again on each call. A captain that
-answered once with 21 tool calls on a 68k context had used 7% of a 1M window and
-still billed 1.32M cumulative tokens, 96% of them cache reads of that one
-context. `CUM TOK` far exceeding `CTX NOW` is the normal case, not a fault:
-`CUM TOK` only ever grows, `CTX NOW` rises and falls with the conversation.
+`CUM` and `NOW` measure different things. One reply can require many API calls, repeatedly sending much of the same conversation, including cached input. Cumulative tokens can therefore exceed the context window without indicating a fault; current context can rise or fall as the conversation changes.
 
 Dismissed crew get no row of their own. Their tokens and cost stay inside
-`TOTAL` and are disclosed by the annotation under it, which never disappears—
+`TOTAL` and are disclosed by the annotation under it;
 with nobody retired it reads `TOTAL is session-cumulative; USD list est;
 rounded`. So the cumulative `TOTAL` columns never shrink when someone is
 dismissed, while `TOTAL $/h 10m` counts only the current roster and falls:
@@ -85,9 +82,7 @@ retired crew are not burning anything. A total built from partly unknown parts
 keeps the known subtotal and marks it: it renders `$3.38+?` and ends its footer
 with `+? incomplete`, rather than passing the subtotal off as the whole.
 
-`CUM $` is an estimate at published list prices, not a bill. On a Claude or
-ChatGPT subscription it is counterfactual: it says what these tokens would
-have cost on the API, which is the only comparable number across providers.
+`CUM $` is not a bill. List-price estimates on a Claude or ChatGPT subscription describe what API usage would cost, not the amount charged to your subscription. Pi can supply its own native cost value instead of a LiteLLM estimate.
 
 ## Prices and context windows
 
@@ -112,10 +107,13 @@ prices_file = "~/prices.json"
 context_limit = 225000
 ```
 
-Codex crew are read from their own rollout log, which states tokens, the model
-actually in use, and the context window the CLI enforces, so they carry the
-same columns Claude crew do. pi installs no hooks and writes nothing we can
-read, so a pi crew shows its name, agent and status with `-` for usage.
+### Provider coverage
+
+Claude usage comes from readable native transcripts. Codex pane-mode usage comes from rollout logs; protocol crew use their owner's cumulative snapshots. Pi usage is readable from recorded native sessions or protocol snapshots, so it is not inherently unavailable.
+
+Pi transcript usage supplies cumulative tokens and native-reported cost, but not current context or a trailing rate. Pi protocol snapshots can also supply context occupancy. Protocol snapshots currently provide no timestamped spend series, so their rate is unknown. Grok usage is not supported and remains `-`.
+
+Protocol Codex cost prices cumulative totals at the current model, so a mid-session model change can skew that estimate. Context limits use a configured override first, then the native limit where supplied; Claude can use cached price data or the bundled fallback.
 
 ## Background jobs in a pi captain
 
@@ -163,11 +161,32 @@ The frame fits the pane rather than wrapping. Short panes keep the column
 labels, `TOTAL` and its annotation, and fold the crew that do not fit into one
 `MORE(N)` row that sums exactly them; make the pane taller to see them
 individually. Narrow panes drop the optional header line first, then shorten
-model names, then the bar, then the `AGENT` column—the numbers go last.
+model names, then the bar, then the `AGENT` column. The numbers go last.
 
 When a crew pane splits into the captain's own tab, the dashboard is re-nested
 directly under the captain; otherwise splitting the captain sideways leaves
 the dashboard stretched under both panes. Herdr can only reparent a pane by
 way of another tab, so the pane leaves and comes straight back and the tab
-flickers once—that is deliberate. The dashboard pane is itself never chosen
+flickers once. The dashboard pane is itself never chosen
 as a split target for new crew.
+
+## Reference
+
+| Flag or `[dashboard]` key | Default | Meaning |
+| --- | --- | --- |
+| `--once` | Off | Print one frame without a refresh loop |
+| `--interval SECONDS` / `interval` | `2.0` | Refresh cadence; restart the dashboard process to reread the setting |
+| `--refresh-prices` | Off | Request a background price-cache refresh in the running dashboard |
+| `enabled` | `false` | Open a dashboard pane at captain launch |
+| `--no-dashboard` | Off | Skip the automatic pane for this launch |
+| `ratio` | `0.8` | Share of the split kept by the captain |
+| `context_limit` | `0` | Context-window override; zero derives a limit |
+| `prices_file` | Empty | Optional LiteLLM-shaped JSON price file; expands `~` |
+
+`--once` takes the read-only frame path and does not perform `--refresh-prices`. Failure to open an automatic dashboard is reported without preventing captain launch.
+
+## See also
+
+- [Settings](settings.md)
+- [Context and cost](context-cost.md)
+- [Placement](placement.md)

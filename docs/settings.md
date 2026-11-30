@@ -1,8 +1,11 @@
-# Settings
+---
+title: Settings
+description: Configure captain and crew defaults with layered settings files and explicit recruitment profiles.
+section: Guides
+order: 14
+---
 
-Captain Barbossa reads optional user settings from `.captain/settings.toml`. There
-is no required configuration: with no file anywhere, every setting falls back to the
-built-in default and nothing warns about it.
+Use optional settings files to share project defaults or set your own preferences across projects. No configuration file is required; missing files fall back to shipped defaults.
 
 ## Where the files live
 
@@ -38,7 +41,7 @@ project key  >  global key  >  defaults.toml
 ```
 
 A file that sets one key overrides only that key. Everything it leaves out keeps
-falling back, so these three files:
+falling back, so these two files:
 
 ```toml
 # ~/.captain/settings.toml
@@ -59,7 +62,7 @@ resolve to `[captain] model = "strong"` (only the global file sets it),
 `[models.claude] cheap = "claude-fable-5-1"` (the project file wins), and
 `mid`/`strong` still on their built-in defaults (neither file mentions them).
 
-## Explicit recruitment profiles
+## Recruitment profiles
 
 Select a named preset with `captain crew --profile review --task "Review this change"`.
 Profiles live in the same global and project settings files:
@@ -101,7 +104,7 @@ in their crew record. Effective values include the resolved model ID and actual
 placement; sources identify flags, profile keys and settings files, or existing
 defaults. Recruitment without `--profile` keeps its existing behavior.
 
-## `captain init`
+## Create a settings file
 
 ```sh
 captain init            # writes <project>/.captain/settings.toml
@@ -129,20 +132,19 @@ and is exactly what `captain init` writes. The tables cover:
   `transport`: `"protocol"` (shipped) runs Codex through a captain-owned app-server
   with a native remote TUI pane, and pi through an authenticated extension socket
   alongside its native TUI. `"pane"` falls back to pane-driven Codex/pi.
-  Claude, grok and background crew ignore it. See
-  [protocol-crew.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/protocol-crew.md).
+  Claude, grok and background crew ignore it. See [crew](crew.md).
 - `[memory]`: whether `--scope user` preferences auto-load (`user_enabled`, which a
   project can set false) and their total size cap (`user_limit`, refused at 16000 or
   more so the 32000-character launch digest cut never reaches them). See
-  [memory.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/memory.md#user-scope).
+  [memory](memory.md#user-scope).
 - `[lifetime]`: managed-writer startup, termination and shutdown timeouts, plus polling interval.
 - `[dashboard]`: automatic launch, refresh interval, pane ratio, context limit,
   and price-file override. See
-  [dashboard.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/dashboard.md).
+  [dashboard](dashboard.md).
 - `[placement]`: the captain-tab and crew-tab shapes. See
-  [placement.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/placement.md).
+  [placement](placement.md).
 - `[models.<provider>]`: the model behind each provider-neutral tier. See
-  [models.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/models.md)
+  [models](models.md)
   for the full ID and alias reference, and `captain models` for what is installed now.
 
 `[crew] isolation_enabled = false` is shipped, so every checkout is shared and an
@@ -155,11 +157,9 @@ paths outside it. `--checkout` and a selected profile override the setting.
 CLI flags still win over settings for one invocation. An empty `[captain] model`
 passes no model flag, leaving the choice to the native CLI. A tier resolves through
 the matching `[models.<provider>]` table, including overrides. `pi` has no fixed
-catalog: its tiers are ranked from `pi --list-models`, and overrides use the
-`provider/model` IDs pi prints.
+catalog: tiers use a recognized complete provider family or Gemini variants from `pi --list-models`, not a ranking of arbitrary authenticated models. Overrides use the `provider/model` IDs pi prints.
 
-Dashboard `prices_file` expands `~`. Changing `interval` needs no captain restart
-because the dashboard reads it in its own process. A failure to open an enabled
+Dashboard `prices_file` expands `~`. Changing `interval` requires restarting the dashboard process, not the captain, because it reads the setting when its loop starts. A failure to open an enabled
 dashboard prints `captain: no dashboard pane: ...` but does not stop the captain.
 
 ## Unknown and invalid values
@@ -188,3 +188,34 @@ at the end of a table declaration (at line 1, column 9)
 
 An unreadable file (permissions, a directory in its place) reports the same way. A
 file that simply does not exist is not an error: that is the normal case.
+
+## Reference
+
+| Table and key | Shipped default | Meaning |
+| --- | --- | --- |
+| `captain.agent` | Empty | Ask which native CLI to launch |
+| `captain.model` | Empty | Leave the model to the native CLI |
+| `crew.agent` | Empty | Follow the captain's provider |
+| `crew.model` | `cheap` | Default recruitment tier |
+| `crew.placement` | `auto` | Next available declared slot |
+| `crew.transport` | `protocol` | Owned transport for foreground Codex and pi |
+| `crew.isolation_enabled` | `false` | Enable optional isolated checkouts |
+| `crew.checkout` | `auto` | Checkout selection when isolation is enabled |
+| `crew.wait_timeout` | `86400` | Default wait timeout in seconds |
+| `crew.background_timeout` | `1800` | Background turn timeout in seconds |
+| `memory.user_enabled` | `true` | Load user preferences automatically |
+| `memory.user_limit` | `4000` | User-preference digest character limit, below 16000 |
+| `lifetime.startup_timeout` | `5.0` | Managed startup timeout in seconds |
+| `lifetime.poll_interval` | `0.1` | Lifetime polling interval in seconds |
+| `lifetime.terminate_timeout` | `5.0` | Graceful termination timeout in seconds |
+| `lifetime.shutdown_timeout` | `5.0` | Shutdown observation timeout in seconds |
+
+Dashboard, placement, model, and plugin defaults are listed on their own pages. `captain init` writes the full commented template without modifying an existing file.
+
+## See also
+
+- [Models and tiers](models.md)
+- [Placement](placement.md)
+- [Dashboard](dashboard.md)
+- [Plugins](plugins.md)
+- [Memory](memory.md)

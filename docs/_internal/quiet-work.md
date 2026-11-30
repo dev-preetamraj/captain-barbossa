@@ -322,7 +322,7 @@ whole instruction up front:
   `tell` and `--handoff` all address a living pane. (`crew --background` is the one
   exception: a quiet-shaped read-only turn the captain need not block on, which
   `interrupt` cancels through its owner but nobody can steer. See
-  [crew-lifecycle.md](crew-lifecycle.md#background-crew).)
+  [crew.md](../crew.md#background-crew).)
 - **Long-context work**, where the useful context is built across turns.
 - **Work that outlives one timeout.**
 - **Work that commits its own hunks**, per the convention that crew own their commits.

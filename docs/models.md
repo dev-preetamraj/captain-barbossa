@@ -1,9 +1,25 @@
-# Models
+---
+title: Models and tiers
+description: Choose a provider-neutral tier or resolve a model name for captain and crew.
+section: Concepts
+order: 8
+---
 
-Every provider the native CLIs support, which tier each one defaults to, and how
-free text resolves to a model ID. `captain models [--agent claude|codex|pi|grok]`
-prints this same information live, including any `[models.*]` overrides and, for
-`pi`, whatever models this install has actually authenticated.
+Use tiers to choose a model for the complexity of an assignment, or select a model ID directly. This page covers defaults, overrides, and name matching for all four providers.
+
+## Choose a tier
+
+Crew default to `[crew] model = "cheap"` unless a flag or selected profile overrides it. Use `cheap` for focused work following an existing pattern, `mid` for a normal feature, and `strong` for design, difficult debugging, or long-context work.
+
+Retier when the work changes, rather than using importance alone to choose the most expensive tier:
+
+```sh
+captain crew --task "Debug the failure" --model strong
+captain model Jack strong
+captain model Will cheap
+```
+
+A model in Captain's catalog is not a guarantee of native availability. A pane-driven switch must be confirmed by the native CLI; an unavailable picker entry fails rather than recording a switch that did not happen.
 
 ## How resolution works
 
@@ -18,12 +34,23 @@ guess that is merely similar to several models was never really one of them.
 A tier value that matches no known model (literal ID typo, or a model this release
 does not yet know about) is kept as-is and passed to the CLI literally, so a model
 newer than this release still works; see
-[settings.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/settings.md).
+[settings](settings.md). In contrast, `[captain] model` resolves before launch and rejects unknown names.
 
-## claude
+```toml
+[models.claude]
+cheap = "fable"
 
-Four models, weakest to strongest. IDs and aliases, from the installed Claude
-Code CLI's own model catalog:
+[captain]
+model = "strong"
+```
+
+## Reference
+
+`captain models [--agent claude|codex|pi|grok]` prints Captain's catalog and configured tiers. For pi it discovers the authenticated models on this machine.
+
+### Claude Code
+
+Captain's known IDs and aliases:
 
 | Tier (shipped default) | ID | Alias |
 | --- | --- | --- |
@@ -32,28 +59,26 @@ Code CLI's own model catalog:
 | `strong` | `claude-opus-5-5` | `opus` |
 | (none) | `claude-fable-5-1` | `fable` |
 
-## codex
+### Codex
 
-Three generations, several of them sharing a name (`luna`/`terra`/`sol`). A bare
-alias names only the current generation's model; an older generation is reachable
-by its full ID. Weakest to strongest:
+Bare aliases follow the newest entries in Captain's catalog; older models remain reachable by full ID. The shipped tiers need not track the newest alias.
 
 | Tier (shipped default) | ID | Alias |
 | --- | --- | --- |
-| `cheap` | `gpt-5.6-luna` | (none; superseded by `gpt-6-luna`) |
-| (none) | `gpt-5.6-terra` | `terra` |
-| `mid` | `gpt-5.6-sol` | (none; superseded by `gpt-6.1-sol`) |
-| (none) | `gpt-6-luna` | `luna` |
-| (none) | `gpt-6-sol` | (none; superseded by `gpt-6.1-sol`) |
-| (none) | `gpt-6.1-sol` | `sol` |
-| `strong` | `gpt-6-astra` | `astra` |
+| `cheap` | `gpt-5.6-luna` | none |
+| none | `gpt-5.6-terra` | none |
+| `mid` | `gpt-5.6-sol` | none |
+| none | `gpt-6-luna` | `luna` |
+| none | `gpt-6-sol` | none |
+| none | `gpt-6.1-terra` | `terra` |
+| none | `gpt-6.1-sol` | none |
+| `strong` | `gpt-6-astra` | none |
+| none | `gpt-6.2-sol` | `sol` |
+| none | `gpt-6.2-astra` | `astra` |
 
-`gpt-5.5` is not listed: it retires 2026-10-14 and no longer appears in the
-installed Codex CLI's model catalog.
+### Grok
 
-## grok
-
-Four models, weakest to strongest, matching `grok models`:
+Captain's known IDs and aliases:
 
 | Tier (shipped default) | ID | Alias |
 | --- | --- | --- |
@@ -64,7 +89,7 @@ Four models, weakest to strongest, matching `grok models`:
 
 Aliases are the labels Grok's own CLI shows and echoes back on a switch.
 
-## pi
+### pi
 
 Not shipped: pi is provider-agnostic, so its catalog is whatever this install has
 authenticated, read from `pi --list-models`. That table gives no price, and its
@@ -82,4 +107,10 @@ not ranked from it. Instead, in order:
 
 A local model (`ollama/...`) therefore never becomes a tier unless you pin it. Run
 `captain models --agent pi` for the live list. A `[models.pi]` table in settings
-overrides any tier, using pi's `provider/model` IDs or a short name pi offers once.
+overrides any tier, using pi's `provider/model` IDs or an unambiguous short name.
+
+## See also
+
+- [Settings](settings.md)
+- [Crew](crew.md)
+- [Context and cost](context-cost.md)
