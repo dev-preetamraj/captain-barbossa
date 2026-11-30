@@ -1,7 +1,7 @@
 # Crew dashboard: metrics design
 
 Research and design only. No implementation. Covers what the token dashboard
-(`src/captain_barbossa/dashboard.py`, fed by `src/captain_barbossa/usage.py`) should
+(`src/captain_barbossa/workspace/dashboard.py`, fed by `src/captain_barbossa/native/usage.py`) should
 show, why, and what to drop.
 
 ## 1. Who reads this and what they decide

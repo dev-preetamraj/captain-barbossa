@@ -1,6 +1,6 @@
 # Package structure
 
-Status: spike on branch `spike/package-structure`, not released.
+Status: released in 0.55.0.
 
 ## Layout
 
@@ -55,12 +55,10 @@ Every subpackage has an empty `__init__.py`.
 Moved names get no re-export shim.
 Every caller, test, `mock.patch` target and `-m` module string moves in the same commit.
 
-## Before release
+## Not yet verified
 
-1. Correctness review of the move: every import, patch target, package-data path and persisted string.
-2. Over-engineering review: check that no package, `__init__.py` or layer exists without a reason.
-3. Upgrade check for sessions that run across the upgrade.
-   Only `captain_barbossa.coordination.background` and `captain_barbossa.coordination.protocol_owner` changed their launch strings, and live protocol owners must be drained before an upgrade (`captain update` refuses while owners are live; a direct installer upgrade bypasses that).
-   Start a session on the old version, upgrade, then confirm that live owners, `crew-<name>.sh` launchers, hooks and Codex trust still work.
-4. Linux CI: run the full gate on Linux, because the spike has run only on the local macOS machine.
-5. Version bump: bump `version` in `pyproject.toml`, because every push to `main` needs one.
+- A session that runs across the upgrade.
+  Only `captain_barbossa.coordination.background` and `captain_barbossa.coordination.protocol_owner` changed their launch strings.
+  `captain update` refuses while protocol owners are live; a direct installer upgrade bypasses that check.
+- Live Codex, Claude and Grok crew.
+  The 0.55.0 live test covered pi crew only; CI covers the others with mocks.
