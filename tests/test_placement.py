@@ -13,12 +13,15 @@ from unittest.mock import patch
 
 import questionary
 
-from captain_barbossa import agents, cli, config, layout, runtime, sessions, store
-from captain_barbossa import pane as panes
-from captain_barbossa.pane import Pane
-from captain_barbossa.placement import Placement
-from captain_barbossa.runtime import CaptainError
-from captain_barbossa.sessions import Session
+from captain_barbossa import cli
+from captain_barbossa.commands import agents
+from captain_barbossa.foundation import config, runtime, sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.foundation.sessions import Session
+from captain_barbossa.native import pane as panes
+from captain_barbossa.native.pane import Pane
+from captain_barbossa.workspace import layout
+from captain_barbossa.workspace.placement import Placement
 from tests.home_isolation import HERDR, SessionCase, pane_transport
 
 
@@ -251,7 +254,10 @@ class RelayoutTests(GridHarness):
         self.meta["crew"]["background"]["execution"] = "background"
         self.meta["crew"]["manual"]["column"] = None
         self.meta["crew"]["missing"]["pane"] = None
-        with pinned(captain_tab=[1, 2]), patch("captain_barbossa.placement.renest_dashboard"):
+        with (
+            pinned(captain_tab=[1, 2]),
+            patch("captain_barbossa.workspace.placement.renest_dashboard"),
+        ):
             self.relayout("board")
         self.assertEqual(self.moves, [])
 
@@ -339,7 +345,7 @@ class RelayoutTests(GridHarness):
         self.meta["crew"]["crew"]["lifetime_id"] = "ref"
         with (
             pinned(captain_tab=[1, 2]),
-            patch("captain_barbossa.placement.renest_dashboard") as renest,
+            patch("captain_barbossa.workspace.placement.renest_dashboard") as renest,
         ):
             self.relayout("board")
         renest.assert_called_once_with("board", self.pane)
@@ -1069,7 +1075,7 @@ class PaneSplitTests(SessionCase):
                 patch.object(agents, "executable", return_value="/bin/codex"),
                 patch.object(sys.stdin, "isatty", return_value=True),
                 patch(
-                    "captain_barbossa.prompts.questionary.select",
+                    "captain_barbossa.workspace.prompts.questionary.select",
                     **{"return_value.unsafe_ask.side_effect": answers},
                 ) as ask,
                 contextlib.redirect_stdout(io.StringIO()) as output,

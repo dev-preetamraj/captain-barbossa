@@ -11,8 +11,10 @@ from unittest.mock import Mock, patch
 
 from home_isolation import SessionCase
 
-from captain_barbossa import lifetime, retirement, sessions, store
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import lifetime
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.lifecycle import retirement
 
 
 class CleanupEvidenceTests(SessionCase):

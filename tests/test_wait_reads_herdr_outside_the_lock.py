@@ -4,9 +4,10 @@ import contextlib
 import os
 from unittest.mock import patch
 
-from captain_barbossa import protocol, runtime, sessions, store
-from captain_barbossa.crew import Crew
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa.coordination import protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import runtime, sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
 from tests.home_isolation import SessionCase
 
 # A Codex choice modal that Herdr reports idle, so every screen heuristic reads the pane.

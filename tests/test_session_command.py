@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from captain_barbossa import cli
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa.foundation.runtime import CaptainError
 
 
 class SessionCommandTests(unittest.TestCase):

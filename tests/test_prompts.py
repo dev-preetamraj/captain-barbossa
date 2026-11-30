@@ -6,8 +6,8 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from captain_barbossa.prompts import choose
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.workspace.prompts import choose
 
 
 class SelectorTests(unittest.TestCase):
@@ -74,7 +74,9 @@ class SelectorTests(unittest.TestCase):
                 prompt.application.after_render += rendered
                 return prompt
 
-            with patch("captain_barbossa.prompts.questionary.select", side_effect=capture):
+            with patch(
+                "captain_barbossa.workspace.prompts.questionary.select", side_effect=capture
+            ):
                 self.assertEqual(
                     choose(None, ("claude", "codex"), "Choose your captain", "--agent"), "codex"
                 )
@@ -122,7 +124,7 @@ class SelectorTests(unittest.TestCase):
         )
 
     def test_explicit_choices_do_not_open_a_selector(self):
-        with patch("captain_barbossa.prompts.questionary.select") as menu:
+        with patch("captain_barbossa.workspace.prompts.questionary.select") as menu:
             self.assertEqual(
                 choose("codex", ("claude", "codex"), "Choose your captain", "--agent"), "codex"
             )

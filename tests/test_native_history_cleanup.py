@@ -10,10 +10,12 @@ from unittest.mock import patch
 
 from home_isolation import SessionCase
 
-from captain_barbossa import lifetime, native_history, pi_history, sessions, store, usage
-from captain_barbossa.crew import Crew
-from captain_barbossa.instructions import hook_command
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import lifetime
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.native import native_history, pi_history, usage
+from captain_barbossa.native.instructions import hook_command
 
 
 class NativeHistoryCleanupTests(unittest.TestCase):

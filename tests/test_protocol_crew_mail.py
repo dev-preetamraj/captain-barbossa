@@ -10,9 +10,11 @@ from unittest.mock import patch
 
 from home_isolation import SessionCase
 
-from captain_barbossa import protocol, protocol_state, sessions, store
-from captain_barbossa.crew import Crew
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa.coordination import protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.transport import protocol_state
 
 
 class ProtocolCrewMailTests(SessionCase):

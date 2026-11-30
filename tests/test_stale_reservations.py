@@ -6,16 +6,12 @@ import os
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import (
-    agents,
-    lifetime,
-    protocol,
-    retirement,
-    runtime,
-    sessions,
-    store,
-)
-from captain_barbossa.crew import Crew
+from captain_barbossa import lifetime
+from captain_barbossa.commands import agents
+from captain_barbossa.coordination import protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import runtime, sessions, store
+from captain_barbossa.lifecycle import retirement
 from tests.home_isolation import SessionCase
 
 

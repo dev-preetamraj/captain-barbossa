@@ -9,8 +9,9 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from captain_barbossa import cli, store
-from captain_barbossa.update_check import UPGRADE_COMMAND, check_for_update
+from captain_barbossa import cli
+from captain_barbossa.commands.update_check import UPGRADE_COMMAND, check_for_update
+from captain_barbossa.foundation import store
 
 
 class UpdateCheckTests(unittest.TestCase):
@@ -20,10 +21,10 @@ class UpdateCheckTests(unittest.TestCase):
         response.read.return_value = f'{{"info": {{"version": "{version}"}}}}'.encode()
         return response
 
-    @patch("captain_barbossa.update_check.subprocess.run")
-    @patch("captain_barbossa.update_check.questionary.confirm")
-    @patch("captain_barbossa.update_check.urllib.request.urlopen")
-    @patch("captain_barbossa.update_check.__version__", "0.15.3")
+    @patch("captain_barbossa.commands.update_check.subprocess.run")
+    @patch("captain_barbossa.commands.update_check.questionary.confirm")
+    @patch("captain_barbossa.commands.update_check.urllib.request.urlopen")
+    @patch("captain_barbossa.commands.update_check.__version__", "0.15.3")
     def test_prompts_and_upgrades_when_a_newer_release_exists(self, urlopen, confirm, run):
         urlopen.return_value = self._urlopen("0.16.0")
         confirm.return_value.ask.return_value = True
@@ -34,35 +35,35 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertNotIn("uv tool upgrade", confirm.call_args.args[0])
         run.assert_called_once_with(UPGRADE_COMMAND)
 
-    @patch("captain_barbossa.update_check.subprocess.run")
-    @patch("captain_barbossa.update_check.questionary.confirm")
-    @patch("captain_barbossa.update_check.urllib.request.urlopen")
-    @patch("captain_barbossa.update_check.__version__", "0.15.3")
+    @patch("captain_barbossa.commands.update_check.subprocess.run")
+    @patch("captain_barbossa.commands.update_check.questionary.confirm")
+    @patch("captain_barbossa.commands.update_check.urllib.request.urlopen")
+    @patch("captain_barbossa.commands.update_check.__version__", "0.15.3")
     def test_declining_the_prompt_skips_the_upgrade(self, urlopen, confirm, run):
         urlopen.return_value = self._urlopen("0.16.0")
         confirm.return_value.ask.return_value = False
         check_for_update()
         run.assert_not_called()
 
-    @patch("captain_barbossa.update_check.questionary.confirm")
-    @patch("captain_barbossa.update_check.urllib.request.urlopen")
-    @patch("captain_barbossa.update_check.__version__", "0.15.3")
+    @patch("captain_barbossa.commands.update_check.questionary.confirm")
+    @patch("captain_barbossa.commands.update_check.urllib.request.urlopen")
+    @patch("captain_barbossa.commands.update_check.__version__", "0.15.3")
     def test_up_to_date_never_prompts(self, urlopen, confirm):
         urlopen.return_value = self._urlopen("0.15.3")
         check_for_update()
         confirm.assert_not_called()
 
-    @patch("captain_barbossa.update_check.questionary.confirm")
-    @patch("captain_barbossa.update_check.urllib.request.urlopen")
-    @patch("captain_barbossa.update_check.__version__", "0.15.3")
+    @patch("captain_barbossa.commands.update_check.questionary.confirm")
+    @patch("captain_barbossa.commands.update_check.urllib.request.urlopen")
+    @patch("captain_barbossa.commands.update_check.__version__", "0.15.3")
     def test_network_failure_never_raises_or_prompts(self, urlopen, confirm):
         urlopen.side_effect = urllib.error.URLError("no network")
         check_for_update()
         confirm.assert_not_called()
 
-    @patch("captain_barbossa.update_check.questionary.confirm")
-    @patch("captain_barbossa.update_check.urllib.request.urlopen")
-    @patch("captain_barbossa.update_check.__version__", "0.15.3")
+    @patch("captain_barbossa.commands.update_check.questionary.confirm")
+    @patch("captain_barbossa.commands.update_check.urllib.request.urlopen")
+    @patch("captain_barbossa.commands.update_check.__version__", "0.15.3")
     def test_malformed_response_never_raises_or_prompts(self, urlopen, confirm):
         response = MagicMock()
         response.__enter__.return_value = response
@@ -71,10 +72,13 @@ class UpdateCheckTests(unittest.TestCase):
         check_for_update()
         confirm.assert_not_called()
 
-    @patch("captain_barbossa.update_check.subprocess.run", side_effect=FileNotFoundError("uv"))
-    @patch("captain_barbossa.update_check.questionary.confirm")
-    @patch("captain_barbossa.update_check.urllib.request.urlopen")
-    @patch("captain_barbossa.update_check.__version__", "0.15.3")
+    @patch(
+        "captain_barbossa.commands.update_check.subprocess.run",
+        side_effect=FileNotFoundError("uv"),
+    )
+    @patch("captain_barbossa.commands.update_check.questionary.confirm")
+    @patch("captain_barbossa.commands.update_check.urllib.request.urlopen")
+    @patch("captain_barbossa.commands.update_check.__version__", "0.15.3")
     def test_missing_uv_during_the_prompt_never_raises(self, urlopen, confirm, run):
         urlopen.return_value = self._urlopen("0.16.0")
         confirm.return_value.ask.return_value = True
@@ -88,7 +92,7 @@ class UpdateCommandTests(unittest.TestCase):
 
     def test_upgrades_without_a_workspace(self):
         with (
-            patch("captain_barbossa.update_check.subprocess.run") as run,
+            patch("captain_barbossa.commands.update_check.subprocess.run") as run,
             patch.object(cli, "current_pane") as pane,
         ):
             run.return_value.returncode = 0
@@ -98,14 +102,14 @@ class UpdateCommandTests(unittest.TestCase):
         run.assert_called_once_with(UPGRADE_COMMAND)
 
     def test_returns_uv_exit_code(self):
-        with patch("captain_barbossa.update_check.subprocess.run") as run:
+        with patch("captain_barbossa.commands.update_check.subprocess.run") as run:
             run.return_value.returncode = 2
             self.assertEqual(cli.main(["update"]), 2)
 
     def test_missing_uv_is_a_captain_error(self):
         with (
             patch(
-                "captain_barbossa.update_check.subprocess.run",
+                "captain_barbossa.commands.update_check.subprocess.run",
                 side_effect=FileNotFoundError("uv"),
             ),
             contextlib.redirect_stderr(io.StringIO()) as err,
@@ -117,7 +121,7 @@ class UpdateCommandTests(unittest.TestCase):
     def test_crew_may_not_update(self):
         with (
             patch.dict(os.environ, {"CAPTAIN_ROLE": "crew"}),
-            patch("captain_barbossa.update_check.subprocess.run") as run,
+            patch("captain_barbossa.commands.update_check.subprocess.run") as run,
             contextlib.redirect_stderr(io.StringIO()) as err,
         ):
             code = cli.main(["update"])
@@ -139,14 +143,14 @@ class ProtocolOwnerUpdateTests(unittest.TestCase):
     def test_update_is_refused_while_an_owner_runs_and_names_its_crew(self):
         with (
             store.lock(self.base / "owner.lock"),
-            patch("captain_barbossa.update_check.subprocess.run") as run,
+            patch("captain_barbossa.commands.update_check.subprocess.run") as run,
             contextlib.redirect_stderr(io.StringIO()) as err,
         ):
             self.assertEqual(cli.main(["update"]), 1)
         run.assert_not_called()
         self.assertIn("update-refused", err.getvalue())
         self.assertIn("jack-1", err.getvalue())
-        with patch("captain_barbossa.update_check.subprocess.run") as run:
+        with patch("captain_barbossa.commands.update_check.subprocess.run") as run:
             run.return_value.returncode = 0
             self.assertEqual(cli.main(["update"]), 0)
 

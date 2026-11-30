@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from captain_barbossa import config, sessions, store
+from captain_barbossa.foundation import config, sessions, store
 
 
 def real_home():

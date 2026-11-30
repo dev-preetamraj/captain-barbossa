@@ -8,20 +8,13 @@ from unittest.mock import patch
 
 from home_isolation import HERDR, SessionCase
 
-from captain_barbossa import (
-    agents,
-    cli,
-    config,
-    lifetime,
-    protocol,
-    protocol_owner,
-    protocol_state,
-    runtime,
-    sessions,
-    store,
-)
-from captain_barbossa.crew import Crew
-from captain_barbossa.pane import Pane
+from captain_barbossa import cli, lifetime
+from captain_barbossa.commands import agents
+from captain_barbossa.coordination import protocol, protocol_owner
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import config, runtime, sessions, store
+from captain_barbossa.native.pane import Pane
+from captain_barbossa.transport import protocol_state
 
 VERSIONS = {"codex": "codex-cli 0.172.0", "claude": "2.1.332 (Claude Code)", "pi": "0.73.0"}
 
@@ -245,7 +238,7 @@ class ProtocolCrewRecruitTests(SessionCase):
         self.assertIn("PreToolUse", launch["options"]["settings"]["hooks"])
 
     def test_pi_uses_pane_writer_and_socket_owner(self):
-        with patch("captain_barbossa.models.resolve_model", return_value="openai/gpt-test"):
+        with patch("captain_barbossa.native.models.resolve_model", return_value="openai/gpt-test"):
             crew = self.recruit("pi")
         launch = protocol_state.read_launch(crew.protocol_base)
         self.assertTrue(launch["pane_native"])

@@ -1,8 +1,8 @@
 import unittest
 import uuid
 
-from captain_barbossa.claude_protocol import Adapter
-from captain_barbossa.protocol_state import Command, ProtocolError
+from captain_barbossa.transport.claude_protocol import Adapter
+from captain_barbossa.transport.protocol_state import Command, ProtocolError
 
 NATIVE = "11111111-2222-4333-8444-555555555555"
 FIRST = "a" * 32

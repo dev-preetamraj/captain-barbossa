@@ -8,8 +8,11 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from captain_barbossa import agents, cli, config, events, launch, protocol, sessions, store
-from captain_barbossa.crew import Crew
+from captain_barbossa import cli
+from captain_barbossa.commands import agents, launch
+from captain_barbossa.coordination import events, protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import config, sessions, store
 from tests.home_isolation import SessionCase
 from tests.plugin_fixture import clear_settings, unregister
 
@@ -37,7 +40,7 @@ class PluginsAbsentTests(SessionCase):
             [
                 sys.executable,
                 "-c",
-                code + "\nimport sys; print('captain_barbossa.plugins' in sys.modules)",
+                code + "\nimport sys; print('captain_barbossa.commands.plugins' in sys.modules)",
             ],
             capture_output=True,
             text=True,

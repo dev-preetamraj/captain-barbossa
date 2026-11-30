@@ -10,17 +10,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import (
-    execution,
-    lifetime,
-    results,
-    retirement,
-    safe_read,
-    sessions,
-    store,
-    worktrees,
-)
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import lifetime
+from captain_barbossa.checkout import execution, results, worktrees
+from captain_barbossa.foundation import safe_read, sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.lifecycle import retirement
 from tests.home_isolation import SessionCase, pane_transport
 
 
@@ -162,7 +156,7 @@ class WorktreeLifecycleTests(SessionCase):
         record = worktrees.create(self.session, self.reserve()["id"])
         with self.assertRaises(CaptainError):
             worktrees.read(self.session, record["id"], deadline=time.monotonic() - 1)
-        with patch("captain_barbossa.safe_read.MAX_ENTRIES", 1):
+        with patch("captain_barbossa.foundation.safe_read.MAX_ENTRIES", 1):
             with self.assertRaises(CaptainError):
                 worktrees.validate_registration(record)
         with patch.object(worktrees, "git", side_effect=AssertionError("validation invoked Git")):

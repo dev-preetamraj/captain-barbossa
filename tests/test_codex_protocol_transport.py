@@ -3,8 +3,8 @@
 import unittest
 from types import SimpleNamespace
 
-from captain_barbossa.codex_protocol import Adapter
-from captain_barbossa.protocol_state import ProtocolError, Refused
+from captain_barbossa.transport.codex_protocol import Adapter
+from captain_barbossa.transport.protocol_state import ProtocolError, Refused
 
 
 class CodexTransportTests(unittest.TestCase):

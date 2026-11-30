@@ -15,8 +15,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from captain_barbossa import cli, do, models, processes
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import cli
+from captain_barbossa.commands import do
+from captain_barbossa.foundation import processes
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.native import models
 from tests import home_isolation  # noqa: F401
 
 SUCCESS = {

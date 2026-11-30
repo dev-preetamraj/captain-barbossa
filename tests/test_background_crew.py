@@ -15,20 +15,13 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from captain_barbossa import (
-    agents,
-    background,
-    background_state,
-    cli,
-    lifetime,
-    protocol,
-    retention,
-    runtime,
-    sessions,
-    store,
-)
-from captain_barbossa.crew import Crew
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import cli, lifetime
+from captain_barbossa.commands import agents
+from captain_barbossa.coordination import background, background_state, protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import runtime, sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.lifecycle import retention
 from tests.home_isolation import HERDR, SessionCase
 
 # A codex `exec --json` turn that finished with an answer.

@@ -10,9 +10,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import events, protocol, sessions, store
-from captain_barbossa.approval import Request, Verdict, decide
-from captain_barbossa.crew import Crew, event_status
+from captain_barbossa.coordination import events, protocol
+from captain_barbossa.coordination.crew import Crew, event_status
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.native.approval import Request, Verdict, decide
 from tests.home_isolation import SessionCase
 
 PROJECT = "/repo"

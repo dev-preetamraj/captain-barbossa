@@ -10,10 +10,13 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from captain_barbossa import agents, cli, models, runtime, sessions
-from captain_barbossa import instructions as instruction_prompts
-from captain_barbossa import pane as panes
-from captain_barbossa.pane import Pane
+from captain_barbossa import cli
+from captain_barbossa.commands import agents
+from captain_barbossa.foundation import runtime, sessions
+from captain_barbossa.native import instructions as instruction_prompts
+from captain_barbossa.native import models
+from captain_barbossa.native import pane as panes
+from captain_barbossa.native.pane import Pane
 
 # Imported for its side effect: HOME and the captain memory roots are temp directories
 # for every test in this process. tests/test_isolation.py guards it.
@@ -603,7 +606,10 @@ class InstructionTests(SessionCase):
             for name in ("captain", "jack-first"):
                 with (
                     self.subTest(supported=supported, name=name),
-                    patch("captain_barbossa.instructions.codex_stop_hooks", return_value=supported),
+                    patch(
+                        "captain_barbossa.native.instructions.codex_stop_hooks",
+                        return_value=supported,
+                    ),
                 ):
                     path = f"/tmp/{name}.jsonl"
                     args = instruction_prompts.native_args("codex", "instructions", events=path)
@@ -625,7 +631,7 @@ class InstructionTests(SessionCase):
                         self.assertIn("features.hooks=true", args)
 
     def test_codex_hook_declarations_are_identical_across_launch_identities(self):
-        with patch("captain_barbossa.instructions.codex_stop_hooks", return_value=True):
+        with patch("captain_barbossa.native.instructions.codex_stop_hooks", return_value=True):
             declarations = []
             for path in ("/one/jack-first.jsonl", "/two/will-second.jsonl"):
                 args = instruction_prompts.native_args("codex", "instructions", events=path)
@@ -637,7 +643,7 @@ class InstructionTests(SessionCase):
             self.assertIn(declarations[0][0], captain)
 
     def test_protocol_codex_runs_like_pane_crew_behind_the_same_trusted_hooks(self):
-        with patch("captain_barbossa.instructions.codex_stop_hooks", return_value=True):
+        with patch("captain_barbossa.native.instructions.codex_stop_hooks", return_value=True):
             pane = instruction_prompts.native_args("codex", "instructions", events="/e/jack.jsonl")
         options = instruction_prompts.protocol_options("codex", "instructions", "/e/jack.jsonl")
         self.assertEqual(
@@ -661,14 +667,14 @@ class InstructionTests(SessionCase):
             models.codex_stop_hooks.cache_clear()
             with (
                 self.subTest(version=version, status=status),
-                patch("captain_barbossa.models.runtime.executable", return_value="codex"),
-                patch("captain_barbossa.models.runtime.subprocess.run") as run,
+                patch("captain_barbossa.native.models.runtime.executable", return_value="codex"),
+                patch("captain_barbossa.native.models.runtime.subprocess.run") as run,
             ):
                 run.return_value.stdout = version
                 run.return_value.returncode = status
                 self.assertEqual(models.codex_stop_hooks(), expected)
         models.codex_stop_hooks.cache_clear()
-        with patch("captain_barbossa.models.runtime.executable", side_effect=OSError):
+        with patch("captain_barbossa.native.models.runtime.executable", side_effect=OSError):
             self.assertFalse(models.codex_stop_hooks())
         models.codex_stop_hooks.cache_clear()
 

@@ -6,8 +6,11 @@ import json
 import os
 from unittest.mock import patch
 
-from captain_barbossa import agents, cli, launch, models, sessions
-from captain_barbossa.store import write_json
+from captain_barbossa import cli
+from captain_barbossa.commands import agents, launch
+from captain_barbossa.foundation import sessions
+from captain_barbossa.foundation.store import write_json
+from captain_barbossa.native import models
 from tests.home_isolation import SessionCase
 
 

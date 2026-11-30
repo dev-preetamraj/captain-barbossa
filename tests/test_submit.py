@@ -5,11 +5,11 @@ from itertools import count
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import pane as panes
-from captain_barbossa import runtime
-from captain_barbossa.instructions import captain_command
-from captain_barbossa.pane import Pane
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa.foundation import runtime
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.native import pane as panes
+from captain_barbossa.native.instructions import captain_command
+from captain_barbossa.native.pane import Pane
 
 
 def codex_context_screen(draft="Ask Codex to do anything"):

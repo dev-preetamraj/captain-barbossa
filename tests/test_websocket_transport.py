@@ -9,8 +9,8 @@ import subprocess
 import time
 import unittest
 
-from captain_barbossa import store
-from captain_barbossa.websocket_transport import Transport
+from captain_barbossa.foundation import store
+from captain_barbossa.transport.websocket_transport import Transport
 
 
 class WebSocketTests(unittest.TestCase):

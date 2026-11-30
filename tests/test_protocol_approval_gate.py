@@ -12,11 +12,12 @@ from unittest.mock import patch
 
 from home_isolation import SessionCase
 
-from captain_barbossa import events, protocol, protocol_owner, sessions, store
-from captain_barbossa.approval import Verdict
-from captain_barbossa.crew import Crew
-from captain_barbossa.protocol_state import Event
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa.coordination import events, protocol, protocol_owner
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.native.approval import Verdict
+from captain_barbossa.transport.protocol_state import Event
 
 
 class ProtocolApprovalGateTests(SessionCase):

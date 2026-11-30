@@ -5,7 +5,8 @@ import stat
 import threading
 from pathlib import Path
 
-from captain_barbossa import plugins, store
+from captain_barbossa.commands import plugins
+from captain_barbossa.foundation import store
 from tests.home_isolation import SessionCase
 from tests.plugin_fixture import FakePlugin, clear_settings, register, snapshot, unregister
 

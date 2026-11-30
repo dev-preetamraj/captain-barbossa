@@ -9,8 +9,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import cli, instructions, memory, sessions, store
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import cli, memory
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.native import instructions
 from tests.home_isolation import SessionCase
 
 

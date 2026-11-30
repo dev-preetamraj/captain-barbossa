@@ -10,8 +10,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import results, retirement, sessions, store, worktrees
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa.checkout import results, worktrees
+from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.lifecycle import retirement
 from tests.home_isolation import SessionCase
 
 

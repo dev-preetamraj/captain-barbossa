@@ -21,8 +21,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config, runtime, sessions, store
-from .runtime import CaptainError
+from .foundation import config, runtime, sessions, store
+from .foundation.runtime import CaptainError
 
 
 @dataclass(frozen=True)

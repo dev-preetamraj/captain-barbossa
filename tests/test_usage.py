@@ -6,9 +6,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import config, protocol_state, usage
-from captain_barbossa.models import model_ids
-from captain_barbossa.usage import context_limit, model_for_events, usage_for_events
+from captain_barbossa.foundation import config
+from captain_barbossa.native import usage
+from captain_barbossa.native.models import model_ids
+from captain_barbossa.native.usage import context_limit, model_for_events, usage_for_events
+from captain_barbossa.transport import protocol_state
 
 
 def _dashboard(**keys):

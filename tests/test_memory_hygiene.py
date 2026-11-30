@@ -9,8 +9,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from captain_barbossa import cli
-from captain_barbossa.sessions import session
-from captain_barbossa.store import lock
+from captain_barbossa.foundation.sessions import session
+from captain_barbossa.foundation.store import lock
 
 
 class TestLockFilePermissions(unittest.TestCase):

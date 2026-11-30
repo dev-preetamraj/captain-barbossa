@@ -13,9 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import agents
-from captain_barbossa.pi_protocol import Adapter, Listener, extension
-from captain_barbossa.protocol_state import Command, ProtocolError, Refused
+from captain_barbossa.commands import agents
+from captain_barbossa.transport.pi_protocol import Adapter, Listener, extension
+from captain_barbossa.transport.protocol_state import Command, ProtocolError, Refused
 
 
 class PiProtocolTransportTests(unittest.TestCase):

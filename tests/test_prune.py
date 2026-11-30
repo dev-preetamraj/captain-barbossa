@@ -9,8 +9,11 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from captain_barbossa import cli, launch, memory, retention, runtime, sessions, store
-from captain_barbossa.runtime import CaptainError
+from captain_barbossa import cli, memory
+from captain_barbossa.commands import launch
+from captain_barbossa.foundation import runtime, sessions, store
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.lifecycle import retention
 from tests.home_isolation import HERDR, SessionCase
 
 

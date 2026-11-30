@@ -7,11 +7,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import cli, prompts, retention, sessions
-from captain_barbossa.retention import prune_sessions
-from captain_barbossa.runtime import CaptainError
-from captain_barbossa.sessions import all_sessions, session
-from captain_barbossa.store import write_json
+from captain_barbossa import cli
+from captain_barbossa.foundation import sessions
+from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.foundation.sessions import all_sessions, session
+from captain_barbossa.foundation.store import write_json
+from captain_barbossa.lifecycle import retention
+from captain_barbossa.lifecycle.retention import prune_sessions
+from captain_barbossa.workspace import prompts
 
 PANE = {"workspace_id": "w1", "tab_id": "w1:t1", "pane_id": "w1:p1"}
 

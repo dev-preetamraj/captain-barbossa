@@ -11,11 +11,14 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from captain_barbossa import agents, cli, config, launch, models, runtime, sessions, store
-from captain_barbossa import instructions as instruction_prompts
-from captain_barbossa import pane as panes
-from captain_barbossa.crew import Crew
-from captain_barbossa.pane import Pane
+from captain_barbossa import cli
+from captain_barbossa.commands import agents, launch
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import config, runtime, sessions, store
+from captain_barbossa.native import instructions as instruction_prompts
+from captain_barbossa.native import models
+from captain_barbossa.native import pane as panes
+from captain_barbossa.native.pane import Pane
 
 # Imported for its side effect: HOME and the captain memory roots are temp directories
 # for every test in this process. tests/test_isolation.py guards it.
@@ -62,7 +65,8 @@ class RecruitTests(SessionCase):
         return cli.parser().parse_args(["--session", self.meta["id"], *args])
 
     def test_legacy_shared_recruitment_stays_unmanaged_without_migration(self):
-        from captain_barbossa import lifetime, native_history
+        from captain_barbossa import lifetime
+        from captain_barbossa.native import native_history
 
         args = self.args(
             "crew",
@@ -112,7 +116,7 @@ class RecruitTests(SessionCase):
         self.assertEqual(store.read_json(self.directory / "session.json")["crew"], {})
 
     def test_failed_worktree_creation_keeps_identity_but_releases_crew_name(self):
-        from captain_barbossa import worktrees
+        from captain_barbossa.checkout import worktrees
 
         current = sessions.Session(self.directory, self.meta)
         crew = Crew(
@@ -142,7 +146,7 @@ class RecruitTests(SessionCase):
         herdr.assert_not_called()
 
     def test_interrupted_foreground_recruit_stays_on_the_roster_until_dismissed(self):
-        from captain_barbossa import protocol
+        from captain_barbossa.coordination import protocol
 
         def recruit(module, name):
             args = self.args(
@@ -248,7 +252,7 @@ class RecruitTests(SessionCase):
                 patch.object(os, "execvpe") as execute,
                 patch.object(sys.stdin, "isatty", return_value=True),
                 patch(
-                    "captain_barbossa.prompts.questionary.select",
+                    "captain_barbossa.workspace.prompts.questionary.select",
                     **{"return_value.unsafe_ask.return_value": provider},
                 ) as ask,
             ):
@@ -258,7 +262,7 @@ class RecruitTests(SessionCase):
         with (
             patch.object(sys.stdin, "isatty", return_value=True),
             patch(
-                "captain_barbossa.prompts.questionary.select",
+                "captain_barbossa.workspace.prompts.questionary.select",
                 **{"return_value.unsafe_ask.return_value": None},
             ),
             patch.object(runtime, "herdr") as api,
@@ -285,7 +289,7 @@ class RecruitTests(SessionCase):
             with (
                 patch.object(sys.stdin, "isatty", return_value=True),
                 patch(
-                    "captain_barbossa.prompts.questionary.select",
+                    "captain_barbossa.workspace.prompts.questionary.select",
                     **{"return_value.unsafe_ask.side_effect": answers},
                 ),
                 patch.object(runtime, "herdr") as api,
@@ -368,7 +372,7 @@ class RecruitTests(SessionCase):
                     patch.object(agents, "executable", return_value=f"/bin/{provider}"),
                     patch.object(sys.stdin, "isatty", return_value=True),
                     patch(
-                        "captain_barbossa.prompts.questionary.select",
+                        "captain_barbossa.workspace.prompts.questionary.select",
                         **{
                             "return_value.unsafe_ask.side_effect": [provider, placement]
                             + (["vertical", "w1:p1"] if placement == "pane" else [])
@@ -478,7 +482,7 @@ class RecruitTests(SessionCase):
                         instruction_prompts, "agent_instructions", return_value=instructions
                     ),
                     patch(
-                        "captain_barbossa.native_history.prepare",
+                        "captain_barbossa.native.native_history.prepare",
                         return_value={"argv": ["--session-id", "owned-native-session"], "env": {}},
                     ),
                 ):

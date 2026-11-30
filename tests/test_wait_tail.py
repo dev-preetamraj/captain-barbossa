@@ -7,8 +7,11 @@ import os
 import unittest
 from unittest.mock import patch
 
-from captain_barbossa import agents, cli, config, protocol, runtime, sessions, store
-from captain_barbossa.crew import Crew
+from captain_barbossa import cli
+from captain_barbossa.commands import agents
+from captain_barbossa.coordination import protocol
+from captain_barbossa.coordination.crew import Crew
+from captain_barbossa.foundation import config, runtime, sessions, store
 
 # Imported for its side effect: HOME and the captain memory roots are temp directories
 # for every test in this process. tests/test_isolation.py guards it.

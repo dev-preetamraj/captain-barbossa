@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa import instructions, pi_history
+from captain_barbossa.native import instructions, pi_history
 from tests.home_isolation import SessionCase
 
 
@@ -37,7 +37,9 @@ class CrewLaunchPermissionTests(SessionCase):
         for supported in (False, True):
             with (
                 self.subTest(supported=supported),
-                patch("captain_barbossa.instructions.codex_stop_hooks", return_value=supported),
+                patch(
+                    "captain_barbossa.native.instructions.codex_stop_hooks", return_value=supported
+                ),
             ):
                 crew = instructions.native_args("codex", "x", events="/tmp/jack-first.jsonl")
                 self.assertIn("check_for_update_on_startup=false", crew)
@@ -46,13 +48,13 @@ class CrewLaunchPermissionTests(SessionCase):
                 self.assertNotIn("check_for_update_on_startup=false", captain)
 
     def test_codex_registers_four_identical_hooks_only_above_the_floor(self):
-        with patch("captain_barbossa.instructions.codex_stop_hooks", return_value=True):
+        with patch("captain_barbossa.native.instructions.codex_stop_hooks", return_value=True):
             hooks = codex_hooks(
                 instructions.native_args("codex", "x", events="/tmp/jack-first.jsonl")
             )
         self.assertEqual(set(hooks), {"SessionStart", "Stop", "PreToolUse", "PermissionRequest"})
         self.assertEqual(len(set(hooks.values())), 1)
-        with patch("captain_barbossa.instructions.codex_stop_hooks", return_value=False):
+        with patch("captain_barbossa.native.instructions.codex_stop_hooks", return_value=False):
             hooks = codex_hooks(
                 instructions.native_args("codex", "x", events="/tmp/jack-first.jsonl")
             )
