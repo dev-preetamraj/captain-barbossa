@@ -2,12 +2,11 @@
 
 import os
 import re
-import subprocess
 import time
 from pathlib import Path
 
 from .. import lifetime
-from ..foundation import safe_read, sessions, store
+from ..foundation import processes, safe_read, sessions, store
 from ..foundation.runtime import CaptainError
 
 
@@ -39,19 +38,16 @@ def durable(path, value):
 
 def git(root, *args):
     """Run local Git with no inherited Git environment, hooks or network."""
-    env = safe_read.git_environment()
     command = safe_read.git_command(safe_read.GIT)
     try:
-        result = subprocess.run(
+        result = processes.capture(
+            root,
             [*command, *map(str, args)],
-            cwd=root,
-            env=env,
-            input=b"",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
             timeout=60,
+            text=False,
+            env=safe_read.git_environment(),
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, CaptainError) as exc:
         raise CaptainError(f"Worktree Git failed: {exc}") from exc
     if result.returncode:
         raise CaptainError(f"Worktree Git failed: {result.stderr.decode(errors='replace').strip()}")

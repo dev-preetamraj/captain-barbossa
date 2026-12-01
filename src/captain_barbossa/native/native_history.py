@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 
 from .. import lifetime
-from ..foundation import store
+from ..foundation import processes, store
 from ..foundation.runtime import CaptainError
 from . import pi_history, usage
 from .history_manifest import plain, read_manifest
@@ -414,15 +414,11 @@ def cleanup(crew):
             elif grok_command:
                 session_id = record["session_ids"][0]
                 if session_id not in record["deleted_ids"]:
-                    result = subprocess.run(
+                    result = processes.capture(
+                        record["execution_root"],
                         grok_command,
-                        cwd=record["execution_root"],
-                        env={**os.environ, **record["grok_environment"]},
-                        stdin=subprocess.DEVNULL,
-                        capture_output=True,
-                        text=True,
                         timeout=30,
-                        check=False,
+                        env={**os.environ, **record["grok_environment"]},
                     )
                     if result.returncode:
                         record.update(state="pending", reason="native-delete-result-unconfirmed")
@@ -446,13 +442,11 @@ def cleanup(crew):
                 for session_id in record["session_ids"]:
                     if session_id in record["deleted_ids"]:
                         continue
-                    result = subprocess.run(
+                    result = processes.capture(
+                        None,
                         [record["binary"], "delete", session_id, "--force"],
-                        env={**os.environ, "CODEX_HOME": record["native_root"]},
-                        capture_output=True,
-                        text=True,
                         timeout=30,
-                        check=False,
+                        env={**os.environ, "CODEX_HOME": record["native_root"]},
                     )
                     if result.returncode:
                         raise CaptainError("Native Codex deletion failed; retry required.")
@@ -488,10 +482,11 @@ def cleanup(crew):
                 record.update(
                     state="unsupported", reason="native-root-and-fork-coverage-unverified"
                 )
-        except subprocess.TimeoutExpired:
-            record.update(state="pending", reason="native-delete-timeout-unconfirmed")
-        except (CaptainError, OSError, subprocess.SubprocessError) as exc:
-            record.update(state="partial", reason=str(exc))
+        except (CaptainError, OSError) as exc:
+            if isinstance(exc.__cause__, subprocess.TimeoutExpired):
+                record.update(state="pending", reason="native-delete-timeout-unconfirmed")
+            else:
+                record.update(state="partial", reason=str(exc))
         store.write_json(path, record)
         return record
 

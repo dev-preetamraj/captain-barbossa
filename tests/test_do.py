@@ -460,6 +460,21 @@ class DoTests(unittest.TestCase):
         self.assertIn("out\ufffd", entry["output"])
         self.assertIn("err\ufffd", entry["output"])
 
+    def test_capture_missing_cwd_reports_the_directory_error(self):
+        missing = self.project / "missing-directory"
+        with self.assertRaises(CaptainError) as raised:
+            processes.capture(missing, [sys.executable, "-c", "pass"])
+        self.assertIn(str(missing), str(raised.exception))
+        self.assertNotIn("is not installed", str(raised.exception))
+
+    def test_capture_missing_binary_reports_not_installed(self):
+        binary = self.project / "missing-binary"
+        for command in (binary, str(binary)):
+            with self.subTest(command=command):
+                with self.assertRaises(CaptainError) as raised:
+                    processes.capture(self.project, [command])
+                self.assertEqual(str(raised.exception), f"{binary} is not installed.")
+
     def test_binary_capture_keeps_invalid_bytes(self):
         done = processes.capture(
             self.project,
