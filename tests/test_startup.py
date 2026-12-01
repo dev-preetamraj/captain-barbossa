@@ -2,9 +2,14 @@
 
 import contextlib
 import io
+import json
 import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from itertools import count, repeat
+from pathlib import Path
 from unittest.mock import patch
 
 from captain_barbossa import cli
@@ -471,6 +476,58 @@ class StartupTests(SessionCase):
         sent = [call.args[:2] for call in calls.call_args_list]
         self.assertEqual(sent.count(("agent", "prompt")), 1)
         self.assertNotIn(("agent", "send-keys"), sent)
+
+
+class ModuleEntryHookTests(unittest.TestCase):
+    """Native hooks fire per event, so `-m captain_barbossa hook` must not import the CLI."""
+
+    PROBE = (
+        "import runpy, sys\n"
+        "sys.argv = ['captain_barbossa', *sys.argv[1:]]\n"
+        "try:\n"
+        "    runpy.run_module('captain_barbossa', run_name='__main__')\n"
+        "except SystemExit as exit:\n"
+        "    code = exit.code\n"
+        "print('cli-imported' if 'captain_barbossa.cli' in sys.modules else 'cli-skipped')\n"
+        "sys.exit(code)\n"
+    )
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.events = root / "events" / "captain.jsonl"
+        self.events.parent.mkdir()
+        self.env = {**os.environ, "HOME": str(root)}
+
+    def run_entry(self, *argv, stdin=""):
+        return subprocess.run(
+            [sys.executable, "-c", self.PROBE, *argv],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            env=self.env,
+            timeout=60,
+        )
+
+    def test_a_hook_with_json_in_its_arguments_skips_the_cli(self):
+        result = self.run_entry("hook", str(self.events), json.dumps({"event": "from-args"}))
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "cli-skipped"))
+        self.assertEqual(json.loads(self.events.read_text())["event"], "from-args")
+
+    def test_a_hook_with_json_on_stdin_skips_the_cli(self):
+        result = self.run_entry("hook", str(self.events), stdin=json.dumps({"event": "stdin"}))
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "cli-skipped"))
+        self.assertEqual(json.loads(self.events.read_text())["event"], "stdin")
+
+    def test_a_hook_with_invalid_json_still_fails(self):
+        result = self.run_entry("hook", str(self.events), "{")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("JSONDecodeError", result.stderr)
+        self.assertFalse(self.events.exists())
+
+    def test_other_invocations_still_dispatch_through_the_cli(self):
+        result = self.run_entry("--version")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("cli-imported", result.stdout)
 
 
 if __name__ == "__main__":
