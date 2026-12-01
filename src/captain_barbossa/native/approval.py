@@ -142,6 +142,10 @@ GIT_LOSS = {
     "apply", "pull", "worktree",
 }  # fmt: skip
 GIT_DESTRUCTIVE = GIT_HISTORY | GIT_LOSS | {"push"}
+APPLY_NO_WRITE = {"--check", "--stat", "--numstat", "--summary"}
+APPLY_FLAGS = APPLY_NO_WRITE | {"--cached", "-R", "--reverse", "-v", "--verbose", "-q", "--quiet"}
+STAGED = {"--staged", "-S"}
+RESTORE_STAGED_FLAGS = STAGED | {"-q", "--quiet"}
 FORCE_PUSH = {"-f", "--force", "--force-with-lease", "--force-if-includes", "--mirror", "-d"}
 FORCE_PUSH |= {"--delete", "--prune"}
 OUTWARD = {
@@ -367,6 +371,66 @@ def command_text(request):
 def _flagged(text):
     """Flag unclassified shell or a recipe that names a risky or captain command word
     anywhere in its text, or an interpreter payload's delete/write/network API."""
+    rest, code = _git_commands(text)
+    return _flagged_words(rest) or (Decision(code) if code else None)
+
+
+def _git_commands(text):
+    """(text without the git commands _git can judge, the first one's flag code); text unchanged
+    if none, or if a shell, interpreter or wrapper may run what git printed."""
+    tokens = None if _expands(text) else _lex(text)
+    rest, code, judged = [], None, False
+    for words, redirects in (_segments(tokens) if tokens else None) or ():
+        rest.extend(target for _, target in redirects)
+        verdict = _git_invocation(words)
+        if verdict is None:
+            if _runs_code(words):
+                return text, None
+            rest.extend([*words, ";"])
+            continue
+        flag, configs = verdict
+        judged = True
+        rest.extend([*configs, ";"])
+        code = code or flag
+    return (" ".join(rest), code) if judged else (text, None)
+
+
+def _runs_code(words):
+    """A shell, interpreter, wrapper, env-prefixed or path-run command, which may run what
+    git printed."""
+    if not words:
+        return False
+    verb = posixpath.basename(words[0])
+    return (
+        verb in SHELLS | WRAPPERS | INTERPRETERS
+        or "/" in words[0]
+        or bool(re.fullmatch(r"python3\.\d+", verb))
+        or ("=" in words[0] and not words[0].startswith(("-", "=")))
+    )
+
+
+def _git_invocation(words):
+    """(flag code or None, -c values) for `git [-c X] [--no-pager] SUB ...` _git classifies,
+    else None. Any other global may point git at another repository."""
+    if words[:1] != ["git"]:
+        return None
+    args, configs = words[1:], []
+    while args and args[0] in ("-c", "--no-pager"):
+        if args[0] == "-c":
+            configs.extend(args[1:2])
+            args = args[1:]
+        args = args[1:]
+    if args[:1] in (["apply"], ["restore"]):
+        return None
+    use = _git(args)
+    if use.code in FLAGGED:
+        return use.code, configs
+    if use.code or use.deletes or use.overwrites:
+        return None
+    return None, configs
+
+
+def _flagged_words(text):
     paths = re.split(WORD_BREAKS, text)
     names = {posixpath.basename(word) for word in paths}
     if re.search(r"-m\s+captain_barbossa|captain_barbossa\.", text) or any(
@@ -446,11 +510,8 @@ def _decide_text(request, text):
         text = rest
     if _expands(text):
         return _unsupported(request, text)
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
+    tokens = _lex(text)
+    if tokens is None:
         return Decision("unparsed")
     segments = _segments(tokens)
     if segments is None:
@@ -489,6 +550,17 @@ def _decide_text(request, text):
     return _judge(request, uses)
 
 
+def _lex(text):
+    """Shell words and operators, or None if the text does not lex. `#` is never a comment:
+    shlex would start one mid-word, where the shell does not."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
 TRUNCATING = {">", ">|", "&>", ">&"}
 # Heredoc bodies are data, not commands; a `>` inside one is no redirection.
 HEREDOC_BODY = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)", re.S)
@@ -522,7 +594,7 @@ def _unlexed_writes(text):
     """Write destinations named in text the full lexer refused (plus "cd" when the directory
     may change), or None when even this loose split fails."""
     lexer = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
-    lexer.whitespace, lexer.whitespace_split = " \t\r", True
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
     try:
         tokens = list(lexer)
     except ValueError:
@@ -855,6 +927,10 @@ def _git(args):
     if sub == "reset":
         hard = any(arg in ("--hard", "--merge", "--keep") for arg in rest)
         return _Use("flagged-loss" if hard else "flagged-history")
+    if sub == "apply" and (use := _git_apply(rest)):
+        return use
+    if sub == "restore" and (use := _git_restore(rest)):
+        return use
     if sub in ("checkout", "restore") and "--" in rest:
         # The pathspec form rewrites the named paths whole, discarding a claimed file's changes.
         index = rest.index("--")
@@ -879,6 +955,27 @@ def _git(args):
     if sub == "commit":
         return _git_commit(rest)
     return _Use("unknown-command")
+
+
+def _git_apply(args):
+    """git apply that only checks a patch or only updates the index, else None."""
+    split = args.index("--") if "--" in args else len(args)
+    options = {arg for arg in args[:split] if arg.startswith("-") and arg != "-"}
+    if options - APPLY_FLAGS or not options & (APPLY_NO_WRITE | {"--cached"}):
+        return None
+    if options & APPLY_NO_WRITE:
+        return _Use(action="read")
+    return _Use(action="commit", writes=(".",))
+
+
+def _git_restore(args):
+    """git restore --staged, which only updates the index, else None."""
+    split = args.index("--") if "--" in args else len(args)
+    options = {arg for arg in args[:split] if arg.startswith("-") and arg != "-"}
+    if options - RESTORE_STAGED_FLAGS or not options & STAGED:
+        return None
+    operands = [arg for arg in args[:split] if arg not in options] + args[split + 1 :]
+    return _Use(action="commit", writes=tuple(operands) or (".",))
 
 
 def _git_move(sub, args):

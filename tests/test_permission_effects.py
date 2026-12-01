@@ -49,6 +49,61 @@ class EffectClassTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(shell(command, actions=("edit", "commit")).code, code)
 
+    def test_unlexed_git_is_judged_by_its_subcommand_not_its_arguments(self):
+        message = "git commit -q -m 'fix: replace invalid bytes in captured command output'"
+        for command in (
+            message,
+            "git add src/captain_barbossa/checkout/worktrees.py",
+            "git --no-pager -c user.name=x add src/a.py",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    shell(f"cd repo && {command}", actions=("edit", "commit")).code,
+                    "unsupported-syntax",
+                )
+
+    def test_index_only_git_apply_and_restore_are_not_loss(self):
+        for command, code in (
+            ("git restore --staged src/a.py", "granted"),
+            ("git restore -S -- src/a.py", "granted"),
+            ("git restore --staged other.py", "outside-grant"),
+            ("git apply --check x.patch", "granted"),
+            ("git apply --stat --cached x.patch", "granted"),
+            ("git apply --cached x.patch", "outside-grant"),
+            ("git apply --cached --index x.patch", "flagged-loss"),
+            ("git restore --staged --worktree src/a.py", "flagged-loss"),
+            ("git restore -W --staged src/a.py", "flagged-loss"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(shell(command, actions=("edit", "commit")).code, code)
+
+    def test_risky_git_stays_flagged_alone_or_after_cd(self):
+        for command, code in (
+            ("git checkout -- f", "flagged-loss"),
+            ("git restore f", "flagged-loss"),
+            ("git apply f", "flagged-loss"),
+            ("bash -c 'git reset --hard'", "flagged-loss"),
+            ("git -c core.pager='rm -rf x' log", "flagged-loss"),
+            ("git submodule foreach 'git reset --hard'", "flagged-loss"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(shell(f"cd x && {command}").code, code)
+
+    def test_git_output_run_hidden_or_other_repo_index_writes_stay_flagged(self):
+        for command, code in (
+            ("git log -1 --format='rm -rf src' | sh", "flagged-loss"),
+            ("env true; git status x#; git reset --hard", "flagged-loss"),
+            ("git status x#; git reset --hard", "flagged-loss"),
+            ("cd x && git status x#; git reset --hard", "flagged-loss"),
+            ("git -C /other apply --cached x.patch", "flagged-loss"),
+            ("git --git-dir=/o/.git --work-tree=/o restore --staged .", "flagged-loss"),
+            ("cd /other && git restore --staged .", "flagged-boundary"),
+            ("cd x && git restore --staged src/a.py", "flagged-loss"),
+            ("cd x && git log -1 --format='rm -rf src' > r.sh; ./r.sh", "flagged-loss"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(shell(command, actions=("edit", "commit")).code, code)
+
     def test_local_reads_builds_and_tests_stay_quiet(self):
         for command in ("npm test", "cargo build", "kubectl get pods", "pip list"):
             with self.subTest(command=command):
@@ -131,6 +186,9 @@ class EffectClassTests(unittest.TestCase):
         heredoc = "python3 - <<'EOF'\nif a > b: print(a)\nEOF"
         self.assertEqual(shell(heredoc).code, "unsupported-syntax")
         self.assertEqual(shell("echo $X > /dev/null", actions=()).code, "unsupported-syntax")
+
+    def test_unlexable_shell_mid_word_hash_hides_no_write_target(self):
+        self.assertEqual(shell("echo $X x#; echo y > other.py").code, "outside-grant")
 
 
 class DeletionTests(unittest.TestCase):
