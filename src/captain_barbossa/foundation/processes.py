@@ -62,6 +62,7 @@ def capture(root, command, timeout=TIMEOUT, *, text=True):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=text,
+            errors="replace" if text else None,
             stdin=subprocess.DEVNULL,
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
             start_new_session=True,

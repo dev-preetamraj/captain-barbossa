@@ -450,6 +450,24 @@ class DoTests(unittest.TestCase):
         self.assertEqual((entry["action"], entry["exit"]), ("run", 0))
         self.assertIn("ran the suite", entry["output"])
 
+    def test_run_with_invalid_utf8_output_records_replacement_text(self):
+        (self.project / "Makefile").write_text(
+            "test:\n\t@printf 'out\\377\\n'; printf 'err\\376\\n' >&2\n", encoding="utf-8"
+        )
+        self.run_do("run", target="test")
+        (entry,) = self.recorded()
+        self.assertEqual((entry["action"], entry["exit"]), ("run", 0))
+        self.assertIn("out\ufffd", entry["output"])
+        self.assertIn("err\ufffd", entry["output"])
+
+    def test_binary_capture_keeps_invalid_bytes(self):
+        done = processes.capture(
+            self.project,
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'raw\\xff')"],
+            text=False,
+        )
+        self.assertEqual(done.stdout, b"raw\xff")
+
     def test_a_timed_out_command_terminates_then_kills_its_process_group(self):
         pid_path = self.root / "descendant.pid"
         term_path = self.root / "descendant.terminated"
