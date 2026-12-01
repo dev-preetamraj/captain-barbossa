@@ -1,5 +1,6 @@
 """Incarnation-scoped native history ownership and conservative, retryable cleanup."""
 
+import copy
 import hashlib
 import json
 import os
@@ -256,12 +257,14 @@ def observe(crew, event):
     with store.lock(path.parent / "history.lock"):
         # Malformed evidence raises before anything rewrites it.
         record = read_manifest(path)
+        before = copy.deepcopy(record)
         try:
             _validate(record)
             _observe(record, event)
         except (CaptainError, OSError) as exc:
             record.update(ambiguous=True, state="partial", reason=str(exc))
-        store.write_json(path, record)
+        if record != before:
+            store.write_json(path, record)
 
 
 def _unlink(path):

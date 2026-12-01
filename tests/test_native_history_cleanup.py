@@ -188,6 +188,29 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         binary.write_text("#!/bin/sh\nexit 0\n")
         self.assertEqual(native_history.cleanup(self.crew)["state"], "complete")
 
+    def test_ignored_and_repeated_session_starts_leave_the_manifest_in_place(self):
+        self.prepare()
+        identity = self.observe()
+        manifest = native_history._path(self.crew)
+        before = (manifest.stat().st_ino, manifest.read_bytes())
+        self.observe(identity)
+        self.observe(identity, hook_event_name="Stop")
+        self.observe(identity, incarnation_id=uuid.uuid4().hex)
+        self.assertEqual((manifest.stat().st_ino, manifest.read_bytes()), before)
+
+    def test_new_identity_transcript_and_ambiguity_are_persisted(self):
+        self.prepare()
+        identity = self.observe()
+        self.assertEqual(self.record()["session_ids"], [identity])
+        transcript = self.home / ".codex" / "sessions" / f"rollout-{identity}.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text("{}\n")
+        self.observe(identity, transcript_path=str(transcript))
+        self.assertEqual(self.record()["transcripts"], [str(transcript)])
+        self.assertFalse(self.record()["ambiguous"])
+        self.observe(source="resume")
+        self.assertTrue(self.record()["ambiguous"])
+
     def test_resumed_or_changed_identity_is_not_owned(self):
         self.prepare()
         self.observe(source="resume")
