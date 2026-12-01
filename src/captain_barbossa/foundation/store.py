@@ -192,6 +192,9 @@ def write_json(path, data):
     write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
+OWNER_LOCK_TIMEOUT = 0.5
+
+
 @contextmanager
 def lock(path, timeout=None):
     """Hold the file lock; with a timeout, raise rather than wait past it."""

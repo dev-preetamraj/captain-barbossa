@@ -147,13 +147,13 @@ def in_range(value, what, least=None, below=None, where=""):
 
 def number(*names, kind=float, below=None):
     """The number at names, refused when it is out of range, naming the file that set it."""
-    path = source(*names)
-    return in_range(
-        lookup(*names, kind=kind),
-        f"[{names[0]}] {'.'.join(names[1:])}",
-        below=below,
-        where=f" from {path}" if path else "",
-    )
+    value = lookup(*names, kind=kind)
+    what = f"[{names[0]}] {'.'.join(names[1:])}"
+    try:
+        return in_range(value, what, below=below)
+    except CaptainError:
+        path = source(*names)
+        return in_range(value, what, below=below, where=f" from {path}" if path else "")
 
 
 def template():

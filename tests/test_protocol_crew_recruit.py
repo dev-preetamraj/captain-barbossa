@@ -4,15 +4,17 @@ import contextlib
 import io
 import json
 import os
+import signal
 from unittest.mock import patch
 
 from home_isolation import HERDR, SessionCase
+from stubborn_process import alive, stubborn, wait_for_exit
 
 from captain_barbossa import cli, lifetime
 from captain_barbossa.commands import agents
 from captain_barbossa.coordination import protocol, protocol_owner
 from captain_barbossa.coordination.crew import Crew
-from captain_barbossa.foundation import config, runtime, sessions, store
+from captain_barbossa.foundation import config, processes, runtime, sessions, store
 from captain_barbossa.native.pane import Pane
 from captain_barbossa.transport import protocol_state
 
@@ -247,6 +249,26 @@ class ProtocolCrewRecruitTests(SessionCase):
         script = (self.directory / "crew-jack.sh").read_text()
         self.assertIn("captain_barbossa.lifetime", script)
         self.assertNotIn("protocol_view", script)
+
+    def test_timed_out_version_probe_reaps_a_term_ignoring_descendant(self):
+        binary, evidence = self.root / "codex", self.root / "pids.json"
+        stubborn(binary, evidence)
+        capture = processes.capture
+        with (
+            patch.object(processes, "GROUP_TERMINATE_TIMEOUT", 0.1),
+            patch.object(
+                processes,
+                "capture",
+                side_effect=lambda root, command, **kwargs: capture(
+                    root, command, **{**kwargs, "timeout": 2}
+                ),
+            ),
+            self.assertRaisesRegex(runtime.CaptainError, r"\[protocol-version\].*exceeded"),
+        ):
+            agents.native_version(str(binary))
+        pids = json.loads(evidence.read_text())[:2]
+        self.addCleanup(lambda: [os.kill(pid, signal.SIGKILL) for pid in pids if alive(pid)])
+        self.assertFalse(wait_for_exit(pids))
 
     def test_pane_transport_switch_falls_back(self):
         with patch.object(config, "text", return_value="pane"):

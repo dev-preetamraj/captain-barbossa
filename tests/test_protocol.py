@@ -607,6 +607,35 @@ class ProtocolTests(SessionCase):
         ring.assert_not_called()
         self.assertEqual(len(self.saved()["messages"]), 2)
 
+    def test_an_unchanged_checkpoint_leaves_protocol_json_untouched(self):
+        path = self.directory / "protocol.json"
+        before = (path.stat().st_ino, path.stat().st_mtime_ns)
+        with protocol.checkpoint(self.directory) as state:
+            self.assertTrue(protocol.active(state, self.crew)["paths"])
+        after = path.stat()
+        self.assertEqual(before, (after.st_ino, after.st_mtime_ns))
+
+    def test_a_nested_change_in_a_checkpoint_is_persisted(self):
+        with protocol.checkpoint(self.directory) as state:
+            protocol.active(state, self.crew)["paths"].append("docs")
+        self.assertIn("docs", self.saved()["paths"])
+
+    def test_a_checkpoint_creates_missing_state(self):
+        directory = self.root / "fresh"
+        with protocol.checkpoint(directory):
+            pass
+        self.assertEqual(
+            store.read_json(directory / "protocol.json"), {"active": {}, "assignments": {}}
+        )
+
+    def test_a_failed_checkpoint_writes_nothing(self):
+        path = self.directory / "protocol.json"
+        before = path.read_bytes()
+        with self.assertRaises(RuntimeError), protocol.checkpoint(self.directory) as state:
+            state["active"].clear()
+            raise RuntimeError
+        self.assertEqual(path.read_bytes(), before)
+
     def test_stale_assignment_incarnation_and_foreign_actor_are_refused(self):
         for assignment, incarnation in (("old", "first"), (self.assignment["id"], "old")):
             with self.subTest(assignment=assignment, incarnation=incarnation):

@@ -129,6 +129,19 @@ class ProtocolCrewMailTests(SessionCase):
         self.assertIsNone(later["delivery_id"])
         self.assertNotEqual(protocol.active_assignment(self.crew)["state"], "done")
 
+    def test_unreadable_owner_state_leaves_mail_untouched_until_it_recovers(self):
+        with self.live():
+            message = self.deliver()
+            protocol.relay(self.crew)
+            self.evidence("consumed", self.mail(message)["command"])
+            path = protocol.mail_dir(self.crew.session.directory, "jack") / f"{message}.json"
+            before = path.read_bytes()
+            with patch.object(protocol_state, "status", side_effect=CaptainError("unreadable")):
+                protocol.relay(self.crew)
+            self.assertEqual(path.read_bytes(), before)
+            protocol.relay(self.crew)
+        self.assertEqual(self.mail(message)["state"], "read")
+
     def test_wait_reads_no_herdr_for_a_protocol_crew(self):
         with self.live(), patch.object(protocol, "herdr_status") as herdr:
             started = time.monotonic()

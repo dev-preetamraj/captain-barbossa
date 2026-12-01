@@ -7,6 +7,7 @@ from pathlib import Path
 
 from captain_barbossa.commands import plugins
 from captain_barbossa.foundation import store
+from captain_barbossa.foundation.runtime import CaptainError
 from tests.home_isolation import SessionCase
 from tests.plugin_fixture import FakePlugin, clear_settings, register, snapshot, unregister
 
@@ -106,6 +107,21 @@ class MirrorPublicationTests(SessionCase):
                     plugins.sync("example")
                 self.assertEqual(caught.exception.code, "invalid_context_budget")
                 self.assertEqual(plugins.pointer("example")["generation"], generation)
+
+    def test_removing_an_inline_table_registration_is_refused_before_any_change(self):
+        plugins.sync("example")
+        settings = Path.home() / ".captain" / "settings.toml"
+        settings.write_text(
+            f'plugins = {{ example = {{ command = "{self.plugin.path}", required = false }} }}\n',
+            encoding="utf-8",
+        )
+        clear_settings()
+        before = settings.read_bytes()
+        artifacts = sorted(path.name for path in self.mirror.rglob("*"))
+        with self.assertRaisesRegex(CaptainError, "by hand"):
+            plugins.remove("example")
+        self.assertEqual(settings.read_bytes(), before)
+        self.assertEqual(sorted(path.name for path in self.mirror.rglob("*")), artifacts)
 
     def test_a_missed_deadline_is_a_timeout_failure(self):
         current = plugins.sync("example")

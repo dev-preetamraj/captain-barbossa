@@ -3,7 +3,6 @@
 import json
 import re
 import shlex
-import subprocess
 import sys
 from itertools import cycle
 from pathlib import Path
@@ -13,7 +12,7 @@ from .. import lifetime
 from ..checkout import execution, results, worktrees
 from ..coordination import background, background_state, protocol, protocol_owner
 from ..coordination.crew import Crew, CrewState
-from ..foundation import config, runtime
+from ..foundation import config, processes, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, check_text, executable
 from ..foundation.sessions import agent_name, crew_meta, is_durable, read_session, session
 from ..foundation.store import (
@@ -806,10 +805,8 @@ def protocol_transport(provider, managed):
 
 def native_version(binary):
     try:
-        found = subprocess.run(
-            [binary, "--version"], capture_output=True, text=True, timeout=30, check=False
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
+        found = processes.capture(None, [binary, "--version"], timeout=30)
+    except (OSError, CaptainError) as exc:
         raise CaptainError(f"[protocol-version] {binary} --version failed: {exc}") from exc
     return found.stdout.strip()
 

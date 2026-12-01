@@ -261,7 +261,9 @@ def run(base):
     base = Path(base)
     with ExitStack() as stack:
         try:
-            stack.enter_context(store.lock(paths(base)["owner_lock"], timeout=0))
+            stack.enter_context(
+                store.lock(paths(base)["owner_lock"], timeout=store.OWNER_LOCK_TIMEOUT)
+            )
         except CaptainError:
             return  # another owner holds this launch
         launch = _claim(base)

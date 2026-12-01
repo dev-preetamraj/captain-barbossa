@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from captain_barbossa import protocol_view
 from captain_barbossa.coordination import protocol_owner
+from captain_barbossa.foundation import store
 from captain_barbossa.transport import protocol_state
 from captain_barbossa.transport.protocol_state import Event
 
@@ -38,6 +39,7 @@ class CodexTuiAttachTests(unittest.TestCase):
         }
         out = io.StringIO()
         with (
+            store.lock(protocol_state.paths(self.base)["owner_lock"]),
             patch.object(
                 protocol_view, "read_launch", side_effect=[launch, {**launch, "tui_ready": True}]
             ),
@@ -57,6 +59,22 @@ class CodexTuiAttachTests(unittest.TestCase):
                     "thread",
                 ],
             )
+
+    def test_a_lost_owner_ends_the_wait_without_attaching(self):
+        protocol_state.write_launch(
+            self.base,
+            {**self.owner.launch, "provider": "codex", "binary": "/bin/codex"},
+        )
+        out = io.StringIO()
+        with (
+            patch.object(protocol_view.time, "sleep") as sleep,
+            patch.object(protocol_view.sys, "stdout", out),
+            patch.object(protocol_view.os, "execv") as execute,
+        ):
+            protocol_view.pane(self.base)
+        sleep.assert_not_called()
+        execute.assert_not_called()
+        self.assertIn("lost", out.getvalue())
 
     def test_attachment_requires_codex_and_an_endpoint(self):
         for launch in ({"provider": "codex"}, {**self.owner.launch, "provider": "claude"}):

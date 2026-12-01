@@ -1,6 +1,8 @@
 """Fresh pinned checkouts retain uncertain or unintegrated crew work."""
 
+import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -12,10 +14,11 @@ from unittest.mock import patch
 
 from captain_barbossa import lifetime
 from captain_barbossa.checkout import execution, results, worktrees
-from captain_barbossa.foundation import safe_read, sessions, store
+from captain_barbossa.foundation import processes, safe_read, sessions, store
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.lifecycle import retirement
 from tests.home_isolation import SessionCase, pane_transport
+from tests.stubborn_process import alive, stubborn, wait_for_exit
 
 
 class WorktreeLifecycleTests(SessionCase):
@@ -58,10 +61,10 @@ class WorktreeLifecycleTests(SessionCase):
 
     def test_worktree_git_uses_shared_hardened_environment_and_flags(self):
         with patch.object(
-            subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=b"ok")
+            processes, "capture", return_value=SimpleNamespace(returncode=0, stdout=b"ok")
         ) as run:
             self.assertEqual(worktrees.git(self.project, "status"), b"ok")
-        self.assertEqual(run.call_args.args[0], [*safe_read.git_command(safe_read.GIT), "status"])
+        self.assertEqual(run.call_args.args[1], [*safe_read.git_command(safe_read.GIT), "status"])
         self.assertEqual(run.call_args.kwargs["env"], safe_read.git_environment())
         for name in ("alternates", "http-alternates", "config.worktree", "pack.promisor"):
             self.assertTrue(safe_read.unsupported_git_metadata(Path(".git") / name))
@@ -342,6 +345,42 @@ class WorktreeLifecycleTests(SessionCase):
         self.assertTrue(Path(record["execution_root"]).exists())
         with patch.object(retirement.lifetime, "cwd_holders", side_effect=CaptainError("no lsof")):
             self.assertEqual(self.retire(record)["worktree"], "retained: no lsof")
+
+    def test_timed_out_worktree_remove_reaps_its_group_and_stays_retryable(self):
+        self.verified_lifetime()
+        record = worktrees.create(self.session, self.reserve()["id"])
+        results.collect(self.session, record["id"], ["."])
+        stub, evidence = self.root / "git", self.root / "evidence.json"
+        stubborn(
+            stub,
+            evidence,
+            preamble=f"if 'remove' not in sys.argv: os.execv({str(safe_read.GIT)!r}, sys.argv)\n",
+        )
+        capture = processes.capture
+
+        def shortened(root, command, **kwargs):
+            return capture(
+                root, command, **{**kwargs, "timeout": 2} if "remove" in command else kwargs
+            )
+
+        with (
+            patch.dict(os.environ, {"CAPTAIN_INHERITED": "1"}),
+            patch.object(safe_read, "GIT", stub),
+            patch.object(processes, "GROUP_TERMINATE_TIMEOUT", 0.1),
+            patch.object(processes, "capture", side_effect=shortened),
+            self.assertRaisesRegex(CaptainError, "Worktree Git failed"),
+        ):
+            retirement.dispose(self.session, record["id"])
+        pid, child, environment = json.loads(evidence.read_text())
+
+        self.addCleanup(lambda: [os.kill(p, signal.SIGKILL) for p in (pid, child) if alive(p)])
+        self.assertFalse(wait_for_exit([pid, child]))
+        self.assertNotIn("CAPTAIN_INHERITED", environment)
+        self.assertEqual(environment["PATH"], safe_read.git_environment()["PATH"])
+        self.assertEqual(
+            worktrees.read(self.session, record["id"], validate=False)["phase"], "removing"
+        )
+        self.assertEqual(retirement.dispose(self.session, record["id"])["phase"], "removed")
 
     def test_leftover_after_removal_is_a_failure_not_clean_removal(self):
         self.verified_lifetime()

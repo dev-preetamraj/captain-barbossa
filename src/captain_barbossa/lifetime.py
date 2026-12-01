@@ -474,6 +474,7 @@ class ManagedJob:
         self.native_returncode = None
         self._escape = None
         self._baseline = self._survivors = None
+        self._subreaper_enabled = False
         self._shutdown = None
         self._failure = None
         self._terminal = None
@@ -559,6 +560,7 @@ class ManagedJob:
         if _LINUX:
             try:
                 _subreaper(True)
+                self._subreaper_enabled = True
                 self._baseline = _live_children(os.getpid())
             except (OSError, ValueError, AttributeError):
                 self._baseline = None
@@ -669,11 +671,10 @@ class ManagedJob:
         self._owned()
         if self._shutdown is not None:
             return self._shutdown
-        if self._guard is None:
-            self._restore_terminal()
-            self._shutdown = Verdict(False, "guard-not-started")
-            return self._shutdown
         try:
+            if self._guard is None:
+                self._shutdown = Verdict(False, "guard-not-started")
+                return self._shutdown
             self._signal(signal.SIGTERM)
             self._signal(signal.SIGCONT)
             deadline = time.monotonic() + _duration("terminate_timeout")
@@ -708,7 +709,8 @@ class ManagedJob:
         except (OSError, subprocess.TimeoutExpired, CaptainError) as exc:
             self.invalidate(f"managed-shutdown-failed: {exc}")
         finally:
-            if self._baseline is not None:
+            if self._subreaper_enabled:
+                self._subreaper_enabled = False
                 try:
                     _subreaper(False)
                 except OSError:
@@ -783,7 +785,7 @@ class ManagedJob:
 def claim(session, ref):
     """The actual native owner holds this through wait and guard shutdown."""
     session = _session(session)
-    with store.lock(_path(session, ref, ".owner"), timeout=0):
+    with store.lock(_path(session, ref, ".owner"), timeout=store.OWNER_LOCK_TIMEOUT):
         with store.lock(_path(session, ref, ".lock")):
             record = read(session, ref)
             current = _session(session).meta["crew"].get(record["crew_id"], {})
@@ -798,7 +800,7 @@ def claim(session, ref):
         try:
             yield job
         finally:
-            if job._guard is not None and job._shutdown is None:
+            if (job._guard is not None or job._subreaper_enabled) and job._shutdown is None:
                 job.shutdown()
             for fd in (job._control, job._status):
                 if fd is not None:

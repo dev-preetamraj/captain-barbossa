@@ -70,6 +70,73 @@ class CrewGrantTests(SessionCase):
         output, _ = self.send("PermissionRequest", "git push", **request)
         self.assertEqual(output["hookSpecificOutput"]["decision"]["behavior"], "deny")
 
+    def test_interleaved_calls_reuse_only_their_own_unconsumed_grant(self):
+        for call, command in (("one", "git push origin one"), ("two", "git push origin two")):
+            protocol.grant(self.crew, self.assignment["id"], command)
+            self.send("PreToolUse", command, tool_use_id=call)
+        output, _ = self.send("PermissionRequest", "git push origin one", tool_use_id="two")
+        self.assertEqual(output["hookSpecificOutput"]["decision"]["behavior"], "deny")
+        for call, command in (("one", "git push origin one"), ("two", "git push origin two")):
+            output, event = self.send("PermissionRequest", command, tool_use_id=call)
+            self.assertEqual(output["hookSpecificOutput"]["decision"]["behavior"], "allow")
+            self.assertEqual(event["approval"]["pretool"], call)
+            output, _ = self.send("PermissionRequest", command, tool_use_id=call)
+            self.assertEqual(output["hookSpecificOutput"]["decision"]["behavior"], "deny")
+
+    def test_codex_reuse_requires_matching_turn_but_ignores_description(self):
+        self.crew.record["provider"] = "codex"
+        store.write_json(self.current.meta_path, self.current.meta)
+        protocol.grant(self.crew, self.assignment["id"], "git push")
+        self.send("PreToolUse", "git push", turn_id="turn-1")
+        output, _ = self.send("PermissionRequest", "git push", tool_use_id=None, turn_id="turn-2")
+        self.assertEqual(output["hookSpecificOutput"]["decision"]["behavior"], "deny")
+        output, _ = self.send(
+            "PermissionRequest",
+            "git push",
+            tool_use_id=None,
+            turn_id="turn-1",
+            tool_input={"command": "git push", "description": "Push branch"},
+        )
+        self.assertEqual(output["hookSpecificOutput"]["decision"]["behavior"], "allow")
+
+    def test_grant_match_outside_scan_bound_is_not_reused(self):
+        protocol.grant(self.crew, self.assignment["id"], "git push")
+        self.send("PreToolUse", "git push")
+        self.send("PostToolUse", "ls", tool_use_id="other", padding="x" * 2048)
+        self.send("PostToolUse", "ls", tool_use_id="last")
+        with patch.object(events, "HOOK_SCAN_BYTES", 1024):
+            output, event = self.send("PermissionRequest", "git push")
+        self.assertEqual(output["hookSpecificOutput"]["decision"]["behavior"], "deny")
+        self.assertEqual(event["approval"]["code"], "flagged-outward")
+        self.assertEqual(self.grants(), [])
+
+    def test_unknown_sequence_denies_without_consuming_a_grant(self):
+        protocol.grant(self.crew, self.assignment["id"], "git push")
+        self.crew.events.write_text("invalid\n" * 100)
+        content = self.crew.events.read_bytes()
+        with (
+            patch.object(events, "HOOK_SCAN_BYTES", 256),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            events.append_event(
+                [
+                    str(self.crew.events),
+                    json.dumps(
+                        {
+                            "hook_event_name": "PreToolUse",
+                            "cwd": str(self.project),
+                            "tool_name": "Bash",
+                            "tool_input": {"command": "git push"},
+                        }
+                    ),
+                ]
+            )
+        decision = json.loads(output.getvalue())["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertIn("gate-failed", decision["permissionDecisionReason"])
+        self.assertEqual(len(self.grants()), 1)
+        self.assertEqual(self.crew.events.read_bytes(), content)
+
     def test_a_grant_is_bound_to_the_live_assignment_and_never_inherited(self):
         with self.assertRaisesRegex(CaptainError, "Stale assignment"):
             protocol.grant(self.crew, "other", "git push")

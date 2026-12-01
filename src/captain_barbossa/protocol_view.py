@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from .transport.protocol_state import read_launch
+from .transport.protocol_state import TERMINAL, read_launch, status
 
 LINE_LIMIT = 4000
 POLL = 0.2
@@ -27,8 +27,10 @@ def pane(base):
         raise SystemExit("Codex attachment requires a Codex launch with a remote endpoint.")
     print("Waiting for Codex's first persisted turn...", flush=True)
     while not launch.get("tui_ready"):
-        if launch.get("state") in ("failed", "stopped", "abandoned"):
-            print(clean(launch.get("reason", "Owner stopped")), flush=True)
+        state = status(Path(base))
+        if state in (*TERMINAL, "lost"):
+            reason = read_launch(Path(base)).get("reason", f"Owner {state}")
+            print(clean(reason), flush=True)
             return
         time.sleep(POLL)
         launch = read_launch(Path(base))

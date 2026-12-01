@@ -49,11 +49,12 @@ def terminate_process_group(process):
             pass
 
 
-def capture(root, command, timeout=TIMEOUT, *, text=True):
+def capture(root, command, timeout=TIMEOUT, *, text=True, env=None):
     """Run a bounded command, raising only when it could not run at all.
 
     Kept apart from `_spawn` so a headless turn can read stdout on its own: its result is
     JSON, which anything the tool writes to stderr would make unparseable.
+    A given `env` is the complete environment, never merged with the inherited one.
     """
     try:
         process = subprocess.Popen(
@@ -62,12 +63,14 @@ def capture(root, command, timeout=TIMEOUT, *, text=True):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=text,
+            errors="replace" if text else None,
             stdin=subprocess.DEVNULL,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"} if env is None else env,
             start_new_session=True,
         )
     except FileNotFoundError as exc:
-        raise CaptainError(f"{command[0]} is not installed.") from exc
+        message = f"{command[0]} is not installed." if exc.filename == command[0] else str(exc)
+        raise CaptainError(message) from exc
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired as exc:

@@ -398,6 +398,13 @@ class TunableTests(unittest.TestCase):
                 with self.assertRaisesRegex(CaptainError, f"must be a number.*{path}"):
                     config.number(*names, **kwargs)
 
+    def test_valid_numbers_are_read_without_resolving_which_file_set_them(self):
+        self.write("[dashboard]\ninterval = 3\n")
+        with patch.object(config, "source", side_effect=AssertionError("reread settings")):
+            for _ in range(3):
+                self.assertEqual(config.number("dashboard", "interval"), 3.0)
+                self.assertEqual(config.number("crew", "wait_timeout", kind=int), 86400)
+
     def test_an_out_of_range_interval_never_reaches_sleep(self):
         """time.sleep(-5) raises where the dashboard pane cannot report it."""
         self.write("""

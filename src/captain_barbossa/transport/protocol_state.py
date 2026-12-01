@@ -86,6 +86,7 @@ def paths(base):
         "claimed": base / "claimed",
         "abandoned": base / "abandoned",
         "launch_lock": base / "launch.lock",
+        "launch_update_lock": base / "launch-update.lock",
         "owner_lock": base / "owner.lock",
         "commands": base / "commands",
         "commands_lock": base / "commands.lock",
@@ -122,7 +123,8 @@ def write_launch(base, record):
 
 
 def update_launch(base, **changes):
-    return write_launch(base, {**read_launch(base), **changes})
+    with store.lock(paths(base)["launch_update_lock"]):
+        return write_launch(base, {**read_launch(base), **changes})
 
 
 def publish(base, kind, *, epoch, assignment=None, data=None):

@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -9,10 +10,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from home_isolation import SessionCase
+from stubborn_process import alive, stubborn, wait_for_exit
 
 from captain_barbossa import lifetime
 from captain_barbossa.coordination.crew import Crew
-from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation import processes, sessions, store
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.native import native_history, pi_history, usage
 from captain_barbossa.native.instructions import hook_command
@@ -89,7 +91,7 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         self.prepare()
         self.observe()
         self.lifetime_check.return_value = lifetime.Verdict(False, "owner-running")
-        with patch.object(native_history.subprocess, "run") as run:
+        with patch.object(processes, "capture") as run:
             self.assertEqual(native_history.cleanup(self.crew)["state"], "pending")
             run.assert_not_called()
         self.assertFalse(self.crew.events.with_suffix(".usage.json").exists())
@@ -98,7 +100,7 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         self.prepare()
         self.observe()
         with patch.object(lifetime, "check", return_value=lifetime.Verdict(False, "missing")):
-            with patch.object(native_history.subprocess, "run") as run:
+            with patch.object(processes, "capture") as run:
                 result = native_history.cleanup(self.crew)
                 self.assertEqual(result["state"], "pending")
                 run.assert_not_called()
@@ -112,7 +114,7 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         self.prepare(background=False)
         self.observe()
         self.lifetime_check.return_value = lifetime.Verdict(False, "unresolved-close")
-        with patch.object(native_history.subprocess, "run") as run:
+        with patch.object(processes, "capture") as run:
             result = native_history.cleanup(self.crew)
             self.assertEqual(result["state"], "pending")
             run.assert_not_called()
@@ -121,13 +123,13 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         self.prepare()
         identity = self.observe()
 
-        def delete(argv, **kwargs):
+        def delete(root, argv, **kwargs):
             self.assertTrue(self.crew.events.with_suffix(".usage.json").exists())
             self.assertEqual(argv, ["/mock/native", "delete", identity, "--force"])
             self.assertEqual(kwargs["env"]["CODEX_HOME"], str(self.home / ".codex"))
             return SimpleNamespace(returncode=0)
 
-        with patch.object(native_history.subprocess, "run", side_effect=delete) as run:
+        with patch.object(processes, "capture", side_effect=delete) as run:
             self.assertEqual(
                 native_history.cleanup(self.crew)["state"],
                 "complete",
@@ -149,9 +151,7 @@ class NativeHistoryCleanupTests(unittest.TestCase):
     def test_failed_native_delete_remains_retryable(self):
         self.prepare()
         self.observe()
-        with patch.object(
-            native_history.subprocess, "run", return_value=SimpleNamespace(returncode=1)
-        ):
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=1)):
             self.assertEqual(
                 native_history.cleanup(self.crew)["state"],
                 "partial",
@@ -159,10 +159,62 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         self.assertTrue(native_history.pending(self.session.directory))
         self.assertEqual(self.record()["deleted_ids"], [])
 
+    def test_timed_out_native_delete_reaps_its_group_and_stays_retryable(self):
+        binary, evidence = self.root / "codex", self.root / "evidence.json"
+        stubborn(binary, evidence)
+        with patch.object(native_history.shutil, "which", return_value=str(binary)):
+            self.prepare()
+        self.observe()
+        capture = processes.capture
+        with (
+            patch.object(processes, "GROUP_TERMINATE_TIMEOUT", 0.1),
+            patch.object(
+                processes,
+                "capture",
+                side_effect=lambda root, command, **kwargs: capture(
+                    root, command, **{**kwargs, "timeout": 2}
+                ),
+            ),
+        ):
+            result = native_history.cleanup(self.crew)
+        pids = json.loads(evidence.read_text())
+        self.addCleanup(lambda: [os.kill(pid, signal.SIGKILL) for pid in pids[:2] if alive(pid)])
+        self.assertEqual(
+            (result["state"], result["reason"], result["deleted_ids"]),
+            ("pending", "native-delete-timeout-unconfirmed", []),
+        )
+        self.assertEqual(pids[2]["CODEX_HOME"], str(self.home / ".codex"))
+        self.assertFalse(wait_for_exit(pids[:2]))
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        self.assertEqual(native_history.cleanup(self.crew)["state"], "complete")
+
+    def test_ignored_and_repeated_session_starts_leave_the_manifest_in_place(self):
+        self.prepare()
+        identity = self.observe()
+        manifest = native_history._path(self.crew)
+        before = (manifest.stat().st_ino, manifest.read_bytes())
+        self.observe(identity)
+        self.observe(identity, hook_event_name="Stop")
+        self.observe(identity, incarnation_id=uuid.uuid4().hex)
+        self.assertEqual((manifest.stat().st_ino, manifest.read_bytes()), before)
+
+    def test_new_identity_transcript_and_ambiguity_are_persisted(self):
+        self.prepare()
+        identity = self.observe()
+        self.assertEqual(self.record()["session_ids"], [identity])
+        transcript = self.home / ".codex" / "sessions" / f"rollout-{identity}.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text("{}\n")
+        self.observe(identity, transcript_path=str(transcript))
+        self.assertEqual(self.record()["transcripts"], [str(transcript)])
+        self.assertFalse(self.record()["ambiguous"])
+        self.observe(source="resume")
+        self.assertTrue(self.record()["ambiguous"])
+
     def test_resumed_or_changed_identity_is_not_owned(self):
         self.prepare()
         self.observe(source="resume")
-        with patch.object(native_history.subprocess, "run") as run:
+        with patch.object(processes, "capture") as run:
             native_history.cleanup(self.crew)
             run.assert_not_called()
         self.assertTrue(self.record()["ambiguous"])
@@ -176,7 +228,7 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         self.observe(external_id, source="resume", transcript_path=str(transcript))
         self.assertEqual(self.record()["session_ids"], [])
         self.assertEqual(self.record()["transcripts"], [])
-        with patch.object(native_history.subprocess, "run") as run:
+        with patch.object(processes, "capture") as run:
             result = native_history.cleanup(self.crew)
             self.assertIn(result["state"], {"pending", "partial"})
             run.assert_not_called()
@@ -215,7 +267,7 @@ class NativeHistoryCleanupTests(unittest.TestCase):
             transcript_path=str(native_root / "sessions" / external.name),
         )
         self.assertTrue(self.record()["ambiguous"])
-        with patch.object(native_history.subprocess, "run") as run:
+        with patch.object(processes, "capture") as run:
             native_history.cleanup(self.crew)
             run.assert_not_called()
         self.assertEqual(external.read_text(), "unrelated")
@@ -226,7 +278,7 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         other = self.root / "other"
         other.mkdir()
         (self.home / ".codex").symlink_to(other, target_is_directory=True)
-        with patch.object(native_history.subprocess, "run") as run:
+        with patch.object(processes, "capture") as run:
             self.assertEqual(
                 native_history.cleanup(self.crew)["state"],
                 "partial",
@@ -352,7 +404,7 @@ class NativeHistoryCleanupTests(unittest.TestCase):
 
     def test_ephemeral_codex_without_hooks_settles_after_lifecycle_and_accounting(self):
         self.prepare(background=True)
-        with patch.object(native_history.subprocess, "run") as run:
+        with patch.object(processes, "capture") as run:
             result = native_history.cleanup(self.crew)
             run.assert_not_called()
         self.assertEqual(result["state"], "complete")
@@ -394,16 +446,15 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         with patch.dict("os.environ", {"GROK_HOME": str(native_home)}):
             identity = self.grok_launch()
 
-            def delete(argv, **kwargs):
+            def delete(root, argv, **kwargs):
                 self.assertEqual(argv, ["/mock/native", "sessions", "delete", identity])
                 self.assertEqual(kwargs["env"]["GROK_HOME"], str(native_home))
-                self.assertEqual(kwargs["cwd"], str(self.root))
-                self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+                self.assertEqual(root, str(self.root))
                 self.assertEqual(kwargs["timeout"], 30)
                 self.assertTrue(self.crew.events.with_suffix(".usage.json").exists())
                 return SimpleNamespace(returncode=0)
 
-            with patch.object(native_history.subprocess, "run", side_effect=delete) as run:
+            with patch.object(processes, "capture", side_effect=delete) as run:
                 result = native_history.cleanup(self.crew)
                 native_history.cleanup(self.crew)
                 self.assertEqual(run.call_count, 1)
@@ -415,12 +466,10 @@ class NativeHistoryCleanupTests(unittest.TestCase):
     def test_grok_preserves_explicit_original_leader_socket(self):
         identity = self.grok_launch()
         self.lifetime_read.return_value["argv"][1:1] = ["--leader-socket", "local/leader.sock"]
-        with patch.object(
-            native_history.subprocess, "run", return_value=SimpleNamespace(returncode=0)
-        ) as run:
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)) as run:
             result = native_history.cleanup(self.crew)
         self.assertEqual(
-            run.call_args.args[0],
+            run.call_args.args[1],
             [
                 "/mock/native",
                 "sessions",
@@ -430,7 +479,7 @@ class NativeHistoryCleanupTests(unittest.TestCase):
                 identity,
             ],
         )
-        self.assertEqual(run.call_args.kwargs["cwd"], str(self.root))
+        self.assertEqual(run.call_args.args[0], str(self.root))
         self.assertEqual(result["state"], "partial")
 
     def test_grok_ambiguous_leader_socket_refuses_deletion(self):
@@ -440,14 +489,14 @@ class NativeHistoryCleanupTests(unittest.TestCase):
             "first.sock",
             "--leader-socket=second.sock",
         ]
-        with patch.object(native_history.subprocess, "run") as run:
+        with patch.object(processes, "capture") as run:
             self.assertEqual(native_history.cleanup(self.crew)["state"], "pending")
             run.assert_not_called()
 
     def test_grok_resumed_launch_does_not_authorize_deletion(self):
         self.grok_launch()
         self.lifetime_read.return_value["argv"].insert(1, "--resume")
-        with patch.object(native_history.subprocess, "run") as run:
+        with patch.object(processes, "capture") as run:
             result = native_history.cleanup(self.crew)
             run.assert_not_called()
         self.assertEqual(result["state"], "pending")
@@ -456,34 +505,32 @@ class NativeHistoryCleanupTests(unittest.TestCase):
     def test_grok_failed_initial_launch_is_not_proof_of_session_creation(self):
         self.grok_launch()
         self.lifetime_read.return_value["native_returncode"] = 1
-        with patch.object(native_history.subprocess, "run") as run:
+        with patch.object(processes, "capture") as run:
             self.assertEqual(native_history.cleanup(self.crew)["state"], "pending")
             run.assert_not_called()
 
     def test_grok_changed_home_context_does_not_authorize_deletion(self):
         self.grok_launch()
         with patch.dict("os.environ", {"GROK_HOME": str(self.root / "different")}):
-            with patch.object(native_history.subprocess, "run") as run:
+            with patch.object(processes, "capture") as run:
                 result = native_history.cleanup(self.crew)
                 run.assert_not_called()
         self.assertEqual(result["state"], "pending")
 
     def test_grok_nonzero_and_timeout_remain_pending_without_inferred_absence(self):
         self.grok_launch()
-        with patch.object(
-            native_history.subprocess, "run", return_value=SimpleNamespace(returncode=1)
-        ):
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=1)):
             self.assertEqual(native_history.cleanup(self.crew)["state"], "pending")
-        with patch.object(
-            native_history.subprocess, "run", side_effect=subprocess.TimeoutExpired("grok", 30)
-        ):
+        timeout = CaptainError("grok exceeded 30s.")
+        timeout.__cause__ = subprocess.TimeoutExpired("grok", 30)
+        with patch.object(processes, "capture", side_effect=timeout):
             self.assertEqual(native_history.cleanup(self.crew)["state"], "pending")
         self.assertEqual(self.record()["deleted_ids"], [])
 
     def test_grok_changed_observed_identity_is_not_adopted(self):
         identity = self.grok_launch()
         self.observe(str(uuid.uuid4()), source="resume")
-        with patch.object(native_history.subprocess, "run") as run:
+        with patch.object(processes, "capture") as run:
             result = native_history.cleanup(self.crew)
             run.assert_not_called()
         self.assertEqual(result["session_ids"], [identity])
@@ -617,10 +664,8 @@ class ManagedGrokChainTests(SessionCase):
         lifetime.revoke(self.session, ref)
         receipt = lifetime.read(self.session, ref)
         self.assertNotIn("returncode", receipt)
-        with patch.object(
-            native_history.subprocess, "run", return_value=SimpleNamespace(returncode=0)
-        ) as run:
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)) as run:
             result = native_history.cleanup(self.crew)
         run.assert_called_once()
-        self.assertEqual(run.call_args.args[0][:3], ["/mock/grok", "sessions", "delete"])
+        self.assertEqual(run.call_args.args[1][:3], ["/mock/grok", "sessions", "delete"])
         self.assertEqual(result["deleted_ids"], result["session_ids"])

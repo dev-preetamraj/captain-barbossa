@@ -12,6 +12,7 @@ import signal
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -508,6 +509,38 @@ class BackgroundCrewTests(SessionCase):
         self.assertEqual(code, 1)
         self.assertIn("Herdr workspace", err.getvalue())
         self.herdr.assert_not_called()
+
+    def test_owner_waits_for_brief_liveness_probe(self):
+        self.native(SAY)
+        with patch.object(background, "start"):
+            self.recruit()
+        crew = self.crew()
+        files = background_state.paths(background_state.stem(crew))
+        with (
+            patch.object(background, "_execute", return_value=("done", "report")) as execute,
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            with store.lock(files["lock"]):
+                owner = pool.submit(background.run, files["record"])
+                with self.assertRaises(TimeoutError):
+                    owner.result(timeout=0.1)
+            owner.result(timeout=2)
+        execute.assert_called_once()
+        self.assertEqual(self.finished(crew)["outcome"], "done")
+
+    def test_competing_owner_is_rejected_within_bound(self):
+        self.native(SAY)
+        with patch.object(background, "start"):
+            self.recruit()
+        files = background_state.paths(background_state.stem(self.crew()))
+        with (
+            patch.object(background, "_execute") as execute,
+            ThreadPoolExecutor(max_workers=1) as pool,
+            store.lock(files["lock"]),
+        ):
+            pool.submit(background.run, files["record"]).result(timeout=2)
+        execute.assert_not_called()
+        self.assertTrue(files["intent"].exists())
 
     def test_a_second_owner_never_reruns_a_claimed_assignment(self):
         self.native(f"{SAY}")

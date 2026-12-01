@@ -142,6 +142,10 @@ GIT_LOSS = {
     "apply", "pull", "worktree",
 }  # fmt: skip
 GIT_DESTRUCTIVE = GIT_HISTORY | GIT_LOSS | {"push"}
+APPLY_NO_WRITE = {"--check", "--stat", "--numstat", "--summary"}
+APPLY_FLAGS = APPLY_NO_WRITE | {"--cached", "-R", "--reverse", "-v", "--verbose", "-q", "--quiet"}
+STAGED = {"--staged", "-S"}
+RESTORE_STAGED_FLAGS = STAGED | {"-q", "--quiet"}
 FORCE_PUSH = {"-f", "--force", "--force-with-lease", "--force-if-includes", "--mirror", "-d"}
 FORCE_PUSH |= {"--delete", "--prune"}
 OUTWARD = {
@@ -211,6 +215,22 @@ PROTECTED_NAMES = {
 PROBE_VERBS = {"herdr": 4, "codex": 4, "claude": 4, "git": 1, "uv": 1, "python3": 0}
 # `python -m` imports from its cwd first, so a writable module there would run as captain.
 CAPTAIN_MODULE = ("captain_barbossa", "captain_barbossa.py")
+MAKE_RULE = re.compile(r"([\w./%-]+(?:\s+[\w./%-]+)*)\s*::?(?!=)([^#;]*)")
+MAKE_ASSIGN = re.compile(r"(\.DEFAULT_GOAL|[A-Za-z_]\w*)\s*(?::{1,3}|[?+])?=(.*)")
+# Special targets that only mark rules; any other `.NAME:` changes how recipes run.
+MAKE_MARKERS = {
+    ".PHONY", ".SILENT", ".DELETE_ON_ERROR", ".NOTPARALLEL", ".PRECIOUS", ".SECONDARY",
+    ".INTERMEDIATE", ".SUFFIXES",
+}  # fmt: skip
+# Variables that change how make or the recipe shell runs without a `$` in any recipe.
+MAKE_CONTROL = {
+    "SHELL", "MAKESHELL", "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MAKE", "PATH",
+    "ENV", "BASH_ENV",
+}  # fmt: skip
+MAKE_DIRECTIVES = {
+    "include", "-include", "sinclude", "load", "-load", "export", "unexport", "override",
+    "define", "endef", "vpath", "ifeq", "ifneq", "ifdef", "ifndef", "else", "endif",
+}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -351,6 +371,66 @@ def command_text(request):
 def _flagged(text):
     """Flag unclassified shell or a recipe that names a risky or captain command word
     anywhere in its text, or an interpreter payload's delete/write/network API."""
+    rest, code = _git_commands(text)
+    return _flagged_words(rest) or (Decision(code) if code else None)
+
+
+def _git_commands(text):
+    """(text without the git commands _git can judge, the first one's flag code); text unchanged
+    if none, or if a shell, interpreter or wrapper may run what git printed."""
+    tokens = None if _expands(text) else _lex(text)
+    rest, code, judged = [], None, False
+    for words, redirects in (_segments(tokens) if tokens else None) or ():
+        rest.extend(target for _, target in redirects)
+        verdict = _git_invocation(words)
+        if verdict is None:
+            if _runs_code(words):
+                return text, None
+            rest.extend([*words, ";"])
+            continue
+        flag, configs = verdict
+        judged = True
+        rest.extend([*configs, ";"])
+        code = code or flag
+    return (" ".join(rest), code) if judged else (text, None)
+
+
+def _runs_code(words):
+    """A shell, interpreter, wrapper, env-prefixed or path-run command, which may run what
+    git printed."""
+    if not words:
+        return False
+    verb = posixpath.basename(words[0])
+    return (
+        verb in SHELLS | WRAPPERS | INTERPRETERS
+        or "/" in words[0]
+        or bool(re.fullmatch(r"python3\.\d+", verb))
+        or ("=" in words[0] and not words[0].startswith(("-", "=")))
+    )
+
+
+def _git_invocation(words):
+    """(flag code or None, -c values) for `git [-c X] [--no-pager] SUB ...` _git classifies,
+    else None. Any other global may point git at another repository."""
+    if words[:1] != ["git"]:
+        return None
+    args, configs = words[1:], []
+    while args and args[0] in ("-c", "--no-pager"):
+        if args[0] == "-c":
+            configs.extend(args[1:2])
+            args = args[1:]
+        args = args[1:]
+    if args[:1] in (["apply"], ["restore"]):
+        return None
+    use = _git(args)
+    if use.code in FLAGGED:
+        return use.code, configs
+    if use.code or use.deletes or use.overwrites:
+        return None
+    return None, configs
+
+
+def _flagged_words(text):
     paths = re.split(WORD_BREAKS, text)
     names = {posixpath.basename(word) for word in paths}
     if re.search(r"-m\s+captain_barbossa|captain_barbossa\.", text) or any(
@@ -430,11 +510,8 @@ def _decide_text(request, text):
         text = rest
     if _expands(text):
         return _unsupported(request, text)
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
+    tokens = _lex(text)
+    if tokens is None:
         return Decision("unparsed")
     segments = _segments(tokens)
     if segments is None:
@@ -473,6 +550,17 @@ def _decide_text(request, text):
     return _judge(request, uses)
 
 
+def _lex(text):
+    """Shell words and operators, or None if the text does not lex. `#` is never a comment:
+    shlex would start one mid-word, where the shell does not."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
 TRUNCATING = {">", ">|", "&>", ">&"}
 # Heredoc bodies are data, not commands; a `>` inside one is no redirection.
 HEREDOC_BODY = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)", re.S)
@@ -506,7 +594,7 @@ def _unlexed_writes(text):
     """Write destinations named in text the full lexer refused (plus "cd" when the directory
     may change), or None when even this loose split fails."""
     lexer = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
-    lexer.whitespace, lexer.whitespace_split = " \t\r", True
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
     try:
         tokens = list(lexer)
     except ValueError:
@@ -839,15 +927,20 @@ def _git(args):
     if sub == "reset":
         hard = any(arg in ("--hard", "--merge", "--keep") for arg in rest)
         return _Use("flagged-loss" if hard else "flagged-history")
+    if sub == "apply" and (use := _git_apply(rest)):
+        return use
+    if sub == "restore" and (use := _git_restore(rest)):
+        return use
     if sub in ("checkout", "restore") and "--" in rest:
-        # The pathspec form rewrites only the named paths; owned ones are the crew's own.
+        # The pathspec form rewrites the named paths whole, discarding a claimed file's changes.
         index = rest.index("--")
         if any(not arg.startswith("-") for arg in rest[:index]) and sub == "checkout":
             return _Use("flagged-loss")
         if rest[index + 1 :] and all(
             arg in ("-q", "--quiet", "-W", "--worktree") for arg in rest[:index]
         ):
-            return _Use(action="edit", writes=tuple(rest[index + 1 :]))
+            paths = tuple(rest[index + 1 :])
+            return _Use(action="edit", writes=paths, overwrites=paths)
         return _Use("flagged-loss")
     if sub in ("rm", "mv"):
         return _git_move(sub, rest)
@@ -862,6 +955,27 @@ def _git(args):
     if sub == "commit":
         return _git_commit(rest)
     return _Use("unknown-command")
+
+
+def _git_apply(args):
+    """git apply that only checks a patch or only updates the index, else None."""
+    split = args.index("--") if "--" in args else len(args)
+    options = {arg for arg in args[:split] if arg.startswith("-") and arg != "-"}
+    if options - APPLY_FLAGS or not options & (APPLY_NO_WRITE | {"--cached"}):
+        return None
+    if options & APPLY_NO_WRITE:
+        return _Use(action="read")
+    return _Use(action="commit", writes=(".",))
+
+
+def _git_restore(args):
+    """git restore --staged, which only updates the index, else None."""
+    split = args.index("--") if "--" in args else len(args)
+    options = {arg for arg in args[:split] if arg.startswith("-") and arg != "-"}
+    if options - RESTORE_STAGED_FLAGS or not options & STAGED:
+        return None
+    operands = [arg for arg in args[:split] if arg not in options] + args[split + 1 :]
+    return _Use(action="commit", writes=tuple(operands) or (".",))
 
 
 def _git_move(sub, args):
@@ -1240,13 +1354,11 @@ def _judge_deletes(request, cwd, deletes, overwrites=()):
 
 def recipe_flag(cwd, args):
     """The escalation code `make ARGS` earns from the recipes it reaches, or None."""
-    recipes = _make_recipes(cwd, args)
-    if recipes is None:
-        return "unparsed"
+    recipes, certain = _make_recipes(cwd, args)
     flagged = _flagged(recipes)
     if flagged:
         return flagged.code
-    return "unparsed" if "$" in recipes else None
+    return None if certain and "$" not in recipes else "unparsed"
 
 
 def _judge_one(request, cwd, use, scan=None):
@@ -1324,7 +1436,7 @@ def _owns(request, cwd, writes, recursive_copy=False):
 
 
 def _make_recipes(cwd, args):
-    """Reachable recipe text, or None when the inspected makefile is uncertain."""
+    """(reachable recipe text, certain): certain only within the static subset parsed here."""
     directory, makefile, goals, rest = cwd, "Makefile", [], list(args)
     while rest:
         arg = rest.pop(0)
@@ -1339,42 +1451,67 @@ def _make_recipes(cwd, args):
     try:
         # Compare actual names: makefile aliases Makefile on case-insensitive volumes.
         if {entry.name for entry in Path(directory).iterdir()} & {"GNUmakefile", "makefile"}:
-            return None
+            return "", False
         text = (Path(directory) / makefile).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        return ""
-    rules, target, default = {}, None, None
-    for line in text.splitlines():
-        if line.startswith("\t") and target:
-            for name in target:
+        return "", False
+    rules, target, default, certain = {}, None, None, True
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        if line.startswith("\t"):
+            continued = (len(line) - len(line.rstrip("\\"))) % 2
+            following = lines[index + 1] if index + 1 < len(lines) else ""
+            if (not target and line.strip()) or (continued and not following.startswith("\t")):
+                certain = False
+            for name in target or ():
                 rules[name][1].append(line)
             continue
-        match = re.match(r"([\w./%-]+(?:\s+[\w./%-]+)*)\s*::?(?!=)([^#;]*)", line)
-        if match:
-            target = match[1].split()
-            for name in target:
-                prerequisites, lines = rules.setdefault(name, ([], []))
-                prerequisites.extend(match[2].split())
-                remainder = line[match.end() :]
-                if remainder.startswith(";"):
-                    lines.append(remainder[1:])
-            default = default or next((n for n in target if not n.startswith(".")), None)
-        elif goal := re.match(r"\.DEFAULT_GOAL\s*:?=\s*(\S+)", line):
-            default = goal[1]
-        elif line.strip():
-            target = None
-    recipes, queue, seen = [], goals or [default], set()
+        code = line.split("#", 1)[0]
+        if "$" in code or line.endswith("\\"):
+            certain = False
+        if not code.strip():
+            continue
+        if re.match(r"[\w-]*", code.lstrip())[0] in MAKE_DIRECTIVES:
+            certain = False
+            continue
+        if assign := MAKE_ASSIGN.match(code):
+            target, value = None, assign[2].split()
+            if assign[1] == ".DEFAULT_GOAL" and len(value) == 1:
+                default = value[0]
+            elif assign[1] in MAKE_CONTROL or assign[1] == ".DEFAULT_GOAL":
+                certain = False
+            continue
+        match = MAKE_RULE.match(line)
+        if not match:
+            certain = False
+            continue
+        target = match[1].split()
+        if "=" in match[2] or any(n.startswith(".") and n not in MAKE_MARKERS for n in target):
+            certain = False
+        for name in target:
+            prerequisites, recipe = rules.setdefault(name, ([], []))
+            prerequisites.extend(match[2].split())
+            remainder = line[match.end() :]
+            if remainder.startswith(";"):
+                recipe.append(remainder[1:])
+        default = default or next(
+            (n for n in target if not n.startswith(".") and "%" not in n), None
+        )
+    phony = set(rules.get(".PHONY", ([], []))[0])
+    recipes, queue, seen = [], goals or [default or ""], set()
     while queue:
         name = queue.pop()
-        if name in seen or name not in rules:
+        if name in seen:
             continue
         seen.add(name)
-        prerequisites, lines = rules[name]
-        recipes.extend(lines)
-        recipes.extend(word for word in prerequisites if "$" in word)
+        prerequisites, recipe = rules.get(name, ([], []))
+        # A recipe-less target that is not phony may take an implicit rule's recipe.
+        if "%" in " ".join([name, *prerequisites]) or not (recipe or name in phony):
+            certain = False
+        recipes.extend(recipe)
         # Prerequisites and recursive $(MAKE) targets run too.
-        queue += prerequisites + [word for line in lines for word in line.split() if word in rules]
-    return "\n".join(recipes)
+        queue += prerequisites + [word for line in recipe for word in line.split() if word in rules]
+    return "\n".join(recipes), certain
 
 
 def _expand(cwd, value):

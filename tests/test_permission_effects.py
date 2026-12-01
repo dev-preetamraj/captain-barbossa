@@ -49,6 +49,61 @@ class EffectClassTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(shell(command, actions=("edit", "commit")).code, code)
 
+    def test_unlexed_git_is_judged_by_its_subcommand_not_its_arguments(self):
+        message = "git commit -q -m 'fix: replace invalid bytes in captured command output'"
+        for command in (
+            message,
+            "git add src/captain_barbossa/checkout/worktrees.py",
+            "git --no-pager -c user.name=x add src/a.py",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    shell(f"cd repo && {command}", actions=("edit", "commit")).code,
+                    "unsupported-syntax",
+                )
+
+    def test_index_only_git_apply_and_restore_are_not_loss(self):
+        for command, code in (
+            ("git restore --staged src/a.py", "granted"),
+            ("git restore -S -- src/a.py", "granted"),
+            ("git restore --staged other.py", "outside-grant"),
+            ("git apply --check x.patch", "granted"),
+            ("git apply --stat --cached x.patch", "granted"),
+            ("git apply --cached x.patch", "outside-grant"),
+            ("git apply --cached --index x.patch", "flagged-loss"),
+            ("git restore --staged --worktree src/a.py", "flagged-loss"),
+            ("git restore -W --staged src/a.py", "flagged-loss"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(shell(command, actions=("edit", "commit")).code, code)
+
+    def test_risky_git_stays_flagged_alone_or_after_cd(self):
+        for command, code in (
+            ("git checkout -- f", "flagged-loss"),
+            ("git restore f", "flagged-loss"),
+            ("git apply f", "flagged-loss"),
+            ("bash -c 'git reset --hard'", "flagged-loss"),
+            ("git -c core.pager='rm -rf x' log", "flagged-loss"),
+            ("git submodule foreach 'git reset --hard'", "flagged-loss"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(shell(f"cd x && {command}").code, code)
+
+    def test_git_output_run_hidden_or_other_repo_index_writes_stay_flagged(self):
+        for command, code in (
+            ("git log -1 --format='rm -rf src' | sh", "flagged-loss"),
+            ("env true; git status x#; git reset --hard", "flagged-loss"),
+            ("git status x#; git reset --hard", "flagged-loss"),
+            ("cd x && git status x#; git reset --hard", "flagged-loss"),
+            ("git -C /other apply --cached x.patch", "flagged-loss"),
+            ("git --git-dir=/o/.git --work-tree=/o restore --staged .", "flagged-loss"),
+            ("cd /other && git restore --staged .", "flagged-boundary"),
+            ("cd x && git restore --staged src/a.py", "flagged-loss"),
+            ("cd x && git log -1 --format='rm -rf src' > r.sh; ./r.sh", "flagged-loss"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(shell(command, actions=("edit", "commit")).code, code)
+
     def test_local_reads_builds_and_tests_stay_quiet(self):
         for command in ("npm test", "cargo build", "kubectl get pods", "pip list"):
             with self.subTest(command=command):
@@ -132,6 +187,9 @@ class EffectClassTests(unittest.TestCase):
         self.assertEqual(shell(heredoc).code, "unsupported-syntax")
         self.assertEqual(shell("echo $X > /dev/null", actions=()).code, "unsupported-syntax")
 
+    def test_unlexable_shell_mid_word_hash_hides_no_write_target(self):
+        self.assertEqual(shell("echo $X x#; echo y > other.py").code, "outside-grant")
+
 
 class DeletionTests(unittest.TestCase):
     def setUp(self):
@@ -212,6 +270,59 @@ class DeletionTests(unittest.TestCase):
         self.assertEqual(self.judge("mv -n src/new.py src/clean.py").code, "flagged-loss")
 
 
+class MakeRecipeTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (self.root / "extra.mk").write_text("test:\n\trm -rf build\n")
+
+    def make_test(self, makefile=None):
+        path = self.root / "Makefile"
+        if isinstance(makefile, bytes):
+            path.write_bytes(makefile)
+        elif makefile is not None:
+            path.write_text(makefile)
+        root = str(self.root)
+        return decide(Request("Bash", root, root, ("src",), ("test",), command="make test")).code
+
+    def test_a_simple_static_test_recipe_is_granted(self):
+        makefile = (
+            "# checks\n.PHONY: test lint\nPYTHON = python3\n.DEFAULT_GOAL := test\n\n"
+            "test: lint ## run tests\n\tuv run pytest \\\n\t\t-q\n\n\n# lint\nlint:\n\truff check .\n"
+        )
+        self.assertEqual(self.make_test(makefile), "granted")
+
+    def test_makefiles_outside_the_static_subset_are_unparsed(self):
+        for case, makefile in {
+            "include": "include extra.mk\ntest:\n\t@echo ok\n",
+            "include read as a rule": "-include extra.mk :\ntest:\n\t@echo ok\n",
+            "other directive": "ifdef CI\ntest:\n\t@echo ok\nendif\n",
+            "unknown special target": ".DEFAULT:\n\trm -rf build\ntest:\n\t@echo ok\n",
+            "$ outside a recipe": "X := $(shell rm -rf build)\ntest:\n\t@echo ok\n",
+            "control variable": "SHELL = ./extra.mk\ntest:\n\t@echo ok\n",
+            "unresolved goal": "lint:\n\t@echo ok\n",
+            "even-backslash fold": "X = a \\\\\ntest:\n\t@echo ok\n",
+            "recipe continued untabbed": "test:\n\t@echo ok \\\nrm -rf build\n",
+            "pattern-rule chain": "test: obj/a.o\n\t@echo ok\nobj/%.o:\n\trm -rf build\n",
+            "undecodable": b"test:\n\t@echo \xff\n",
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(self.make_test(makefile), "unparsed")
+
+    def test_a_missing_or_unreadable_makefile_is_unparsed(self):
+        self.assertEqual(self.make_test(), "unparsed")
+        (self.root / "Makefile").mkdir()
+        self.assertEqual(self.make_test(), "unparsed")
+
+    def test_recipe_lines_make_reads_are_scanned(self):
+        for makefile in (
+            "test:\n\t@echo ok\n# note\n\trm -rf build\n",
+            "test: ; echo a#b; rm -rf build\n",
+            "include extra.mk\ntest: other\n\t@echo ok\nother:\n\trm -rf build\n",
+        ):
+            with self.subTest(makefile=makefile):
+                self.assertEqual(self.make_test(makefile), "flagged-loss")
+
+
 CODEX_PRETOOL = {
     # codex-rs/hooks/src/schema.rs:279-297 (rust-v0.172.0), PreToolUseCommandInput.
     "session_id": "019a-codex",
@@ -272,6 +383,7 @@ class ProviderPayloadTests(SessionCase):
     def test_codex_permission_request_is_total(self):
         # core/src/tools/sandboxing.rs:142-158 adds an optional description.
         inputs = {"command": "make test", "description": "run tests"}
+        (self.project / "Makefile").write_text("test:\n\t@echo ok\n")
         self.codex("PermissionRequest", "Bash", inputs)
         state = store.read_json(self.current.directory / "protocol.json")
         state["assignments"][state["active"]["jack"]]["actions"].append("test")
@@ -373,6 +485,37 @@ class ProviderPayloadTests(SessionCase):
         event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inputs}
         return self.send({**event, "tool_use_id": "pi-1", "cwd": str(self.project)})
 
+    def test_git_discard_of_a_claimed_dirty_file_needs_an_exact_grant(self):
+        git = ["git", "-C", str(self.project), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git[:3], "init", "-q"], check=True)
+        for name in ("notes.md", "clean.md"):
+            (self.project / name).write_text("x\n")
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "init"], check=True)
+        (self.project / "notes.md").write_text("the user's\n")
+        for name in ("notes.md", "clean.md"):
+            edit = f"*** Begin Patch\n*** Update File: {name}\n@@\n-x\n+y\n*** End Patch\n"
+            self.codex("PreToolUse", "apply_patch", {"command": edit})
+        self.assertEqual(protocol.active_assignment(self.crew)["claimed"], ["notes.md", "clean.md"])
+        for command in (
+            "git checkout -- notes.md",
+            "git restore -- notes.md",
+            "git restore --worktree -- notes.md",
+        ):
+            with self.subTest(command=command):
+                _, event = self.codex("PreToolUse", "Bash", {"command": command})
+                self.assertEqual(event["approval"]["code"], "flagged-loss")
+        for command in ("git checkout -- clean.md", "git restore -- clean.md"):
+            with self.subTest(command=command):
+                _, event = self.codex("PreToolUse", "Bash", {"command": command})
+                self.assertEqual(event["approval"]["code"], "granted")
+        assignment = protocol.active_assignment(self.crew)["id"]
+        protocol.grant(self.crew, assignment, "git checkout -- notes.md")
+        _, event = self.codex("PreToolUse", "Bash", {"command": "git checkout -- notes.md"})
+        self.assertEqual(event["approval"]["code"], "captain-grant")
+        _, event = self.codex("PreToolUse", "Bash", {"command": "git checkout -- notes.md"})
+        self.assertEqual(event["approval"]["code"], "flagged-loss")
+
     def test_pi_paths_are_resolved_as_pi_resolves_them(self):
         self.provider("pi")
         with patch.dict(os.environ, {"HOME": "/nonexistent-home"}):
@@ -440,6 +583,7 @@ class ProviderPayloadTests(SessionCase):
 
     def test_an_edit_only_writer_builds_and_tests_with_no_prompt(self):
         captain = shlex.join([sys.executable, "-m", "captain_barbossa", "memory", "add"])
+        (self.project / "Makefile").write_text("test:\n\t@echo ok\n")
         for command in (
             "make test",
             "uv run pytest -q",

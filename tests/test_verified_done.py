@@ -98,6 +98,14 @@ class VerifiedDoneTests(SessionCase):
             delivered["summary"].startswith("[verify] make test NOT RUN [flagged-loss]")
         )
 
+    def test_an_included_prerequisite_hiding_a_flagged_command_is_not_run(self):
+        (self.project / "hidden.mk").write_text("hidden:\n\trm -rf build; touch ran\n")
+        response, delivered = self.done("test", recipe="@echo ok\ninclude hidden.mk\ntest: hidden")
+        receipt = response["verification"]
+        self.assertEqual((receipt["refused"], receipt["exit"]), ("unparsed", None))
+        self.assertFalse((self.project / "ran").exists())
+        self.assertTrue(delivered["summary"].startswith("[verify] make test NOT RUN [unparsed]"))
+
     def test_revoked_lifetime_verification_is_not_run(self):
         with (
             patch.object(protocol.lifetime, "revoked", return_value=True),

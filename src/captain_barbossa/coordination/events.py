@@ -57,6 +57,8 @@ PI_SPACES = re.compile("[\u00a0\u2000-\u200a\u202f\u205f\u3000]")
 # tools/handlers/apply_patch.rs:370-374, rust-v0.172.0); these headers name its files.
 PATCH_FILE = re.compile(r"\*\*\* (Add|Update|Delete) File: (.+)")
 PATCH_MOVE = re.compile(r"\*\*\* Move to: (.+)")
+HOOK_SCAN_BYTES = 1024 * 1024
+HOOK_READ_BYTES = 64 * 1024
 
 
 def patch_paths(patch):
@@ -483,6 +485,33 @@ def claim_decision(events_path, current, record, assignment_id, request):
         return allowed
 
 
+def hook_records(fd: int, incarnation: str) -> tuple[list[dict], bool]:
+    """Only complete UTF-8 lines wholly inside the bounded suffix can authorize a hook."""
+    size = position = os.fstat(fd).st_size
+    start = max(0, size - HOOK_SCAN_BYTES)
+    chunks = []
+    while position > start:
+        length = min(HOOK_READ_BYTES, position - start)
+        position -= length
+        chunk = os.pread(fd, length, position)
+        if len(chunk) != length:
+            raise Unverified("Unreadable crew hook sequence.")
+        chunks.append(chunk)
+    tail = b"".join(reversed(chunks))
+    lines = tail.split(b"\n")
+    records = []
+    for line in lines[1 if start else 0 : -1]:
+        try:
+            previous = json.loads(line.decode("utf-8"))
+        except ValueError:
+            continue
+        if isinstance(previous, dict) and previous.get("incarnation_id") == incarnation:
+            records.append(previous)
+    if start and not any(type(record.get("seq")) is int for record in records):
+        raise Unverified("Cannot establish crew hook sequence within scan bound.")
+    return records, bool(tail and not tail.endswith(b"\n"))
+
+
 def pretool_decision(records, event):
     """Find an unconsumed decision for this exact native call and execution context.
 
@@ -644,15 +673,7 @@ def record_event(events_path, event, reply=True):
     fd = os.open(events_path, os.O_NOFOLLOW | os.O_APPEND | os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(fd, "a+", encoding="utf-8") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
-        file.seek(0)
-        records = []
-        for line in file:
-            try:
-                previous = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(previous, dict) and previous.get("incarnation_id") == incarnation:
-                records.append(previous)
+        records, partial = hook_records(fd, incarnation) if incarnation else ([], False)
         if incarnation:
             try:
                 current = event_incarnation(Path(events_path))
@@ -701,6 +722,9 @@ def record_event(events_path, event, reply=True):
             # no native prompt stays open, so this is audit evidence, never pending approval.
             event["hook_event_name"] = "PermissionDecision"
             event["status"] = f"working: approval {permission.verdict.value} [{permission.code}]"
+        if partial:
+            # Invalidate the unfinished record so a later hook cannot trust it.
+            file.write("\x00\n")
         file.write(event_line(event))
         file.flush()
     if incarnation:
@@ -717,8 +741,8 @@ def record_event(events_path, event, reply=True):
             sys.stdout.flush()
         return permission
     protocol_crew = bool(incarnation) and crew.record.get("execution") == "protocol"
-    if (provider == "codex" or protocol_crew) and event.get("hook_event_name") == "Stop":
-        # Codex Stop accepts decision/reason, not Claude's mail additionalContext.
+    if (provider in {"codex", "pi"} or protocol_crew) and event.get("hook_event_name") == "Stop":
+        # Pi and Codex Stop accept decision/reason, not Claude's mail additionalContext.
         output = {}
         if not event.get("stop_hook_active"):
             try:

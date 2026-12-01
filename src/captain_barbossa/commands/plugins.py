@@ -650,7 +650,9 @@ def remove(name):
         raise CaptainError(f"No plugin named {name} is registered in home settings.")
     path = _settings_path()
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-    start = next(i for i, line in enumerate(lines) if line.strip() == f"[plugins.{name}]")
+    start = next((i for i, line in enumerate(lines) if line.strip() == f"[plugins.{name}]"), None)
+    if start is None:
+        raise CaptainError(f"Could not edit {path} safely; edit [plugins] by hand.")
     end = next(
         (i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines)
     )
