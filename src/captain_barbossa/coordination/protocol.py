@@ -1,5 +1,6 @@
 """Explicit assignment state and acknowledged delivery, local to one session."""
 
+import copy
 import fcntl
 import hashlib
 import json
@@ -96,9 +97,13 @@ def checkpoint(directory, timeout=None):
     # ponytail: one session lock; split by assignment only if contention matters.
     with lock(directory / "protocol.lock", timeout):
         path = directory / "protocol.json"
-        state = read_json(path) if path.exists() else {"active": {}, "assignments": {}}
+        state = read_json(path) if path.exists() else None
+        snapshot = copy.deepcopy(state)
+        if state is None:
+            state = {"active": {}, "assignments": {}}
         yield state
-        write_json(path, state)
+        if state != snapshot:
+            write_json(path, state)
 
 
 def protected_paths():
