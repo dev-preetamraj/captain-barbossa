@@ -9,8 +9,8 @@ import sys
 import time
 import unittest
 import uuid
-from unittest.mock import Mock, patch
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock, call, patch
 
 from home_isolation import SessionCase
 
@@ -160,6 +160,64 @@ class InteractiveLifetimeTests(SessionCase):
                 lifetime.run(self.session.directory, ref)
             popen.assert_not_called()
 
+    def test_shutdown_clears_subreaper_once_even_when_baseline_fails(self):
+        for baseline in (set(), ValueError("baseline failed")):
+            with self.subTest(baseline=baseline):
+                self.crew["incarnation_id"] = uuid.uuid4().hex
+                store.write_json(self.session.meta_path, self.session.meta)
+                ref = self.prepare([sys.executable, "-c", "pass"])
+                with (
+                    patch.object(lifetime, "_LINUX", True),
+                    patch.object(lifetime, "_subreaper") as subreaper,
+                    patch.object(lifetime, "_live_children", side_effect=[baseline, set()]),
+                    patch.object(lifetime, "_reap_group_zombies"),
+                    lifetime.claim(self.session, ref) as job,
+                ):
+                    job.start(detached=True)
+                    deadline = time.monotonic() + 5
+                    while job.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertEqual(job.poll(), 0)
+                    stopped = job.shutdown()
+                    self.assertTrue(stopped.ok, stopped.reason)
+                    self.assertEqual(job.shutdown(), stopped)
+                    self.assertEqual(subreaper.call_args_list, [call(True), call(False)])
+                    self.assertTrue(job.finish().ok)
+                    receipt = lifetime.read(self.session, ref)["shutdown"]
+                    self.assertEqual(
+                        receipt["escape_state"],
+                        "unverified" if isinstance(baseline, Exception) else "none-surviving",
+                    )
+
+    def test_failed_guard_spawn_clears_subreaper_without_success_receipt(self):
+        ref = self.prepare()
+        with (
+            patch.object(lifetime, "_LINUX", True),
+            patch.object(lifetime, "_subreaper") as subreaper,
+            patch.object(lifetime, "_live_children", return_value=set()),
+            patch.object(lifetime.subprocess, "Popen", side_effect=OSError("spawn failed")),
+        ):
+            with self.assertRaises(CaptainError), lifetime.claim(self.session, ref) as job:
+                job.start(detached=True)
+            self.assertEqual(subreaper.call_args_list, [call(True), call(False)])
+        self.assertEqual(lifetime.read(self.session, ref)["state"], "claimed")
+
+    def test_failed_subreaper_enable_does_not_attempt_reset(self):
+        ref = self.prepare()
+        with (
+            patch.object(lifetime, "_LINUX", True),
+            patch.object(lifetime, "_subreaper", side_effect=OSError("enable failed")) as subreaper,
+            patch.object(lifetime.subprocess, "Popen", side_effect=OSError("spawn failed")),
+            lifetime.claim(self.session, ref) as job,
+        ):
+            with self.assertRaises(CaptainError):
+                job.start(detached=True)
+            self.assertFalse(job.shutdown().ok)
+            self.assertFalse(job.shutdown().ok)
+            self.assertFalse(job.finish().ok)
+            subreaper.assert_called_once_with(True)
+        self.assertEqual(lifetime.read(self.session, ref)["state"], "claimed")
+
     def test_owner_waits_for_brief_liveness_probe(self):
         ref = self.prepare()
 
@@ -177,8 +235,10 @@ class InteractiveLifetimeTests(SessionCase):
     def test_busy_owner_cannot_be_claimed_twice(self):
         ref = self.prepare()
         with lifetime.claim(self.session, ref):
+            started = time.monotonic()
             with self.assertRaises(CaptainError), lifetime.claim(self.session, ref):
                 self.fail("second owner")
+            self.assertLess(time.monotonic() - started, 2)
 
     def test_stale_incarnation_cannot_launch(self):
         ref = self.prepare()
