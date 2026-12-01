@@ -1182,7 +1182,9 @@ def relay(crew):
     number of times. Sent or accepted mail is never resent on a mere timeout."""
     directory, base = crew.session.directory, crew.protocol_base
     gone = owner_gone(crew)
-    states = protocol_state.command_states(base) if gone != "unreadable" else {}
+    if gone == "unreadable":
+        return
+    states = protocol_state.command_states(base)
     consumed, bounced = [], []
     with lock(directory / "protocol.lock"):
         for message in queued(directory, crew.crew_id):
