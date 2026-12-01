@@ -373,6 +373,37 @@ class ProviderPayloadTests(SessionCase):
         event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inputs}
         return self.send({**event, "tool_use_id": "pi-1", "cwd": str(self.project)})
 
+    def test_git_discard_of_a_claimed_dirty_file_needs_an_exact_grant(self):
+        git = ["git", "-C", str(self.project), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git[:3], "init", "-q"], check=True)
+        for name in ("notes.md", "clean.md"):
+            (self.project / name).write_text("x\n")
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "init"], check=True)
+        (self.project / "notes.md").write_text("the user's\n")
+        for name in ("notes.md", "clean.md"):
+            edit = f"*** Begin Patch\n*** Update File: {name}\n@@\n-x\n+y\n*** End Patch\n"
+            self.codex("PreToolUse", "apply_patch", {"command": edit})
+        self.assertEqual(protocol.active_assignment(self.crew)["claimed"], ["notes.md", "clean.md"])
+        for command in (
+            "git checkout -- notes.md",
+            "git restore -- notes.md",
+            "git restore --worktree -- notes.md",
+        ):
+            with self.subTest(command=command):
+                _, event = self.codex("PreToolUse", "Bash", {"command": command})
+                self.assertEqual(event["approval"]["code"], "flagged-loss")
+        for command in ("git checkout -- clean.md", "git restore -- clean.md"):
+            with self.subTest(command=command):
+                _, event = self.codex("PreToolUse", "Bash", {"command": command})
+                self.assertEqual(event["approval"]["code"], "granted")
+        assignment = protocol.active_assignment(self.crew)["id"]
+        protocol.grant(self.crew, assignment, "git checkout -- notes.md")
+        _, event = self.codex("PreToolUse", "Bash", {"command": "git checkout -- notes.md"})
+        self.assertEqual(event["approval"]["code"], "captain-grant")
+        _, event = self.codex("PreToolUse", "Bash", {"command": "git checkout -- notes.md"})
+        self.assertEqual(event["approval"]["code"], "flagged-loss")
+
     def test_pi_paths_are_resolved_as_pi_resolves_them(self):
         self.provider("pi")
         with patch.dict(os.environ, {"HOME": "/nonexistent-home"}):

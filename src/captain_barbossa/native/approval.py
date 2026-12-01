@@ -840,14 +840,15 @@ def _git(args):
         hard = any(arg in ("--hard", "--merge", "--keep") for arg in rest)
         return _Use("flagged-loss" if hard else "flagged-history")
     if sub in ("checkout", "restore") and "--" in rest:
-        # The pathspec form rewrites only the named paths; owned ones are the crew's own.
+        # The pathspec form rewrites the named paths whole, discarding a claimed file's changes.
         index = rest.index("--")
         if any(not arg.startswith("-") for arg in rest[:index]) and sub == "checkout":
             return _Use("flagged-loss")
         if rest[index + 1 :] and all(
             arg in ("-q", "--quiet", "-W", "--worktree") for arg in rest[:index]
         ):
-            return _Use(action="edit", writes=tuple(rest[index + 1 :]))
+            paths = tuple(rest[index + 1 :])
+            return _Use(action="edit", writes=paths, overwrites=paths)
         return _Use("flagged-loss")
     if sub in ("rm", "mv"):
         return _git_move(sub, rest)
