@@ -783,7 +783,7 @@ class ManagedJob:
 def claim(session, ref):
     """The actual native owner holds this through wait and guard shutdown."""
     session = _session(session)
-    with store.lock(_path(session, ref, ".owner"), timeout=0):
+    with store.lock(_path(session, ref, ".owner"), timeout=store.OWNER_LOCK_TIMEOUT):
         with store.lock(_path(session, ref, ".lock")):
             record = read(session, ref)
             current = _session(session).meta["crew"].get(record["crew_id"], {})

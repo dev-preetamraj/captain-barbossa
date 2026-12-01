@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from .. import lifetime
@@ -23,12 +24,20 @@ from ..checkout import execution
 from ..foundation import config
 from ..foundation.runtime import CaptainError
 from ..foundation.sessions import Session
-from ..foundation.store import read_json, state_root, temp_root, write_json, write_text
+from ..foundation.store import (
+    OWNER_LOCK_TIMEOUT,
+    lock,
+    read_json,
+    state_root,
+    temp_root,
+    write_json,
+    write_text,
+)
 from ..native import native_history
 from ..native.instructions import QUIET_PROMPT
 from ..native.models import headless_argv, headless_report
 from . import protocol
-from .background_state import alive, held, paths, stem
+from .background_state import alive, paths, stem
 
 # Seconds `crew --background` waits for the owner's startup receipt.
 STARTUP = 10
@@ -285,9 +294,11 @@ def run(path):
     """The owner: hold the lock for the whole run and record exactly one outcome."""
     record_path = Path(path)
     files = paths(record_path.with_name(record_path.name.removesuffix(".json")))
-    with held(files["lock"]) as ours:
-        if not ours:
-            return  # another owner holds this run
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(lock(files["lock"], timeout=OWNER_LOCK_TIMEOUT))
+        except CaptainError:
+            return
         record = _claim(files)
         if record is None:
             return

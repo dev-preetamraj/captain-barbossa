@@ -186,6 +186,31 @@ class OwnerLifetimeTests(SessionCase):
         self.assertNotIn(command, protocol_state.command_states(base))
         self.assertNotIn("ready", [r["kind"] for r in protocol_state.journal(base)[0]])
 
+    def test_owner_waits_for_brief_liveness_probe(self):
+        base = fake_protocol.prepare(self.session, self.crew)
+        with (
+            patch.object(protocol_owner.Owner, "serve") as serve,
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            with store.lock(protocol_state.paths(base)["owner_lock"]):
+                owner = pool.submit(protocol_owner.run, base)
+                with self.assertRaises(TimeoutError):
+                    owner.result(timeout=0.1)
+            owner.result(timeout=2)
+        serve.assert_called_once()
+        self.assertTrue(protocol_state.paths(base)["claimed"].exists())
+
+    def test_competing_owner_is_rejected_within_bound(self):
+        base = fake_protocol.prepare(self.session, self.crew)
+        with (
+            patch.object(protocol_owner.Owner, "serve") as serve,
+            ThreadPoolExecutor(max_workers=1) as pool,
+            store.lock(protocol_state.paths(base)["owner_lock"]),
+        ):
+            pool.submit(protocol_owner.run, base).result(timeout=2)
+        serve.assert_not_called()
+        self.assertTrue(protocol_state.paths(base)["intent"].exists())
+
     def test_one_launch_is_claimed_by_exactly_one_owner(self):
         base = fake_protocol.prepare(self.session, self.crew)
         owners = [fake_protocol.spawn(base, self.log) for _ in range(2)]

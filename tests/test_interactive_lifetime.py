@@ -10,6 +10,7 @@ import time
 import unittest
 import uuid
 from unittest.mock import Mock, patch
+from concurrent.futures import ThreadPoolExecutor
 
 from home_isolation import SessionCase
 
@@ -158,6 +159,20 @@ class InteractiveLifetimeTests(SessionCase):
             with self.assertRaises(CaptainError):
                 lifetime.run(self.session.directory, ref)
             popen.assert_not_called()
+
+    def test_owner_waits_for_brief_liveness_probe(self):
+        ref = self.prepare()
+
+        def claim():
+            with lifetime.claim(self.session, ref):
+                return lifetime.read(self.session, ref)["state"]
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with store.lock(lifetime._path(self.session, ref, ".owner")):
+                owner = pool.submit(claim)
+                with self.assertRaises(TimeoutError):
+                    owner.result(timeout=0.1)
+            self.assertEqual(owner.result(timeout=2), "claimed")
 
     def test_busy_owner_cannot_be_claimed_twice(self):
         ref = self.prepare()
