@@ -7,6 +7,10 @@ from ..foundation.runtime import CaptainError
 from ..native.models import PROVIDERS
 
 
+def _where(name, key):
+    return config.source("profiles", name, key) or "settings"
+
+
 def apply(args):
     """Return recruitment arguments with the selected profile below explicit flags."""
     name = getattr(args, "profile", None)
@@ -26,13 +30,16 @@ def apply(args):
     if not isinstance(profile, dict):
         raise CaptainError(f"[profiles.{name}] must be a table.")
     for key, value in profile.items():
-        where = config.source("profiles", name, key) or "settings"
         if key not in choices:
-            raise CaptainError(f"[profiles.{name}] unknown key {key!r} from {where}.")
+            raise CaptainError(f"[profiles.{name}] unknown key {key!r} from {_where(name, key)}.")
         if not isinstance(value, str) or not value.strip():
-            raise CaptainError(f"[profiles.{name}] {key} must be a nonempty string from {where}.")
+            raise CaptainError(
+                f"[profiles.{name}] {key} must be a nonempty string from {_where(name, key)}."
+            )
         if choices[key] is not None and value not in choices[key]:
-            raise CaptainError(f"[profiles.{name}] invalid {key} {value!r} from {where}.")
+            raise CaptainError(
+                f"[profiles.{name}] invalid {key} {value!r} from {_where(name, key)}."
+            )
     effective, sources = copy(args), {}
     for key, value in profile.items():
         attribute = {"agent": "crew_agent", "execution": "background"}.get(key, key)
@@ -44,6 +51,5 @@ def apply(args):
             explicit = getattr(args, attribute, None)
         if not explicit:
             setattr(effective, attribute, value == "background" if key == "execution" else value)
-            where = config.source("profiles", name, key) or "settings"
-            sources[key] = f"[profiles.{name}] {key} from {where}"
+            sources[key] = f"[profiles.{name}] {key} from {_where(name, key)}"
     return effective, sources

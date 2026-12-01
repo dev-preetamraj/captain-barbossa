@@ -177,6 +177,20 @@ class RecruitmentProfilesTests(SessionCase):
         self.assertEqual(saved["sources"], result["sources"])
         self.assertNotIn("placement", result["effective"])
 
+    def test_a_valid_profile_resolves_each_source_once_for_the_effective_output(self):
+        self.settings = {"profiles": {"review": {"agent": "codex", "model": "cheap"}}}
+        with patch.object(config, "source", return_value=None) as source:
+            profiles.apply(self.args("--profile", "review"))
+        self.assertEqual(source.call_count, 2)
+
+    def test_an_invalid_profile_field_names_the_file_that_set_it(self):
+        self.settings = {"profiles": {"review": {"agent": "wrong"}}}
+        with (
+            patch.object(config, "source", return_value=Path("/set/here.toml")),
+            self.assertRaisesRegex(runtime.CaptainError, "invalid agent.*/set/here.toml"),
+        ):
+            profiles.apply(self.args("--profile", "review"))
+
     def test_invalid_profiles_and_background_combinations_allocate_nothing(self):
         cases = [
             ({}, (), "Unknown recruitment profile"),
