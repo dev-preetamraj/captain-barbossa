@@ -262,7 +262,8 @@ prompts, or completion; native idle alone does not mean the assignment is done.
 Claude Code crew, and Codex crew on 0.164.0+ once the user trusts the launch
 hooks in Codex's review prompt, block their own turn via a `Stop` hook until
 mail is read and the assignment finishes or asks a question; untrusted or older
-Codex falls back to `notify`, and pi cannot block.
+Codex falls back to `notify`. Pi checks the same `Stop` decision before settling
+and requests one continuation when blocked.
 Crew never stop at a native permission prompt: Claude crew run in auto mode and
 hooks deny only risky effects (losing others' work, history rewrites, push/publish,
 writes outside the checkout) with a reason. The crew then asks; with your OK the

@@ -741,8 +741,8 @@ def record_event(events_path, event, reply=True):
             sys.stdout.flush()
         return permission
     protocol_crew = bool(incarnation) and crew.record.get("execution") == "protocol"
-    if (provider == "codex" or protocol_crew) and event.get("hook_event_name") == "Stop":
-        # Codex Stop accepts decision/reason, not Claude's mail additionalContext.
+    if (provider in {"codex", "pi"} or protocol_crew) and event.get("hook_event_name") == "Stop":
+        # Pi and Codex Stop accept decision/reason, not Claude's mail additionalContext.
         output = {}
         if not event.get("stop_hook_active"):
             try:

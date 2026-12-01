@@ -254,8 +254,9 @@ continues; otherwise it returns the undelivered body and refuses the report. Cla
 unfinished with no question pending; a crew waiting on an answer to `ask` may still
 stop. Supported Codex crew (0.164.0+, once the user trusts the launch hooks in
 Codex's review prompt) block the same way; untrusted or older Codex falls back to
-`notify`. Pi cannot block, so acting on delivered mail and finishing with `done`
-remain instructions for it. See
+`notify`. Pi checks the same decision before settling and requests one continuation
+when blocked. The second check lets the turn settle, so acting on delivered mail and
+finishing with `done` remain instructions for it. See
 [assignments and mail](assignments.md) for delivery and acknowledgement.
 
 ## Waiting for crew to finish

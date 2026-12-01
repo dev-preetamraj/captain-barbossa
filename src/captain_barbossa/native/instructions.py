@@ -142,7 +142,7 @@ Finish:
 Done runs the verify target first; use a 10-minute command timeout.
 Uses launch-bound CAPTAIN_ASSIGNMENT; replacements require --assignment ID.
 Native idle is inactivity, never completion.
-Print the same report as your final message; report blockers through ask.
+Run done first. Print the same report as your final message; report blockers through ask.
 """
         if is_crew
         else f"""Do not create Herdr panes/tabs yourself or substitute hidden built-in subagents.
@@ -350,7 +350,7 @@ def native_args(provider, instructions, model=None, events=None, add_dirs=()):
         ]
         flags += ["--permission-mode", "auto"] if crew else []
     elif provider == "pi":
-        # pi has no hook/notify mechanism, so crew state falls back to pane reading.
+        # Pi has no native hook flag; its managed extension handles crew hooks.
         flags = ["--append-system-prompt", instructions]
     elif provider == "grok":
         # Grok uses Claude-compatible hooks but no --settings flag and we avoid

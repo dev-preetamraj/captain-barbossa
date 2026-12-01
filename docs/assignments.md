@@ -88,7 +88,10 @@ captain inbox Jack
 
 Busy panes hold mail until a turn boundary. Pane doorbells respect startup grace, approval prompts, drafts, and unreadable composers. A hold does not authorize typing over a human draft, however old it becomes. Held or bounced delivery is surfaced rather than treated as successful work.
 
-Claude Stop hooks, and trusted supported pane-mode Codex hooks, block unfinished assignments with no pending question and unread mail. Recursive Stop calls and hook errors fail open. Pi cannot block its native stop this way, so completion remains an instruction and protocol obligation.
+Claude Stop hooks, and trusted supported pane-mode Codex hooks, block unfinished assignments with no pending question and unread mail.
+Recursive Stop calls and hook errors fail open.
+Pi checks the same Stop decision before settling and requests one continuation when blocked.
+The second check lets the turn settle, so explicit `done` remains required.
 
 ## Follow-ups and handoffs
 

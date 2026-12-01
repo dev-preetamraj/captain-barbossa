@@ -1,9 +1,13 @@
-"""The Claude Stop hook must refuse a turn that leaves mail unread or the assignment unfinished."""
+"""Stop hooks refuse turns that leave mail unread or assignments unfinished."""
 
 import contextlib
 import io
 import json
 import os
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +17,7 @@ from captain_barbossa import cli
 from captain_barbossa.coordination import events, protocol
 from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import sessions, store
-from captain_barbossa.native import eventlog
+from captain_barbossa.native import eventlog, pi_history
 from captain_barbossa.native.pane import Pane
 from tests.home_isolation import SessionCase
 
@@ -206,9 +210,34 @@ class StopHookTests(SessionCase):
         self.assertEqual(json.loads(self.logged()[0])["hook_event_name"], "Notification")
         self.assertEqual(len(self.still_queued()), 1)
 
-    def codex(self):
-        self.crew.record["provider"] = "codex"
+    def provider(self, name, execution=None):
+        self.crew.record["provider"] = name
+        if execution is None:
+            self.crew.record.pop("execution", None)
+        else:
+            self.crew.record["execution"] = execution
         store.write_json(self.current.meta_path, self.current.meta)
+
+    def codex(self):
+        self.provider("codex")
+
+    def test_pi_protocol_stop_blocks_an_unfinished_assignment(self):
+        self.provider("pi", "protocol")
+        output = self.decision({"hook_event_name": "Stop"})
+        self.assertEqual(output["decision"], "block")
+        self.assertIn("captain done Jack", output["reason"])
+
+    def test_pi_protocol_active_stop_hook_returns_empty_decision(self):
+        self.provider("pi", "protocol")
+        self.assertEqual(self.decision({"hook_event_name": "Stop", "stop_hook_active": True}), {})
+
+    def test_pi_pane_stop_blocks_without_receipting_mail(self):
+        self.provider("pi")
+        self.mail()
+        output = self.decision({"hook_event_name": "Stop"})
+        self.assertEqual(set(output), {"decision", "reason"})
+        self.assertEqual(output["decision"], "block")
+        self.assertEqual(len(self.still_queued()), 1)
 
     def test_environment_hook_routes_stop_startup_and_notify_to_launch_identity(self):
         self.codex()
@@ -289,6 +318,60 @@ class StopHookTests(SessionCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class PiStopExtensionTests(unittest.TestCase):
+    def run_extension(self, hook):
+        source = pi_history.extension("/tmp/r", "/tmp/e.jsonl", "i1", hook=hook)
+        harness = (
+            source.replace("export default function", "const main = function")
+            + """
+const handlers = {};
+main({ on: (name, fn) => { handlers[name] = fn; } });
+const ctx = { cwd: '/w', sessionManager: { getSessionId: () => 's1' } };
+await handlers.before_agent_start({}, ctx);
+const first = await handlers.agent_before_settle({ entries: [] }, ctx);
+const second = await handlers.agent_before_settle({ entries: [] }, ctx);
+console.log(JSON.stringify([first ?? null, second ?? null]));
+"""
+        )
+        return subprocess.run(
+            ["node", "--input-type=module", "-e", harness],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def test_pi_stop_hook_continues_once_then_settles(self):
+        with tempfile.TemporaryDirectory() as root:
+            seen = Path(root) / "seen.jsonl"
+            hook = Path(root) / "hook.py"
+            hook.write_text(
+                "import json, sys\n"
+                "event = json.load(sys.stdin)\n"
+                f"with open({str(seen)!r}, 'a') as file: file.write(json.dumps(event) + '\\n')\n"
+                "if not event['stop_hook_active']:\n"
+                "    print(json.dumps({'decision': 'block', 'reason': 'Run captain done.'}))\n"
+                "else:\n"
+                "    print('{}')\n",
+                encoding="utf-8",
+            )
+            done = self.run_extension([sys.executable, str(hook)])
+            recorded = [json.loads(line) for line in seen.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(done.returncode, 0, done.stderr)
+        first, second = json.loads(done.stdout)
+        self.assertTrue(first["continue"])
+        self.assertEqual(first["entries"][0]["type"], "custom_message")
+        self.assertEqual(first["entries"][0]["content"], "Run captain done.")
+        self.assertIsNone(second)
+        self.assertEqual([event["stop_hook_active"] for event in recorded], [False, True])
+
+    def test_pi_stop_hook_failure_settles(self):
+        with tempfile.TemporaryDirectory() as root:
+            done = self.run_extension([str(Path(root) / "missing")])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), [None, None])
 
 
 class HookRegistrationTests(unittest.TestCase):

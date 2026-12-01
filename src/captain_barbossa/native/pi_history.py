@@ -46,14 +46,20 @@ BLOCK = """  pi.on('tool_call', async (event) => {
 """
 
 
-# The same Claude-shaped PreToolUse the other providers' hook command answers. It fails
-# closed: a missing hook, timeout, non-zero exit or invalid output blocks the call.
-HOOK_BLOCK = """  pi.on('tool_call', async (event, ctx) => {
+# PreToolUse fails closed; Stop only nudges once and fails open so pi can settle.
+HOOK_BLOCK = """  const runHook = (event, ctx) => spawnSync(HOOK[0], HOOK.slice(1), {
+    encoding: 'utf8', timeout: 30000, input: JSON.stringify({
+      ...event, session_id: ctx.sessionManager.getSessionId(), cwd: ctx.cwd
+    })
+  });
+  let stopHookActive = false;
+  pi.on('before_agent_start', () => { stopHookActive = false; });
+  pi.on('tool_call', async (event, ctx) => {
     const stop = (why) => ({ block: true, reason: `Captain hook failed (${why}): the call is blocked; run captain ask.` });
-    const run = spawnSync(HOOK[0], HOOK.slice(1), { encoding: 'utf8', timeout: 30000, input: JSON.stringify({
+    const run = runHook({
       hook_event_name: 'PreToolUse', tool_name: event.toolName, tool_input: event.input,
-      tool_use_id: event.toolCallId, session_id: ctx.sessionManager.getSessionId(), cwd: ctx.cwd
-    }) });
+      tool_use_id: event.toolCallId
+    }, ctx);
     if (run.error) return stop(run.error.code || 'could not run');
     if (run.status !== 0) return stop(run.signal ? `signal ${run.signal}` : `exit ${run.status}`);
     // A clean run that prints nothing is the hook's own "no verdict"; anything else must parse.
@@ -65,6 +71,20 @@ HOOK_BLOCK = """  pi.on('tool_call', async (event, ctx) => {
       return { block: true, reason: verdict.permissionDecisionReason || 'Denied by the captain: run captain ask.' };
     }
     if (decision !== 'allow') return stop('invalid output');
+  });
+  pi.on('agent_before_settle', async (event, ctx) => {
+    const run = runHook({ hook_event_name: 'Stop', stop_hook_active: stopHookActive }, ctx);
+    if (run.error || run.status !== 0 || !run.stdout.trim()) return;
+    let verdict = null;
+    try { verdict = JSON.parse(run.stdout); } catch { return; }
+    if (verdict?.decision !== 'block' || typeof verdict.reason !== 'string') return;
+    stopHookActive = true;
+    return {
+      entries: [...event.entries, {
+        type: 'custom_message', customType: 'captain-stop', content: verdict.reason, display: false
+      }],
+      continue: true
+    };
   });
 """
 
