@@ -6,6 +6,8 @@ import os
 import signal
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import fake_protocol
@@ -60,6 +62,53 @@ class OwnerLifetimeTests(SessionCase):
 
     def ref(self, base):
         return protocol_state.read_launch(base)["lifetime_id"]
+
+    def test_concurrent_launch_updates_preserve_stop_and_owner_fields(self):
+        base = fake_protocol.prepare(self.session, self.crew)
+        owner_read = threading.Event()
+        release_owner = threading.Event()
+        read_launch = protocol_state.read_launch
+
+        def paused_read(path):
+            record = read_launch(path)
+            if not owner_read.is_set():
+                owner_read.set()
+                self.assertTrue(release_owner.wait(2))
+            return record
+
+        with (
+            patch.object(protocol_state, "read_launch", side_effect=paused_read),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            owner = pool.submit(protocol_state.update_launch, base, listening=True)
+            self.assertTrue(owner_read.wait(2))
+            stop = pool.submit(protocol_state.update_launch, base, owner_stop=True)
+            try:
+                stop.result(timeout=0.1)
+            except TimeoutError:
+                pass
+            finally:
+                release_owner.set()
+            owner.result(timeout=2)
+            stop.result(timeout=2)
+        launch = read_launch(base)
+        self.assertTrue(launch.get("owner_stop"))
+        self.assertTrue(launch.get("listening"))
+
+    def test_owner_publishes_listening_while_recruiter_holds_launch_lock(self):
+        base = fake_protocol.prepare(self.session, self.crew)
+        with (
+            patch.object(
+                protocol_owner.Owner,
+                "serve",
+                side_effect=lambda: protocol_state.update_launch(base, listening=True),
+            ),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            with store.lock(protocol_state.paths(base)["launch_lock"]):
+                pool.submit(protocol_owner.run, base).result(timeout=2)
+                self.assertTrue(protocol_state.read_launch(base)["listening"])
+                self.assertTrue(protocol_state.paths(base)["claimed"].exists())
 
     def test_shutdown_command_stops_the_group_with_a_clean_receipt(self):
         base, _ = self.launch()
