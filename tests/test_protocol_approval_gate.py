@@ -112,6 +112,7 @@ class ProtocolApprovalGateTests(SessionCase):
 
     def test_done_keeps_reads_tests_protocol_and_last_owned_edits(self):
         self.finish()
+        (self.project / "Makefile").write_text("test:\n\t@echo ok\n")
         for provider in ("pi", "codex"):
             for command in (
                 "git status",

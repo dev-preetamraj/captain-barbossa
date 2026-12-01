@@ -225,7 +225,6 @@ class ApprovalTests(unittest.TestCase):
                 ("git diff -- src/other.py | head -50", "granted"),
                 ("cat src/other.py && grep -n foo docs/x.md", "granted"),
                 ("sed -n 1,40p src/other.py", "granted"),
-                ("make test 2>&1 | tail -20", "granted"),
                 ("uv run --locked python -m unittest tests.test_mine -v", "granted"),
                 ("uv run --locked python -m unittest discover -s tests -v", "granted"),
                 ("ruff check src/other.py", "granted"),
@@ -366,7 +365,9 @@ class ApprovalTests(unittest.TestCase):
                     )
                     self.assertEqual(decision.code, code)
             project = Path(__file__).resolve().parents[1]
-            self.assertIsNone(recipe_flag(project, ["test"]))
+            for goal in ("test", "gate", "lint"):
+                self.assertIsNone(recipe_flag(project, [goal]))
+        self.assertEqual(bash("make test 2>&1 | tail -20").code, "unparsed")
 
     def test_make_preferred_makefiles_escalate(self):
         with tempfile.TemporaryDirectory() as root:
@@ -500,7 +501,7 @@ class ApprovalTests(unittest.TestCase):
                 ("cat <<EOF", "unsupported-syntax"),
                 ("FOO=1 make test", "wrapper"),
                 ("git -C /tmp status", "wrapper"),
-                ("make gate", "unknown-command"),
+                ("make gate", "unparsed"),
                 ("sed -i s/a/b/ src/mine.py", "unknown-command"),
                 ("sed 's/a/b/w out' src/mine.py", "unknown-command"),
                 ("sed 's/a/b/e' src/mine.py", "unknown-command"),
@@ -537,7 +538,7 @@ class ApprovalTests(unittest.TestCase):
         self.check(
             [
                 ("echo x > docs/notes/a", "action-not-granted"),
-                ("make test", "action-not-granted"),
+                ("uv run pytest -q", "action-not-granted"),
                 ("git add src/mine.py", "action-not-granted"),
                 ("touch docs/notes/a", "action-not-granted"),
                 ("cat src/mine.py", "granted"),
@@ -715,7 +716,7 @@ class ApprovalTests(unittest.TestCase):
         def argv(*words):
             return decide(Request("Bash", PROJECT, PROJECT, OWNED, ALL_ACTIONS, argv=words)).code
 
-        self.assertEqual(argv("bash", "-lc", "git status && make test"), "granted")
+        self.assertEqual(argv("bash", "-lc", "git status && cat src/mine.py"), "granted")
         self.assertEqual(argv("zsh", "-c", "rm -rf src"), "flagged-loss")
         self.assertEqual(argv("fish", "-c", "ls"), "shell")
         self.assertEqual(argv("git", "status"), "granted")

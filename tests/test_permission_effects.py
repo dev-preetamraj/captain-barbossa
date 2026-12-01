@@ -212,6 +212,59 @@ class DeletionTests(unittest.TestCase):
         self.assertEqual(self.judge("mv -n src/new.py src/clean.py").code, "flagged-loss")
 
 
+class MakeRecipeTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (self.root / "extra.mk").write_text("test:\n\trm -rf build\n")
+
+    def make_test(self, makefile=None):
+        path = self.root / "Makefile"
+        if isinstance(makefile, bytes):
+            path.write_bytes(makefile)
+        elif makefile is not None:
+            path.write_text(makefile)
+        root = str(self.root)
+        return decide(Request("Bash", root, root, ("src",), ("test",), command="make test")).code
+
+    def test_a_simple_static_test_recipe_is_granted(self):
+        makefile = (
+            "# checks\n.PHONY: test lint\nPYTHON = python3\n.DEFAULT_GOAL := test\n\n"
+            "test: lint ## run tests\n\tuv run pytest \\\n\t\t-q\n\n\n# lint\nlint:\n\truff check .\n"
+        )
+        self.assertEqual(self.make_test(makefile), "granted")
+
+    def test_makefiles_outside_the_static_subset_are_unparsed(self):
+        for case, makefile in {
+            "include": "include extra.mk\ntest:\n\t@echo ok\n",
+            "include read as a rule": "-include extra.mk :\ntest:\n\t@echo ok\n",
+            "other directive": "ifdef CI\ntest:\n\t@echo ok\nendif\n",
+            "unknown special target": ".DEFAULT:\n\trm -rf build\ntest:\n\t@echo ok\n",
+            "$ outside a recipe": "X := $(shell rm -rf build)\ntest:\n\t@echo ok\n",
+            "control variable": "SHELL = ./extra.mk\ntest:\n\t@echo ok\n",
+            "unresolved goal": "lint:\n\t@echo ok\n",
+            "even-backslash fold": "X = a \\\\\ntest:\n\t@echo ok\n",
+            "recipe continued untabbed": "test:\n\t@echo ok \\\nrm -rf build\n",
+            "pattern-rule chain": "test: obj/a.o\n\t@echo ok\nobj/%.o:\n\trm -rf build\n",
+            "undecodable": b"test:\n\t@echo \xff\n",
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(self.make_test(makefile), "unparsed")
+
+    def test_a_missing_or_unreadable_makefile_is_unparsed(self):
+        self.assertEqual(self.make_test(), "unparsed")
+        (self.root / "Makefile").mkdir()
+        self.assertEqual(self.make_test(), "unparsed")
+
+    def test_recipe_lines_make_reads_are_scanned(self):
+        for makefile in (
+            "test:\n\t@echo ok\n# note\n\trm -rf build\n",
+            "test: ; echo a#b; rm -rf build\n",
+            "include extra.mk\ntest: other\n\t@echo ok\nother:\n\trm -rf build\n",
+        ):
+            with self.subTest(makefile=makefile):
+                self.assertEqual(self.make_test(makefile), "flagged-loss")
+
+
 CODEX_PRETOOL = {
     # codex-rs/hooks/src/schema.rs:279-297 (rust-v0.172.0), PreToolUseCommandInput.
     "session_id": "019a-codex",
@@ -272,6 +325,7 @@ class ProviderPayloadTests(SessionCase):
     def test_codex_permission_request_is_total(self):
         # core/src/tools/sandboxing.rs:142-158 adds an optional description.
         inputs = {"command": "make test", "description": "run tests"}
+        (self.project / "Makefile").write_text("test:\n\t@echo ok\n")
         self.codex("PermissionRequest", "Bash", inputs)
         state = store.read_json(self.current.directory / "protocol.json")
         state["assignments"][state["active"]["jack"]]["actions"].append("test")
@@ -471,6 +525,7 @@ class ProviderPayloadTests(SessionCase):
 
     def test_an_edit_only_writer_builds_and_tests_with_no_prompt(self):
         captain = shlex.join([sys.executable, "-m", "captain_barbossa", "memory", "add"])
+        (self.project / "Makefile").write_text("test:\n\t@echo ok\n")
         for command in (
             "make test",
             "uv run pytest -q",

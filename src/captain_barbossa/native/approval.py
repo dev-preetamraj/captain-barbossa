@@ -211,6 +211,22 @@ PROTECTED_NAMES = {
 PROBE_VERBS = {"herdr": 4, "codex": 4, "claude": 4, "git": 1, "uv": 1, "python3": 0}
 # `python -m` imports from its cwd first, so a writable module there would run as captain.
 CAPTAIN_MODULE = ("captain_barbossa", "captain_barbossa.py")
+MAKE_RULE = re.compile(r"([\w./%-]+(?:\s+[\w./%-]+)*)\s*::?(?!=)([^#;]*)")
+MAKE_ASSIGN = re.compile(r"(\.DEFAULT_GOAL|[A-Za-z_]\w*)\s*(?::{1,3}|[?+])?=(.*)")
+# Special targets that only mark rules; any other `.NAME:` changes how recipes run.
+MAKE_MARKERS = {
+    ".PHONY", ".SILENT", ".DELETE_ON_ERROR", ".NOTPARALLEL", ".PRECIOUS", ".SECONDARY",
+    ".INTERMEDIATE", ".SUFFIXES",
+}  # fmt: skip
+# Variables that change how make or the recipe shell runs without a `$` in any recipe.
+MAKE_CONTROL = {
+    "SHELL", "MAKESHELL", "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MAKE", "PATH",
+    "ENV", "BASH_ENV",
+}  # fmt: skip
+MAKE_DIRECTIVES = {
+    "include", "-include", "sinclude", "load", "-load", "export", "unexport", "override",
+    "define", "endef", "vpath", "ifeq", "ifneq", "ifdef", "ifndef", "else", "endif",
+}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -1241,13 +1257,11 @@ def _judge_deletes(request, cwd, deletes, overwrites=()):
 
 def recipe_flag(cwd, args):
     """The escalation code `make ARGS` earns from the recipes it reaches, or None."""
-    recipes = _make_recipes(cwd, args)
-    if recipes is None:
-        return "unparsed"
+    recipes, certain = _make_recipes(cwd, args)
     flagged = _flagged(recipes)
     if flagged:
         return flagged.code
-    return "unparsed" if "$" in recipes else None
+    return None if certain and "$" not in recipes else "unparsed"
 
 
 def _judge_one(request, cwd, use, scan=None):
@@ -1325,7 +1339,7 @@ def _owns(request, cwd, writes, recursive_copy=False):
 
 
 def _make_recipes(cwd, args):
-    """Reachable recipe text, or None when the inspected makefile is uncertain."""
+    """(reachable recipe text, certain): certain only within the static subset parsed here."""
     directory, makefile, goals, rest = cwd, "Makefile", [], list(args)
     while rest:
         arg = rest.pop(0)
@@ -1340,42 +1354,67 @@ def _make_recipes(cwd, args):
     try:
         # Compare actual names: makefile aliases Makefile on case-insensitive volumes.
         if {entry.name for entry in Path(directory).iterdir()} & {"GNUmakefile", "makefile"}:
-            return None
+            return "", False
         text = (Path(directory) / makefile).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        return ""
-    rules, target, default = {}, None, None
-    for line in text.splitlines():
-        if line.startswith("\t") and target:
-            for name in target:
+        return "", False
+    rules, target, default, certain = {}, None, None, True
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        if line.startswith("\t"):
+            continued = (len(line) - len(line.rstrip("\\"))) % 2
+            following = lines[index + 1] if index + 1 < len(lines) else ""
+            if (not target and line.strip()) or (continued and not following.startswith("\t")):
+                certain = False
+            for name in target or ():
                 rules[name][1].append(line)
             continue
-        match = re.match(r"([\w./%-]+(?:\s+[\w./%-]+)*)\s*::?(?!=)([^#;]*)", line)
-        if match:
-            target = match[1].split()
-            for name in target:
-                prerequisites, lines = rules.setdefault(name, ([], []))
-                prerequisites.extend(match[2].split())
-                remainder = line[match.end() :]
-                if remainder.startswith(";"):
-                    lines.append(remainder[1:])
-            default = default or next((n for n in target if not n.startswith(".")), None)
-        elif goal := re.match(r"\.DEFAULT_GOAL\s*:?=\s*(\S+)", line):
-            default = goal[1]
-        elif line.strip():
-            target = None
-    recipes, queue, seen = [], goals or [default], set()
+        code = line.split("#", 1)[0]
+        if "$" in code or line.endswith("\\"):
+            certain = False
+        if not code.strip():
+            continue
+        if re.match(r"[\w-]*", code.lstrip())[0] in MAKE_DIRECTIVES:
+            certain = False
+            continue
+        if assign := MAKE_ASSIGN.match(code):
+            target, value = None, assign[2].split()
+            if assign[1] == ".DEFAULT_GOAL" and len(value) == 1:
+                default = value[0]
+            elif assign[1] in MAKE_CONTROL or assign[1] == ".DEFAULT_GOAL":
+                certain = False
+            continue
+        match = MAKE_RULE.match(line)
+        if not match:
+            certain = False
+            continue
+        target = match[1].split()
+        if "=" in match[2] or any(n.startswith(".") and n not in MAKE_MARKERS for n in target):
+            certain = False
+        for name in target:
+            prerequisites, recipe = rules.setdefault(name, ([], []))
+            prerequisites.extend(match[2].split())
+            remainder = line[match.end() :]
+            if remainder.startswith(";"):
+                recipe.append(remainder[1:])
+        default = default or next(
+            (n for n in target if not n.startswith(".") and "%" not in n), None
+        )
+    phony = set(rules.get(".PHONY", ([], []))[0])
+    recipes, queue, seen = [], goals or [default or ""], set()
     while queue:
         name = queue.pop()
-        if name in seen or name not in rules:
+        if name in seen:
             continue
         seen.add(name)
-        prerequisites, lines = rules[name]
-        recipes.extend(lines)
-        recipes.extend(word for word in prerequisites if "$" in word)
+        prerequisites, recipe = rules.get(name, ([], []))
+        # A recipe-less target that is not phony may take an implicit rule's recipe.
+        if "%" in " ".join([name, *prerequisites]) or not (recipe or name in phony):
+            certain = False
+        recipes.extend(recipe)
         # Prerequisites and recursive $(MAKE) targets run too.
-        queue += prerequisites + [word for line in lines for word in line.split() if word in rules]
-    return "\n".join(recipes)
+        queue += prerequisites + [word for line in recipe for word in line.split() if word in rules]
+    return "\n".join(recipes), certain
 
 
 def _expand(cwd, value):
