@@ -143,7 +143,18 @@ GIT_LOSS = {
 }  # fmt: skip
 GIT_DESTRUCTIVE = GIT_HISTORY | GIT_LOSS | {"push"}
 APPLY_NO_WRITE = {"--check", "--stat", "--numstat", "--summary"}
-APPLY_FLAGS = APPLY_NO_WRITE | {"--cached", "-R", "--reverse", "-v", "--verbose", "-q", "--quiet"}
+APPLY_FLAGS = APPLY_NO_WRITE | {
+    "--cached",
+    "-R",
+    "--reverse",
+    "-v",
+    "--verbose",
+    "-q",
+    "--quiet",
+    "-w",
+    "--ignore-whitespace",
+    "--recount",
+}
 STAGED = {"--staged", "-S"}
 RESTORE_STAGED_FLAGS = STAGED | {"-q", "--quiet"}
 FORCE_PUSH = {"-f", "--force", "--force-with-lease", "--force-if-includes", "--mirror", "-d"}
@@ -895,6 +906,8 @@ def _tests(module, args):
 
 
 def _git(args):
+    if args[:1] == ["--no-pager"]:
+        args = args[1:]
     if not args or args[0].startswith("-"):
         return _Use("wrapper")
     sub, rest = args[0], args[1:]
@@ -973,7 +986,9 @@ def _git_apply(args):
     """git apply that only checks a patch or only updates the index, else None."""
     split = args.index("--") if "--" in args else len(args)
     options = {arg for arg in args[:split] if arg.startswith("-") and arg != "-"}
-    if options - APPLY_FLAGS or not options & (APPLY_NO_WRITE | {"--cached"}):
+    if not options & (APPLY_NO_WRITE | {"--cached"}):
+        return None
+    if any(not re.fullmatch(r"-[pC][0-9]+|--whitespace=.+", opt) for opt in options - APPLY_FLAGS):
         return None
     if options & APPLY_NO_WRITE:
         return _Use(action="read")

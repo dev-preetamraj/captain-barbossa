@@ -77,6 +77,23 @@ class EffectClassTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(shell(command, actions=("edit", "commit")).code, code)
 
+    def test_git_apply_check_accepts_patch_options_without_enabling_writes(self):
+        for options in (
+            "--no-pager apply --check",
+            "apply --check -p1",
+            "apply -p1 --check",
+            "apply -C12 --check --recount",
+            "apply --whitespace=error -w --check",
+            "apply --check --ignore-whitespace",
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(shell(f"git {options} fix.patch", actions=()).code, "granted")
+        for option in ("--apply", "--3way", "--index", "-p1x", "-C"):
+            with self.subTest(option=option):
+                self.assertEqual(
+                    shell(f"git --no-pager apply --stat {option} fix.patch").code, "flagged-loss"
+                )
+
     def test_risky_git_stays_flagged_alone_or_after_cd(self):
         for command, code in (
             ("git checkout -- f", "flagged-loss"),

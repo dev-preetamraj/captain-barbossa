@@ -31,6 +31,9 @@ Protocol verbs validate themselves; checks are for filesystem and work actions. 
 
 In shell commands, quoted or escaped punctuation is a literal argument. For example, `rg -F '>' README.md` needs only read access, while `rg x > README.md` needs permission to overwrite `README.md`.
 
+Crew can preview a patch with `git --no-pager apply --check -p1 fix.patch` using read access.
+The gate also accepts `-C<N>`, `--whitespace=<mode>`, `-w`, `--ignore-whitespace`, and `--recount` when checking a patch.
+
 ## Preserve shared work
 
 - Use your launch checkout and keep simultaneous writers on disjoint files.
