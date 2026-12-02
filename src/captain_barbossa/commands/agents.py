@@ -320,6 +320,19 @@ def status_crew(args, pane, project):
         print("  ".join(cells))
 
 
+def report_crew(args, pane, project):
+    """Print one bounded page of a finished background crew's stored report."""
+    current = read_session(project, args.session, pane)
+    offset = config.in_range(args.offset, "--offset", least=0)
+    page = background_state.read_report(current.directory, args.assignment, offset)
+    print(page.text)
+    if page.next is not None:
+        print(
+            f"(bytes {page.start}-{page.next} of {page.total}; more: "
+            f"captain report --assignment {args.assignment} --offset {page.next})"
+        )
+
+
 def tell_crew(args, pane, project):
     """Send a follow-up prompt to a running crew."""
     check_text(args.message, "message")

@@ -17,6 +17,7 @@ from .commands.agents import (
     interrupt_crew,
     protocol_command,
     relayout_crew,
+    report_crew,
     status_crew,
     switch_model,
     tell_crew,
@@ -273,6 +274,11 @@ def parser(*, plan=False):
         action="store_true",
         help="print each crew's assignment id, owned paths and pending question as JSON",
     )
+    report = commands.add_parser(
+        "report", help="read a finished background crew's stored report, 64 KiB at a time"
+    )
+    report.add_argument("--assignment", required=True, metavar="ID")
+    report.add_argument("--offset", type=int, default=0, help="byte offset to read from")
     board = commands.add_parser(
         "dashboard", help="refresh a crew token-usage table in this pane until interrupted"
     )
@@ -595,6 +601,9 @@ def main(argv=None):
             return 0
         if args.command == "status":
             status_crew(args, None, active_project())
+            return 0
+        if args.command == "report":
+            report_crew(args, None, active_project())
             return 0
         if args.command == "memory" and args.memory_command in ("show", "path"):
             memory(args, None, active_project())

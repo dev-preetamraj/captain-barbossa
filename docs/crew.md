@@ -179,8 +179,12 @@ Lifecycle:
    ignored TERM or still held the output pipes is gone. Only a process that left
    the group (`setsid`, daemonizing, its own process group) can outlive the run; the
    owner waits 5 seconds more for output such a process holds and moves on.
-4. A complete result document becomes `done` with the report (at most 4000
-   characters in the delivery; the whole report is kept beside the run record).
+4. A complete result document becomes `done` with the report. The delivery
+   carries at most 4000 characters; when it clips, it ends with the command that
+   reads the rest, and the whole report stays on disk. Read it with
+   `captain report --assignment ID [--offset N]`: at most 64 KiB per call from a
+   byte offset, then a `more:` line with the next offset until the end. It works
+   outside Herdr, and only a run that finished `done` has a report.
    Anything else closes the assignment with an `error` delivery:
    `[background-failed]`, `[background-timeout]`, `[background-output-limit]` or
    `[background-cancelled]`. `status` shows those as `state:failed`, never done.
