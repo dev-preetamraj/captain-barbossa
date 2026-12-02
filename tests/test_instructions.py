@@ -94,24 +94,6 @@ class InstructionTests(SessionCase):
         for gone in ("send-keys", "Handle native permission prompts yourself", "Approve reads"):
             self.assertNotIn(gone, instructions)
 
-    def test_instructions_require_captain_to_delegate_user_tasks_to_new_crew(self):
-        rule = (
-            "Delegate the work that needs judgment and steering - code changes, debugging, "
-            "design, planning, open-ended research - to crew; never do that yourself. Never "
-            "delegate a task whose outcome its inputs already determine: a commit, a "
-            "push, a branch, or one of the project's own declared targets is not crew "
-            "work, and recruiting for it costs a pane, a model and a report to run one "
-            "command."
-        )
-        captain = " ".join(
-            instruction_prompts.agent_instructions(self.directory, "Captain Barbossa").split()
-        )
-        self.assertIn(rule, captain)
-        crew = " ".join(
-            instruction_prompts.agent_instructions(self.directory, "crew member Gibbs").split()
-        )
-        self.assertNotIn(rule, crew)
-
     def test_instructions_require_explicit_ask_before_commit_or_version_bump(self):
         shared_rule = (
             "Never commit or bump the version unless the user explicitly asks; "
@@ -261,21 +243,16 @@ class InstructionTests(SessionCase):
             args = (self.directory, "Captain Barbossa") + ((provider,) if provider else ())
             text = " ".join(instruction_prompts.agent_instructions(*args).split())
             for phrase in (
-                "Read-only model work - research, exploration, review, triage, a question "
-                "about unread code, even one bounded turn - defaults to a background crew",
-                "Synchronous CAPTAIN quiet or a visible read-only crew only when the user "
-                "explicitly asks; a complete prompt is no reason.",
-                "Read-only model work, even one bounded turn? Background crew; CAPTAIN quiet "
-                "only if asked. One bounded edit you can write whole now? CAPTAIN quiet "
-                "--write. Other writable work? Foreground crew.",
+                "Read-only work needing judgment (research, review, triage, unread code): "
+                "background crew, even for one turn.",
+                "Use CAPTAIN quiet or visible read-only crew only on explicit request.",
+                "One bounded edit you can write in full now: CAPTAIN quiet --write.",
+                "Other writable work: foreground crew.",
                 "Run, for writable or explicitly foreground crew: CAPTAIN crew --agent "
                 "codex|claude|pi|grok --task 'assignment' --placement pane|tab",
                 "CAPTAIN quiet --task 'instruction'",
                 "CAPTAIN crew --background --agent codex|pi",
-                "writable work stays foreground crew",
-                "Otherwise quiet is for one bounded edit with --write",
                 "run CAPTAIN do VERB yourself in one step",
-                "No model needed? CAPTAIN do.",
                 "Background is codex or pi only: if the user names another provider, say so "
                 "and ask; never switch it",
             ):
@@ -306,7 +283,7 @@ class InstructionTests(SessionCase):
             instruction_prompts.agent_instructions(self.directory, "crew member Gibbs").split()
         )
         for phrase in (
-            f"--session {self.directory.name} done Gibbs --report",
+            "CAPTAIN done Gibbs --report",
             "files changed; checks/results; remaining",
             "Print the same report as your final message",
             "Native idle is inactivity, never completion",
@@ -369,8 +346,7 @@ class InstructionTests(SessionCase):
             with self.subTest(role=role):
                 text = instruction_prompts.agent_instructions(self.directory, role)
                 instructions = " ".join(text.split())
-                expected = 5 if role.startswith("crew member ") else 1
-                self.assertEqual(text.count(str(self.directory.name)), expected)
+                self.assertEqual(text.count(str(self.directory.name)), 1)
                 for phrase in (
                     f"You are {role}",
                     "one word, proper case, never a full name",
@@ -510,22 +486,16 @@ class InstructionTests(SessionCase):
                 self.assertIn(
                     "Complete your assignment yourself; do not delegate or use subagents", prompt
                 )
-                command_prefix = [
-                    instruction_prompts.python_command(),
-                    "-m",
-                    "captain_barbossa",
-                    "--session",
-                    self.meta["id"],
-                ]
+                command_prefix = instruction_prompts.captain_command(self.meta["id"])
+                self.assertEqual(prompt.count(command_prefix), 1)
                 self.assertEqual(
                     [
                         shlex.split(line)
                         for line in prompt.splitlines()
                         if line.startswith("  ") and " memory " in line
                     ],
-                    [[*command_prefix, "memory", "show", "--scope", "repo"]],
+                    [["CAPTAIN", "memory", "show", "--scope", "repo"]],
                 )
-                self.assertNotIn("CAPTAIN ", prompt)
                 for phrase in (
                     "Do not create Herdr panes/tabs",
                     "Only the captain manages crew",

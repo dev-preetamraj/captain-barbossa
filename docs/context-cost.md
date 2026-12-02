@@ -11,6 +11,9 @@ A captain carries native CLI instructions, project context, and Captain's role i
 
 The native CLI supplies its system prompt and tool definitions, and may load project rulebooks, skills, extensions, or MCP tools according to its own configuration. Captain adds role instructions and a recovery digest; registered plugins can add separate context sections.
 
+The captain's launch instructions give it one task-routing checklist and point it to `captain inspect --help` for bounded reads.
+Crew instructions define the session command prefix once for use in standalone commands.
+
 These costs depend on the provider, CLI version, installed tools, and project. There is no fixed token floor or guaranteed percentage saving across installations. Historical measurements from one Claude Code installation are not current product limits.
 
 ## Reduce unnecessary input

@@ -1106,7 +1106,7 @@ class PiCaptainLaunchTests(SessionCase):
                 legacy,
             )
         default_crew = instruction_prompts.agent_instructions(self.directory, "crew member Jack")
-        fetch = "Read your mail at the start of every turn"
+        fetch = "CAPTAIN inbox"
         for provider in models.PROVIDERS:
             crew = instruction_prompts.agent_instructions(
                 self.directory, "crew member Jack", provider

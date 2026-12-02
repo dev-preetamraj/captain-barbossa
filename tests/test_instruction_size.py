@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from captain_barbossa import cli
+from captain_barbossa.native import approval
 from captain_barbossa.native import instructions as instruction_prompts
 
 
@@ -14,13 +15,20 @@ class InstructionSizeTests(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_crew_instructions_are_much_shorter_than_the_captains(self):
-        crew_text = instruction_prompts.agent_instructions(self.directory, "crew member Jack")
-        captain_text = instruction_prompts.agent_instructions(self.directory, "Captain Barbossa")
+        crew_text = instruction_prompts.agent_instructions(
+            self.directory, "crew member Jack", "codex"
+        )
+        captain_text = instruction_prompts.agent_instructions(
+            self.directory, "Captain Barbossa", "pi"
+        )
         crew_words = len(crew_text.split())
         captain_words = len(captain_text.split())
         self.assertLess(crew_words, captain_words)
         # Guards against the crew memory block creeping back toward the captain's.
         self.assertLessEqual(crew_words, 350)
+        prefix_size = len(instruction_prompts.captain_command(self.directory.name))
+        self.assertLessEqual(len(crew_text) - prefix_size, 2320)
+        self.assertLessEqual(len(captain_text) - prefix_size, 10400)
 
     def test_verification_guidance_is_role_scoped(self):
         crew = instruction_prompts.agent_instructions(self.directory, "crew member Jack")
@@ -31,12 +39,9 @@ class InstructionSizeTests(unittest.TestCase):
 
     def test_operation_routing_is_direct_and_authorization_scoped(self):
         text = instruction_prompts.agent_instructions(self.directory, "Captain Barbossa")
-        routing = text.split("For operation requests", 1)[1].split("Read-only model work", 1)[0]
-        self.assertIn("run CAPTAIN do VERB yourself in one step", routing)
-        self.assertIn("never via crew, quiet, a model or a resolve call", routing)
-        self.assertIn("require an explicit user request", routing)
-        self.assertIn("a request authorizes only its stated scope", routing)
-        self.assertLess(len(routing), 380)
+        self.assertIn("run CAPTAIN do VERB yourself in one step", text)
+        self.assertIn("require an explicit user request", text)
+        self.assertIn("a request authorizes only its stated scope", text)
         self.assertNotIn("do resolve --intent", text)
         self.assertNotIn("Judge a target by its recipe", text)
         self.assertNotIn("CAPTAIN do run build|", text)
@@ -114,7 +119,6 @@ class InstructionSizeTests(unittest.TestCase):
                 self.assertNotIn(" memory add ", crew)
                 self.assertIn("memory show --scope repo", crew)
                 for phrase in (
-                    "CAPTAIN ",
                     "Do not create Herdr panes/tabs",
                     "Only the captain manages crew",
                     "Read project/session memory",
@@ -127,27 +131,48 @@ class InstructionSizeTests(unittest.TestCase):
                     self.assertNotIn(phrase, crew)
 
     def test_crew_protocol_commands_use_own_name_and_session_prefix(self):
-        for provider in ("codex", "claude", "pi"):
+        for provider, protocol in (("codex", False), ("claude", False), ("pi", True)):
             for name in ("Jack", "Gibbs"):
-                with self.subTest(provider=provider, name=name):
+                with self.subTest(provider=provider, protocol=protocol, name=name):
                     text = instruction_prompts.agent_instructions(
-                        self.directory, f"crew member {name}", provider
+                        self.directory, f"crew member {name}", provider, protocol=protocol
                     )
-                    prefix = [instruction_prompts.python_command(), "-m", "captain_barbossa"]
-                    commands = [
-                        shlex.split(line) for line in text.splitlines() if line.startswith("  ")
+                    prefix, *commands = [
+                        line.strip() for line in text.splitlines() if line.startswith("  ")
                     ]
+                    self.assertEqual(
+                        prefix, instruction_prompts.captain_command(self.directory.name)
+                    )
+                    self.assertEqual(text.count(prefix), 1)
                     self.assertEqual(len(commands), 4)
-                    for command in commands:
-                        self.assertEqual(command[:3], prefix)
-                        self.assertEqual(command[3:5], ["--session", self.directory.name])
+                    inbox = "Read mail at turn start: "
+                    if provider == "codex":
+                        commands.append(
+                            next(
+                                line.removeprefix(inbox)
+                                for line in text.splitlines()
+                                if line.startswith(inbox)
+                            )
+                        )
+                    else:
+                        self.assertNotIn("CAPTAIN inbox", text)
+                    for example in commands:
+                        self.assertTrue(example.startswith("CAPTAIN "))
+                        expanded = prefix + example.removeprefix("CAPTAIN")
+                        command = shlex.split(expanded)
                         args = cli.parser().parse_args(
                             ["read" if arg == "ACTION" else arg for arg in command[3:]]
                         )
                         self.assertEqual(args.session, self.directory.name)
-                        if args.command in ("check", "ask", "done"):
+                        if args.command in ("check", "ask", "done", "inbox"):
                             self.assertEqual(command[6], name)
+                        if args.command in ("check", "ask", "done"):
                             self.assertIsNone(args.assignment)
+                        cwd = str(self.directory.resolve())
+                        request = approval.Request(
+                            tool="Bash", project=cwd, cwd=cwd, command=expanded
+                        )
+                        self.assertEqual(approval.decide(request).code, "granted")
                     self.assertIn("launch-bound CAPTAIN_ASSIGNMENT", text)
                     self.assertNotIn("NAME", text)
                     self.assertIn(
@@ -177,30 +202,19 @@ class InstructionSizeTests(unittest.TestCase):
         # Token-budgeted: rewording the rule must not buy itself more lines.
         self.assertLessEqual(len(block.splitlines()), 7)
 
-    def test_a_question_needing_unread_files_spends_a_throwaway_context(self):
+    def test_captain_routes_unread_file_questions_to_background_crew(self):
         captain = " ".join(
             instruction_prompts.agent_instructions(self.directory, "Captain Barbossa").split()
         )
         self.assertIn(
-            "Answer from what you have already read. Any question that means opening files "
-            "you have not read goes to a background crew, whatever you could answer by reading "
-            "them yourself: the captain's context is the scarce resource, and a background "
-            "turn spends a throwaway one.",
+            "Read-only work needing judgment (research, review, triage, unread code): background crew",
             captain,
         )
-        # The old line blessed direct reads and direct answers, so a question never reached
-        # the do/quiet/crew rule at all: answering did not feel like delegating.
-        self.assertNotIn("Direct read/search", captain)
-        self.assertNotIn("memory reads, answers, and coordination", captain)
         self.assertIn(
-            "Allowed bounded reads: CAPTAIN inspect files|read PATH|search TEXT|"
-            "state session|project|repo|git status|log|current-branch|root|diff [--staged]|"
-            "branches|ls-files|grep --text TEXT, plus memory reads and the coordination "
-            "commands below; files/read/search also take absolute paths outside the checkout.",
+            "Answer from what you have already read. Use CAPTAIN inspect --help for bounded reads.",
             captain,
         )
-        crew = instruction_prompts.agent_instructions(self.directory, "crew member Jack")
-        self.assertNotIn("the scarce resource", crew)
+        self.assertNotIn("CAPTAIN inspect files|", captain)
 
     def test_a_quiet_turn_that_reports_no_answer_is_relayed_not_replaced(self):
         """A live captain read a refusal and presented a confident answer of its own."""
@@ -213,35 +227,18 @@ class InstructionSizeTests(unittest.TestCase):
             captain,
         )
 
-    def test_captain_self_checks_before_doing_the_task_directly(self):
+    def test_captain_uses_one_routing_checklist(self):
         captain = " ".join(
             instruction_prompts.agent_instructions(self.directory, "Captain Barbossa").split()
         )
-        # The axis is judgment that needs steering: `make test` writes nothing and needs
-        # no crew; one bounded question changes no file and needs no pane either.
+        self.assertEqual(captain.count("Route each task in this order:"), 1)
         self.assertIn(
-            "Delegate the work that needs judgment and steering - code changes, debugging, "
-            "design, planning, open-ended research - to crew; never do that yourself.",
-            captain,
-        )
-        self.assertIn(
-            "Never delegate a task whose outcome its inputs already determine",
-            captain,
-        )
-        self.assertIn(
-            "Self-check first, in this order: No model needed? CAPTAIN do. "
-            "Read-only model work, even one bounded turn? Background crew; CAPTAIN quiet only "
-            "if asked. One bounded edit you can write whole now? CAPTAIN quiet --write. "
-            "Other writable work? Foreground crew.",
-            captain,
-        )
-        self.assertIn(
-            'Work outside all three only if the user says "yourself", "no crew", or '
+            'Do the judgment work yourself only if the user says "yourself", "no crew", or '
             '"do not recruit".',
             captain,
         )
         crew = instruction_prompts.agent_instructions(self.directory, "crew member Jack")
-        self.assertNotIn("Self-check first", crew)
+        self.assertNotIn("Route each task in this order:", crew)
 
     def test_background_wait_announces_its_own_completion(self):
         captain = " ".join(
