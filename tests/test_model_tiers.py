@@ -71,6 +71,9 @@ def fake_pi(stdout=PI_TABLE, returncode=0, stderr=""):
 class PiModelDiscoveryTests(unittest.TestCase):
     """pi is provider-agnostic, so its catalog comes from `pi --list-models`, not a table."""
 
+    def setUp(self):
+        self.enterContext(patch.object(config, "settings", config.defaults))
+
     def tearDown(self):
         models.pi_models.cache_clear()
 
@@ -128,6 +131,24 @@ class PiModelDiscoveryTests(unittest.TestCase):
                     "strong": "google/gemini-3.1-pro-preview",
                 },
             )
+
+    def test_newer_unrankable_gemini_models_require_explicit_tiers(self):
+        google = "".join(
+            line + "\n" for line in PI_LIVE.splitlines() if line.startswith(("provider", "google"))
+        )
+        google += "".join(
+            f"google  gemini-4-{name}  1.0M  65.5K  yes  yes\n"
+            for name in ("argon", "carbon", "hydrogen", "neon")
+        )
+        which, run = fake_pi(google)
+        with which, run:
+            with self.assertRaisesRegex(CaptainError, r"Gemini 4.*\[models\.pi\]"):
+                models.resolve_model("pi", "mid")
+            self.assertEqual(
+                models.resolve_model("pi", "gemini-4-carbon"), "google/gemini-4-carbon"
+            )
+            with patch.object(config, "text", return_value="gemini-4-argon"):
+                self.assertEqual(models.resolve_model("pi", "mid"), "google/gemini-4-argon")
 
     def test_an_unrankable_catalog_fails_pointing_at_settings(self):
         local = "".join(

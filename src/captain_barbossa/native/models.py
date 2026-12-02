@@ -61,7 +61,7 @@ PI_FAMILIES = ("claude", "codex", "grok")
 # The one family pi serves that MODELS does not rank: lite is cheap, flash mid, pro strong,
 # newest version, stable over preview. Variants (image, live, customtools) never match.
 GEMINI_TIERS = {"flash-lite": "cheap", "flash": "mid", "pro": "strong"}
-GEMINI_ID = re.compile(r"gemini-(\d+(?:\.\d+)*)-(flash-lite|flash|pro)(-preview)?")
+GEMINI_ID = re.compile(r"gemini-(\d+(?:\.\d+)*)-(.+)")
 
 
 @lru_cache(maxsize=1)
@@ -121,7 +121,7 @@ def pi_models():
 
 
 def pi_tiers():
-    """The tiers pi_models() can be ranked into with confidence; {} when it cannot."""
+    """Infer pi tiers from supported families without falling back past newer Gemini models."""
     served = {}
     for model_id in model_ids("pi"):
         served.setdefault(model_id.partition("/")[2], model_id)
@@ -129,12 +129,26 @@ def pi_tiers():
         if all(model in served for model in TIERS[family].values()):
             return {tier: served[model] for tier, model in TIERS[family].items()}
     newest = {}
+    newest_unranked = ()
     for model, model_id in served.items():
         match = GEMINI_ID.fullmatch(model)
-        if match:
-            rank = (tuple(map(int, match[1].split("."))), not match[3])
-            tier = GEMINI_TIERS[match[2]]
-            newest[tier] = max(newest.get(tier, (rank, model_id)), (rank, model_id))
+        if not match:
+            continue
+        version = tuple(map(int, match[1].split(".")))
+        variant = match[2]
+        tier = GEMINI_TIERS.get(variant.removesuffix("-preview"))
+        if tier is None:
+            newest_unranked = max(newest_unranked, version)
+            continue
+        rank = (version, not variant.endswith("-preview"))
+        newest[tier] = max(newest.get(tier, (rank, model_id)), (rank, model_id))
+    if newest_unranked > max((rank[0] for rank, _ in newest.values()), default=()):
+        version_label = ".".join(map(str, newest_unranked))
+        raise CaptainError(
+            f"Cannot infer pi tiers for Gemini {version_label}. "
+            "Pin the tiers you use under [models.pi] in .captain/settings.toml "
+            "or pass --model a full provider/model ID."
+        )
     return {tier: newest[tier][1] for tier in TIER_NAMES} if len(newest) == 3 else {}
 
 

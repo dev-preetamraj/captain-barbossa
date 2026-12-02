@@ -103,6 +103,8 @@ not ranked from it. Instead, in order:
 2. Otherwise Gemini: the newest `flash-lite` is `cheap`, the newest `flash` is
    `mid`, the newest `pro` is `strong`, preferring a stable release over a preview
    of the same version. Variants such as `-image`, `-live` and `-latest` never match.
+   When newer Gemini models have names Captain cannot rank, such as Gemini 4's `argon` and `neon`, Gemini tier inference stops.
+   Pin the tiers you use under `[models.pi]`.
 3. Otherwise asking for a tier fails and names the `[models.pi]` keys to set. A
    full `provider/model` ID still works with `--model`.
 
