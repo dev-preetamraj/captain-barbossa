@@ -9,7 +9,13 @@ from captain_barbossa.transport.protocol_state import ProtocolError, Refused
 
 class CodexTransportTests(unittest.TestCase):
     def setUp(self):
-        self.adapter = Adapter({"binary": "codex", "cwd": "/project", "model": "model-a"})
+        self.launch = {
+            "binary": "codex",
+            "cwd": "/project",
+            "model": "model-a",
+            "version": "codex-cli 0.172.0",
+        }
+        self.adapter = Adapter(self.launch)
         init = self.adapter.start()[0]
         _, frames = self.reply(init, {})
         self.assertEqual(frames[1]["params"]["model"], "model-a")
@@ -41,10 +47,12 @@ class CodexTransportTests(unittest.TestCase):
             self.reply(switch, {})
             frame = self.adapter.submit(self.command(str(index), text="same"))[0]
             self.assertNotIn("model", frame["params"])
+            self.assertEqual(frame["params"]["clientUserMessageId"], str(index))
+            self.assertEqual(frame["params"]["input"], [{"type": "text", "text": "same"}])
             self.notify(
                 "item/completed",
                 turnId=str(index),
-                item={"type": "userMessage", "content": frame["params"]["input"]},
+                item={"type": "userMessage", "clientId": str(index), "content": []},
             )
             events, _ = self.reply(frame, {"turn": {"id": str(index)}})
             self.assertEqual([e.kind for e in events], ["tui_ready", "accepted", "consumed"])
@@ -89,25 +97,52 @@ class CodexTransportTests(unittest.TestCase):
         first = self.adapter.submit(self.command("a", text="same"))[0]
         second = self.adapter.submit(self.command("b", text="same"))[0]
         self.assertEqual(first["params"]["expectedTurnId"], "turn")
-        for frame in (second, first):
+        for frame, mail in ((second, "b"), (first, "a")):
+            self.assertEqual(frame["params"]["clientUserMessageId"], mail)
+            self.assertEqual(frame["params"]["input"], [{"type": "text", "text": "same"}])
             events, _ = self.reply(frame, {"turnId": "turn"})
             self.assertEqual([e.kind for e in events], ["accepted"])
             events, _ = self.notify(
                 "item/completed",
                 turnId="turn",
-                item={"type": "userMessage", "content": frame["params"]["input"]},
+                item={"type": "userMessage", "clientId": mail, "content": frame["params"]["input"]},
             )
-            self.assertEqual([e.kind for e in events], ["consumed"])
+            self.assertEqual([(e.kind, e.command) for e in events], [("consumed", mail)])
         for method in (
             "item/commandExecution/requestApproval",
             "item/fileChange/requestApproval",
-            "unknown",
         ):
             events, _ = self.adapter.feed({"id": first["id"], "method": method, "params": {}})
             answer = self.adapter.respond_permission(events[0], True, "allowed")
-            self.assertEqual(
-                answer[0]["result"]["decision"], "decline" if method == "unknown" else "accept"
-            )
+            self.assertEqual(answer[0]["result"]["decision"], "accept")
+
+    def test_unidentified_or_foreign_items_do_not_receipt_modern_mail(self):
+        frame = self.begin()
+        for thread, identity in (("thread", None), ("thread", "different"), ("other", "first")):
+            with self.subTest(thread=thread, identity=identity):
+                events, _ = self.notify(
+                    "item/completed",
+                    threadId=thread,
+                    turnId="turn",
+                    item={
+                        "type": "userMessage",
+                        "clientId": identity,
+                        "content": frame["params"]["input"],
+                    },
+                )
+                self.assertEqual(events, [])
+
+    def test_legacy_mail_uses_marker_only_when_item_has_no_client_id(self):
+        self.adapter = Adapter({**self.launch, "version": "codex-cli 0.171.9"})
+        self.adapter.thread = "thread"
+        frame = self.begin()
+        self.assertNotIn("clientUserMessageId", frame["params"])
+        self.assertEqual(frame["params"]["input"][0]["text"], "hello\n[captain-mail:first]")
+        item = {"type": "userMessage", "content": frame["params"]["input"]}
+        events, _ = self.notify("item/completed", turnId="turn", item={**item, "clientId": "other"})
+        self.assertEqual(events, [])
+        events, _ = self.notify("item/completed", turnId="turn", item=item)
+        self.assertEqual([(e.kind, e.command) for e in events], [("consumed", "first")])
 
     def approval(self, method, request=0, **params):
         events, frames = self.adapter.feed(
@@ -147,7 +182,33 @@ class CodexTransportTests(unittest.TestCase):
                         with self.assertRaises(ProtocolError):
                             self.adapter.respond_permission(event, allow, "duplicate")
 
-    def test_unknown_approval_kind_always_declines(self):
+    def test_unsupported_requests_return_method_specific_denials(self):
+        reason = "captain declined"
+        for method, expected in (
+            ("mcpServer/elicitation/request", {"action": "decline"}),
+            ("item/tool/requestUserInput", {"answers": {}}),
+            ("item/permissions/requestApproval", {"permissions": {}}),
+            ("item/tool/call", {"contentItems": [], "success": False}),
+            ("execCommandApproval", {"decision": {"denied": {"rejection": reason}}}),
+            ("applyPatchApproval", {"decision": {"denied": {"rejection": reason}}}),
+        ):
+            with self.subTest(method=method):
+                event = self.approval(method)
+                self.assertEqual(
+                    self.adapter.respond_permission(event, True, reason),
+                    [{"id": 0, "result": expected}],
+                )
+
+    def test_token_requests_return_rpc_errors(self):
+        for method in ("account/chatgptAuthTokens/refresh", "attestation/generate"):
+            with self.subTest(method=method):
+                event = self.approval(method)
+                (reply,) = self.adapter.respond_permission(event, True, "unsupported")
+                self.assertEqual(
+                    reply, {"id": 0, "error": {"code": -32000, "message": "unsupported"}}
+                )
+
+    def test_unknown_approval_kind_returns_method_not_found(self):
         for allow in (False, True):
             with self.subTest(allow=allow):
                 event = self.approval(
@@ -157,7 +218,7 @@ class CodexTransportTests(unittest.TestCase):
                 self.assertEqual(event.data["tool"], "unknown")
                 self.assertEqual(
                     self.adapter.respond_permission(event, allow, "policy verdict"),
-                    [{"id": 0, "result": {"decision": "decline"}}],
+                    [{"id": 0, "error": {"code": -32601, "message": "Method not found"}}],
                 )
 
     def test_available_decisions_never_supply_policy_verdict(self):

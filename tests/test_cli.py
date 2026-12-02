@@ -21,7 +21,7 @@ from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.native import models
 from captain_barbossa.native.pane import Pane
 from captain_barbossa.workspace import dashboard
-from tests.home_isolation import SessionCase, pane_transport
+from tests.home_isolation import HERDR, SessionCase, pane_transport
 
 
 class CliCommandTests(SessionCase):
@@ -168,6 +168,26 @@ class CliCommandTests(SessionCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(self.run_cli("check", "Jack", "edit", "AGENTS.md")[0], 1)
         self.assertEqual(self.saved()["original_task"], "original")
+
+    def test_a_handoff_killed_before_delivery_resumes_on_an_identical_retry(self):
+        self.finish()
+        handoff = ("assign", "Jack", "--task", "replacement", "--handoff", self.assignment["id"])
+        with (
+            patch.object(protocol, "deliver", side_effect=SystemExit("assign killed")),
+            self.assertRaises(SystemExit),
+        ):
+            self.run_cli(*handoff)
+        successor = store.read_json(self.directory / "protocol.json")["active"][self.crew.crew_id]
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(self.run_cli(*handoff[:3], "different", *handoff[4:])[0], 1)
+        self.assertIn(successor, error.getvalue())
+        code, output = self.run_cli(*handoff)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output)["assignment_id"], successor)
+        state = store.read_json(self.directory / "protocol.json")
+        [message] = state["assignments"][successor]["messages"]
+        self.assertEqual((message["kind"], message["text"]), ("assignment", "replacement"))
+        self.assertEqual(json.loads(self.run_cli(*handoff)[1])["message_id"], message["id"])
 
     def test_handoff_named_owns_and_allow_replace_inherited_ones(self):
         self.finish()
@@ -337,6 +357,25 @@ class CliCommandTests(SessionCase):
         self.assertEqual(after["deliveries"], [deliveries["Gibbs"], deliveries["Will"]])
         self.assertEqual(self.saved()["ack_seq"], 1)
 
+    def test_invalid_wait_target_is_reported_outside_herdr(self):
+        with patch.dict(os.environ):
+            for name in HERDR:
+                os.environ.pop(name, None)
+            for flags, message in (
+                ([], "wait requires a crew name or --all."),
+                (["Jack", "--all"], "wait --all takes no name or ack"),
+                (["--all", "--ack", "bad"], "wait --all takes no name or ack"),
+            ):
+                with (
+                    self.subTest(flags=flags),
+                    contextlib.redirect_stderr(io.StringIO()) as error,
+                    contextlib.redirect_stdout(io.StringIO()) as output,
+                ):
+                    self.assertEqual(cli.main(["wait", *flags]), 1)
+                    self.assertIn(message, error.getvalue())
+                    self.assertEqual(cli.main(["wait", "--json", *flags]), 1)
+                    self.assertIn(message, json.loads(output.getvalue())["summary"])
+
     def test_fleet_wait_timeout_and_invalid_ack_do_not_acknowledge(self):
         self.assertEqual(
             json.loads(self.run_cli("wait", "--all", "--json", "--timeout", "0")[1]),
@@ -498,9 +537,25 @@ class CliCommandTests(SessionCase):
         self.assertIn("pi --list-models failed", text)
         self.assertIn("gpt-6.2-astra (astra)", text)
 
+    def test_models_command_prints_discovered_pi_models_and_partial_tiers(self):
+        with (
+            patch.object(cli, "current_pane", side_effect=AssertionError("Herdr called")),
+            patch.object(models, "pi_models", return_value=(("acme/foo-1", ("foo-1",)),)),
+            patch.object(
+                cli.config,
+                "text",
+                side_effect=lambda *names: "foo-1" if names[-1] == "cheap" else None,
+            ),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(cli.main(["models", "--agent", "pi"]), 0)
+        rows = output.getvalue().splitlines()
+        self.assertEqual(rows[:2], ["pi:", "  models: acme/foo-1 (foo-1)"])
+        self.assertIn("cheap=acme/foo-1 mid=unresolved strong=unresolved", rows[2])
+
     def test_status_read_does_not_create_state_or_call_native_done_completion(self):
         before = {p: p.read_bytes() for p in self.directory.rglob("*") if p.is_file()}
-        args = SimpleNamespace(session=self.current.meta["id"], all=False)
+        args = SimpleNamespace(session=self.current.meta["id"], all=False, name=None, json=False)
         with (
             patch.object(agents.runtime, "herdr", return_value={"agent": {"agent_status": "done"}}),
             patch("captain_barbossa.native.pane.Pane.lines", return_value=[]),

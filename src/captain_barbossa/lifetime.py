@@ -231,11 +231,13 @@ def _children(pid):
     children = {}
     for entry in _pids():
         try:
-            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
-        except (OSError, IndexError):
-            continue  # exited during the scan
-        if int(fields[1]) == pid:
-            children[int(entry.name)] = (fields[0], int(fields[2]))
+            stat = (entry / "stat").read_text()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        _, fields = stat.rsplit(")", 1)
+        state, parent, group, *_ = fields.split()
+        if int(parent) == pid:
+            children[int(entry.name)] = (state, int(group))
     return children
 
 
@@ -607,15 +609,20 @@ class ManagedJob:
                 raise CaptainError("Managed guard did not become ready before its deadline.")
             if not self._ready:
                 time.sleep(_duration("poll_interval"))
-        try:
-            # Durable before GO, so a lost owner's native group stays checkable.
-            with store.lock(_path(self.session, self.ref, ".lock")):
-                record = read(self.session, self.ref)
-                record["group"] = self._guard.pid
+        with store.lock(_path(self.session, self.ref, ".lock")):
+            record = read(self.session, self.ref)
+            if record["revoked"]:
+                raise CaptainError("Managed launch was revoked.")
+            record["group"] = self._guard.pid
+            try:
                 _write(self.session, self.ref, record)
-        except (OSError, CaptainError) as exc:
-            self.invalidate("group-unrecorded")
-            raise CaptainError(f"Managed guard group was not recorded: {exc}") from exc
+            except (OSError, CaptainError) as exc:
+                self.invalidate("group-unrecorded")
+                raise CaptainError(f"Managed guard group was not recorded: {exc}") from exc
+            self._start_native(detached)
+
+    def _start_native(self, detached):
+        """Send GO while the persisted group and revocation decision are still locked."""
         if not detached and self._terminal[0] is not None:
             with _terminal_access():
                 if os.tcgetpgrp(0) != self._terminal[0]:
@@ -675,15 +682,16 @@ class ManagedJob:
             if self._guard is None:
                 self._shutdown = Verdict(False, "guard-not-started")
                 return self._shutdown
-            self._signal(signal.SIGTERM)
-            self._signal(signal.SIGCONT)
-            deadline = time.monotonic() + _duration("terminate_timeout")
-            while time.monotonic() < deadline:
-                try:
-                    self._drain()
-                except CaptainError:
-                    break
-                time.sleep(_duration("poll_interval"))
+            if self._started:
+                self._signal(signal.SIGTERM)
+                self._signal(signal.SIGCONT)
+                deadline = time.monotonic() + _duration("terminate_timeout")
+                while time.monotonic() < deadline:
+                    try:
+                        self._drain()
+                    except CaptainError:
+                        break
+                    time.sleep(_duration("poll_interval"))
             self._signal(signal.SIGKILL)
             # Restore immediately after the last real signal, before any wait for absence.
             self._restore_terminal()
@@ -836,10 +844,10 @@ def run(session_directory, ref):
                 signal.signal(signum, handler)
 
 
-def revoke(session, ref):
+def revoke(session, ref, *, timeout=None):
     """Irreversible, including when launch or terminal closure failed."""
     session = _session(session)
-    with store.lock(_path(session, ref, ".lock")):
+    with store.lock(_path(session, ref, ".lock"), timeout=timeout):
         record = read(session, ref)
         record["revoked"] = True
         _write(session, ref, record)

@@ -209,6 +209,19 @@ class DashboardCommandTests(SessionCase):
         self.assertTrue(current.directory.exists())
         self.assertIn("id", current.meta)
 
+    def test_once_prints_one_frame_outside_herdr(self):
+        with (
+            patch.dict(os.environ),
+            contextlib.chdir(self.project),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as error,
+        ):
+            for name in HERDR:
+                os.environ.pop(name, None)
+            code = cli.main(["--session", self.session_id, "dashboard", "--once"])
+        self.assertEqual(code, 0, error.getvalue())
+        self.assertIn("No crew.", output.getvalue())
+
     def test_interval_is_forwarded_when_given(self):
         self.assertEqual(self.run_dashboard(["dashboard", "--interval", "5"])[1], 5.0)
 

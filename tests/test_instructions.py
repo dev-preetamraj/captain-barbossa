@@ -94,24 +94,6 @@ class InstructionTests(SessionCase):
         for gone in ("send-keys", "Handle native permission prompts yourself", "Approve reads"):
             self.assertNotIn(gone, instructions)
 
-    def test_instructions_require_captain_to_delegate_user_tasks_to_new_crew(self):
-        rule = (
-            "Delegate the work that needs judgment and steering - code changes, debugging, "
-            "design, planning, open-ended research - to crew; never do that yourself. Never "
-            "delegate a task whose outcome its inputs already determine: a commit, a "
-            "push, a branch, or one of the project's own declared targets is not crew "
-            "work, and recruiting for it costs a pane, a model and a report to run one "
-            "command."
-        )
-        captain = " ".join(
-            instruction_prompts.agent_instructions(self.directory, "Captain Barbossa").split()
-        )
-        self.assertIn(rule, captain)
-        crew = " ".join(
-            instruction_prompts.agent_instructions(self.directory, "crew member Gibbs").split()
-        )
-        self.assertNotIn(rule, crew)
-
     def test_instructions_require_explicit_ask_before_commit_or_version_bump(self):
         shared_rule = (
             "Never commit or bump the version unless the user explicitly asks; "
@@ -261,21 +243,16 @@ class InstructionTests(SessionCase):
             args = (self.directory, "Captain Barbossa") + ((provider,) if provider else ())
             text = " ".join(instruction_prompts.agent_instructions(*args).split())
             for phrase in (
-                "Read-only model work - research, exploration, review, triage, a question "
-                "about unread code, even one bounded turn - defaults to a background crew",
-                "Synchronous CAPTAIN quiet or a visible read-only crew only when the user "
-                "explicitly asks; a complete prompt is no reason.",
-                "Read-only model work, even one bounded turn? Background crew; CAPTAIN quiet "
-                "only if asked. One bounded edit you can write whole now? CAPTAIN quiet "
-                "--write. Other writable work? Foreground crew.",
+                "Read-only work needing judgment (research, review, triage, unread code): "
+                "background crew, even for one turn.",
+                "Use CAPTAIN quiet or visible read-only crew only on explicit request.",
+                "One bounded edit you can write in full now: CAPTAIN quiet --write.",
+                "Other writable work: foreground crew.",
                 "Run, for writable or explicitly foreground crew: CAPTAIN crew --agent "
                 "codex|claude|pi|grok --task 'assignment' --placement pane|tab",
                 "CAPTAIN quiet --task 'instruction'",
                 "CAPTAIN crew --background --agent codex|pi",
-                "writable work stays foreground crew",
-                "Otherwise quiet is for one bounded edit with --write",
                 "run CAPTAIN do VERB yourself in one step",
-                "No model needed? CAPTAIN do.",
                 "Background is codex or pi only: if the user names another provider, say so "
                 "and ask; never switch it",
             ):
@@ -306,7 +283,7 @@ class InstructionTests(SessionCase):
             instruction_prompts.agent_instructions(self.directory, "crew member Gibbs").split()
         )
         for phrase in (
-            f"--session {self.directory.name} done Gibbs --report",
+            "CAPTAIN done Gibbs --report",
             "files changed; checks/results; remaining",
             "Print the same report as your final message",
             "Native idle is inactivity, never completion",
@@ -369,8 +346,7 @@ class InstructionTests(SessionCase):
             with self.subTest(role=role):
                 text = instruction_prompts.agent_instructions(self.directory, role)
                 instructions = " ".join(text.split())
-                expected = 5 if role.startswith("crew member ") else 1
-                self.assertEqual(text.count(str(self.directory.name)), expected)
+                self.assertEqual(text.count(str(self.directory.name)), 1)
                 for phrase in (
                     f"You are {role}",
                     "one word, proper case, never a full name",
@@ -510,22 +486,16 @@ class InstructionTests(SessionCase):
                 self.assertIn(
                     "Complete your assignment yourself; do not delegate or use subagents", prompt
                 )
-                command_prefix = [
-                    instruction_prompts.python_command(),
-                    "-m",
-                    "captain_barbossa",
-                    "--session",
-                    self.meta["id"],
-                ]
+                command_prefix = instruction_prompts.captain_command(self.meta["id"])
+                self.assertEqual(prompt.count(command_prefix), 1)
                 self.assertEqual(
                     [
                         shlex.split(line)
                         for line in prompt.splitlines()
                         if line.startswith("  ") and " memory " in line
                     ],
-                    [[*command_prefix, "memory", "show", "--scope", "repo"]],
+                    [["CAPTAIN", "memory", "show", "--scope", "repo"]],
                 )
-                self.assertNotIn("CAPTAIN ", prompt)
                 for phrase in (
                     "Do not create Herdr panes/tabs",
                     "Only the captain manages crew",
@@ -643,9 +613,11 @@ class InstructionTests(SessionCase):
             self.assertIn(declarations[0][0], captain)
 
     def test_protocol_codex_runs_like_pane_crew_behind_the_same_trusted_hooks(self):
-        with patch("captain_barbossa.native.instructions.codex_stop_hooks", return_value=True):
+        with patch("captain_barbossa.native.models._codex_version", return_value=(0, 172, 0)):
             pane = instruction_prompts.native_args("codex", "instructions", events="/e/jack.jsonl")
-        options = instruction_prompts.protocol_options("codex", "instructions", "/e/jack.jsonl")
+        options = instruction_prompts.protocol_options(
+            "codex", "instructions", "/e/jack.jsonl", version="codex-cli 0.172.0"
+        )
         self.assertEqual(
             (options["approval"], options["sandbox"]), ("on-request", "workspace-write")
         )
@@ -656,6 +628,7 @@ class InstructionTests(SessionCase):
             [arg for arg in pane if arg.startswith("hooks.") and "PermissionRequest" not in arg],
         )
         self.assertTrue(any(arg.startswith("hooks.PreToolUse=") for arg in hooks))
+        self.assertTrue(any(arg.startswith("hooks.PostToolUse=") for arg in hooks))
 
     def test_codex_stop_support_probe_fails_open(self):
         for version, status, expected in (
@@ -664,7 +637,7 @@ class InstructionTests(SessionCase):
             ("codex-cli 0.164.0\n", 1, False),
             ("unknown", 0, False),
         ):
-            models.codex_stop_hooks.cache_clear()
+            models._codex_version.cache_clear()
             with (
                 self.subTest(version=version, status=status),
                 patch("captain_barbossa.native.models.runtime.executable", return_value="codex"),
@@ -673,10 +646,10 @@ class InstructionTests(SessionCase):
                 run.return_value.stdout = version
                 run.return_value.returncode = status
                 self.assertEqual(models.codex_stop_hooks(), expected)
-        models.codex_stop_hooks.cache_clear()
+        models._codex_version.cache_clear()
         with patch("captain_barbossa.native.models.runtime.executable", side_effect=OSError):
             self.assertFalse(models.codex_stop_hooks())
-        models.codex_stop_hooks.cache_clear()
+        models._codex_version.cache_clear()
 
     def test_native_hook_runs_the_module_entry_point_not_an_internal_path(self):
         hook = [
@@ -714,7 +687,13 @@ class InstructionTests(SessionCase):
         args = instruction_prompts.native_args("pi", "instructions", "opus", events="/tmp/events")
         self.assertEqual(args[:2], ["--append-system-prompt", "instructions"])
         self.assertNotIn("append_event", " ".join(args))
-        self.assertEqual(args[2:], models.native_model_args("pi", "opus"))
+        self.assertEqual(args[2:], [*models.PI_NO_MCP, *models.native_model_args("pi", "opus")])
+
+    def test_only_pi_crew_launch_without_mcp(self):
+        crew = instruction_prompts.native_args("pi", "x", events="/tmp/events/jack-first.jsonl")
+        self.assertEqual(crew[2:5], ["--no-mcp", "--exclude-tools", "mcp__*"])
+        captain = instruction_prompts.native_args("pi", "x", events="/tmp/events/captain.jsonl")
+        self.assertNotIn("--no-mcp", captain)
 
     def test_native_args_for_grok_append_instructions_and_ban_subagents(self):
         args = instruction_prompts.native_args(

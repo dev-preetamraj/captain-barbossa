@@ -116,6 +116,7 @@ class ProtocolCrewRecruitTests(SessionCase):
     def test_codex_crew_runs_through_its_owner_with_a_viewer_pane(self):
         crew = self.recruit("codex")
         self.assertEqual((crew.record["execution"], crew.record["pane"]), ("protocol", "w1:p9"))
+        self.assertTrue(crew.record["post_tool_hooks"])
         launch = protocol_state.read_launch(crew.protocol_base)
         self.assertEqual(
             (launch["options"]["approval"], launch["options"]["sandbox"]),
@@ -178,6 +179,7 @@ class ProtocolCrewRecruitTests(SessionCase):
     def test_old_codex_recruits_in_its_native_pane_and_explains_fallback(self):
         crew = self.recruit("codex", version="codex-cli 0.171.9", use_protocol=False)
         self.assertFalse(crew.is_protocol)
+        self.assertNotIn("post_tool_hooks", crew.record)
         self.assertFalse(crew.protocol_base.exists())
         self.assertEqual(crew.record["status"], "started")
         self.assertIn(("pane", "run", "w1:p9", '/bin/sh "$CAPTAIN_CREW_LAUNCHER"'), self.calls)
@@ -242,6 +244,7 @@ class ProtocolCrewRecruitTests(SessionCase):
     def test_pi_uses_pane_writer_and_socket_owner(self):
         with patch("captain_barbossa.native.models.resolve_model", return_value="openai/gpt-test"):
             crew = self.recruit("pi")
+        self.assertTrue(crew.record["post_tool_hooks"])
         launch = protocol_state.read_launch(crew.protocol_base)
         self.assertTrue(launch["pane_native"])
         self.assertEqual(launch["lifetime_id"], crew.record["lifetime_id"])

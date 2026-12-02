@@ -15,7 +15,8 @@ MODELS = {
         ("claude-haiku-5-5", ("haiku",)),
         ("claude-sonnet-5-5", ("sonnet",)),
         ("claude-opus-5-5", ("opus",)),
-        ("claude-fable-5-1", ("fable",)),
+        ("claude-fable-5-1", ("fable-5.1",)),
+        ("claude-fable-5-2", ("fable", "fable-5.2")),
     ),
     # Keep explicit IDs for older builds; bare aliases follow the newest picker entries.
     "codex": (
@@ -42,6 +43,8 @@ MODELS = {
 # pi is absent above on purpose: it is provider-agnostic, so its catalog is whatever
 # the user has authenticated locally and is discovered by pi_models() instead.
 PROVIDERS = ("claude", "codex", "pi", "grok")
+# pi connects the user's MCP servers by default; their tools are outside any gate.
+PI_NO_MCP = ("--no-mcp", "--exclude-tools", "mcp__*")
 # The stop reasons pi reports for a turn the model actually finished.
 PI_SETTLED = ("stop", "end_turn")
 # No hook or notify mechanism, so crew state comes from Herdr's own agent status and the
@@ -61,23 +64,66 @@ PI_FAMILIES = ("claude", "codex", "grok")
 # The one family pi serves that MODELS does not rank: lite is cheap, flash mid, pro strong,
 # newest version, stable over preview. Variants (image, live, customtools) never match.
 GEMINI_TIERS = {"flash-lite": "cheap", "flash": "mid", "pro": "strong"}
-GEMINI_ID = re.compile(r"gemini-(\d+(?:\.\d+)*)-(flash-lite|flash|pro)(-preview)?")
+GEMINI_ID = re.compile(r"gemini-(\d+(?:\.\d+)*)-(.+)")
 
 
-@lru_cache(maxsize=1)
-def codex_stop_hooks():
-    """Conservative floor verified against rust-v0.164.0 hooks/src/schema.rs."""
+CODEX_VERSION = r"codex-cli (\d+)\.(\d+)\.(\d+)\s*"
+CLAUDE_VERSION = r"(\d+)\.(\d+)\.(\d+) \(Claude Code\)\s*"
+
+
+def _cli_version(binary, pattern) -> tuple[int, ...]:
+    """`binary --version` parsed by `pattern` (three groups); empty when unknown."""
     try:
         result = runtime.subprocess.run(
-            [runtime.executable("codex"), "--version"],
+            [runtime.executable(binary), "--version"],
             capture_output=True,
             text=True,
             timeout=5,
         )
     except (CaptainError, *runtime.HERDR_ERRORS):
-        return False
-    match = re.fullmatch(r"codex-cli (\d+)\.(\d+)\.(\d+)\s*", result.stdout)
-    return bool(result.returncode == 0 and match and tuple(map(int, match.groups())) >= (0, 164, 0))
+        return ()
+    return _parse_version(pattern, result.stdout) if result.returncode == 0 else ()
+
+
+def _parse_version(pattern, banner: str) -> tuple[int, ...]:
+    match = re.fullmatch(pattern, banner)
+    return tuple(map(int, match.groups())) if match else ()
+
+
+@lru_cache(maxsize=1)
+def _codex_version() -> tuple[int, ...]:
+    return _cli_version("codex", CODEX_VERSION)
+
+
+@lru_cache(maxsize=1)
+def _claude_version() -> tuple[int, ...]:
+    return _cli_version("claude", CLAUDE_VERSION)
+
+
+def _codex_at_least(floor, version: str | None) -> bool:
+    return (
+        _codex_version() if version is None else _parse_version(CODEX_VERSION, version)
+    ) >= floor
+
+
+def codex_stop_hooks(version: str | None = None) -> bool:
+    """Conservative floor verified against rust-v0.164.0 hooks/src/schema.rs."""
+    return _codex_at_least((0, 164, 0), version)
+
+
+def codex_post_tool_hooks(version: str | None = None) -> bool:
+    """Conservative floor verified for apply_patch's PostToolUse payload."""
+    return _codex_at_least((0, 172, 0), version)
+
+
+def codex_blocks_on_hook_failure(version: str | None = None) -> bool:
+    """Codex supports a hook's `onFailure` from rust-v0.173.0."""
+    return _codex_at_least((0, 173, 0), version)
+
+
+def claude_blocks_on_hook_failure() -> bool:
+    """Claude Code supports a hook's `onFailure` from 2.1.295."""
+    return _claude_version() >= (2, 1, 295)
 
 
 @lru_cache(maxsize=1)
@@ -121,7 +167,7 @@ def pi_models():
 
 
 def pi_tiers():
-    """The tiers pi_models() can be ranked into with confidence; {} when it cannot."""
+    """Infer pi tiers from supported families without falling back past newer Gemini models."""
     served = {}
     for model_id in model_ids("pi"):
         served.setdefault(model_id.partition("/")[2], model_id)
@@ -129,12 +175,26 @@ def pi_tiers():
         if all(model in served for model in TIERS[family].values()):
             return {tier: served[model] for tier, model in TIERS[family].items()}
     newest = {}
+    newest_unranked = ()
     for model, model_id in served.items():
         match = GEMINI_ID.fullmatch(model)
-        if match:
-            rank = (tuple(map(int, match[1].split("."))), not match[3])
-            tier = GEMINI_TIERS[match[2]]
-            newest[tier] = max(newest.get(tier, (rank, model_id)), (rank, model_id))
+        if not match:
+            continue
+        version = tuple(map(int, match[1].split(".")))
+        variant = match[2]
+        tier = GEMINI_TIERS.get(variant.removesuffix("-preview"))
+        if tier is None:
+            newest_unranked = max(newest_unranked, version)
+            continue
+        rank = (version, not variant.endswith("-preview"))
+        newest[tier] = max(newest.get(tier, (rank, model_id)), (rank, model_id))
+    if newest_unranked > max((rank[0] for rank, _ in newest.values()), default=()):
+        version_label = ".".join(map(str, newest_unranked))
+        raise CaptainError(
+            f"Cannot infer pi tiers for Gemini {version_label}. "
+            "Pin the tiers you use under [models.pi] in .captain/settings.toml "
+            "or pass --model a full provider/model ID."
+        )
     return {tier: newest[tier][1] for tier in TIER_NAMES} if len(newest) == 3 else {}
 
 
@@ -142,31 +202,32 @@ def models_for(provider):
     return pi_models() if provider == "pi" else MODELS[provider]
 
 
-def tiers_for(provider):
-    """The built-in tiers, with any tier named in [models.<provider>] settings replacing one.
-
-    Settings may name a model however the user says it, so aliases are mapped here rather
-    than through resolve_model, which calls this and would recurse.
-    """
-    if provider == "pi":
-        tiers = pi_tiers()
-    else:
-        tiers = dict(TIERS[provider])
-    names = {name: model for model, aliases in models_for(provider) for name in (model, *aliases)}
-    for tier in TIER_NAMES:
-        choice = config.text("models", provider, tier)
-        if choice:
-            tiers[tier] = names.get(normalized(choice), choice)
-    missing = [tier for tier in TIER_NAMES if tier not in tiers]
+def tiers_for(provider: str, *, requested: tuple[str, ...] = TIER_NAMES) -> dict[str, str]:
+    """Resolve configured tiers before inferring defaults for any remaining tiers."""
+    choices = {tier: config.text("models", provider, tier) for tier in requested}
+    overrides = {}
+    if any(choices.values()):
+        names = {
+            name: model for model, aliases in models_for(provider) for name in (model, *aliases)
+        }
+        overrides = {
+            tier: names.get(normalized(choice), choice)
+            for tier, choice in choices.items()
+            if choice
+        }
+    if len(overrides) == len(requested):
+        return overrides
+    defaults = pi_tiers() if provider == "pi" else TIERS[provider]
+    tiers = defaults | overrides
+    missing = [tier for tier in requested if tier not in tiers]
     if missing:
-        # A guessed default is worse than an error: a weak model fails every crew turn.
         raise CaptainError(
             f"Cannot rank pi's models into tiers: none of the {', '.join(PI_FAMILIES)} or "
             f"gemini families it knows is fully authenticated. Set {', '.join(missing)} "
             "under [models.pi] in .captain/settings.toml to IDs from `pi --list-models`, "
             "or pass --model a full provider/model ID."
         )
-    return tiers
+    return {tier: tiers[tier] for tier in requested}
 
 
 def model_ids(provider):
@@ -201,6 +262,8 @@ def resolve_model(provider, text):
     # A blank or unset setting is a user mistake to report, not a crash: None reaches
     # here whenever a settings key is left empty.
     wanted = normalized(text or "")
+    if wanted in TIER_NAMES:
+        return tiers_for(provider, requested=(wanted,))[wanted]
     names = {}
     for model, aliases in models_for(provider):
         for name in (model, *aliases):
@@ -210,9 +273,6 @@ def resolve_model(provider, text):
             f"Provide a tier ({'|'.join(TIER_NAMES)}) or model name. "
             f"{provider} models: {', '.join(model_ids(provider))}."
         )
-    # Only a tier asks for tiers, so a full pi ID works on a catalog that cannot be ranked.
-    if wanted in TIER_NAMES:
-        return tiers_for(provider)[wanted]
     if wanted in names:
         return names[wanted]
     for match, fuzzy in (
@@ -305,9 +365,7 @@ def headless_argv(
     # pi 1.1 docs/cli.md: --tools keeps MCP tools, and extensions bring their own tools.
     isolation = [
         "--no-extensions",
-        "--no-mcp",
-        "--exclude-tools",
-        "mcp__*",
+        *PI_NO_MCP,
         "--no-skills",
         "--no-prompt-templates",
         "--no-approve",

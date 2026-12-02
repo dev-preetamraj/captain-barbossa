@@ -39,6 +39,10 @@ REASONS = {
         "captain could not verify this crew or evaluate the request; run captain ask",
     ),
     "unknown-tool": (Verdict.DEFER, "the tool has no policy"),
+    "unsupported-powershell": (
+        Verdict.DENY,
+        "the crew gate cannot parse PowerShell. Please use Bash.",
+    ),
     "unparsed": (Verdict.DEFER, "the request is empty or the shell text does not lex"),
     "unsupported-syntax": (
         Verdict.DEFER,
@@ -107,7 +111,7 @@ UNWRAPPED_SHELLS = {"sh", "bash", "zsh"}
 SEPARATORS = {"&&", "||", ";", "|", "|&"}
 WRITE_REDIRECTS = {">", ">>", ">|", "&>", "&>>"}
 FD_DUPS = {">&", "<&"}
-PUNCTUATION = set("();<>|&")
+SHELL_PARTS = re.compile(r"""'(?:[^']*)'|"(?:[^"\\]|\\.)*"|\\.|([();<>|&]+|\n)""", re.S)
 GLOB = set("*?[")
 NULL_DEVICE = "/dev/null"
 
@@ -143,7 +147,18 @@ GIT_LOSS = {
 }  # fmt: skip
 GIT_DESTRUCTIVE = GIT_HISTORY | GIT_LOSS | {"push"}
 APPLY_NO_WRITE = {"--check", "--stat", "--numstat", "--summary"}
-APPLY_FLAGS = APPLY_NO_WRITE | {"--cached", "-R", "--reverse", "-v", "--verbose", "-q", "--quiet"}
+APPLY_FLAGS = APPLY_NO_WRITE | {
+    "--cached",
+    "-R",
+    "--reverse",
+    "-v",
+    "--verbose",
+    "-q",
+    "--quiet",
+    "-w",
+    "--ignore-whitespace",
+    "--recount",
+}
 STAGED = {"--staged", "-S"}
 RESTORE_STAGED_FLAGS = STAGED | {"-q", "--quiet"}
 FORCE_PUSH = {"-f", "--force", "--force-with-lease", "--force-if-includes", "--mirror", "-d"}
@@ -518,7 +533,7 @@ def _decide_text(request, text):
         return _unsupported(request, text)
     # Only an AND chain guarantees that a later command sees a successful cd.
     if any(words[:1] == ["cd"] for words, _ in segments) and any(
-        token in SEPARATORS - {"&&"} for token in tokens
+        isinstance(token, _Operator) and token.value in SEPARATORS - {"&&"} for token in tokens
     ):
         return _unsupported(request, text)
     uses, cwd = [], request.cwd
@@ -550,15 +565,25 @@ def _decide_text(request, text):
     return _judge(request, uses)
 
 
-def _lex(text):
-    """Shell words and operators, or None if the text does not lex. `#` is never a comment:
-    shlex would start one mid-word, where the shell does not."""
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
-    lexer.whitespace_split, lexer.commenters = True, ""
+@dataclass(frozen=True, slots=True)
+class _Operator:
+    value: str
+
+
+def _lex(text: str) -> list[str | _Operator] | None:
+    """Identify unquoted operators before shlex removes quotes and escapes from words."""
+    tokens = []
+    start = 0
     try:
-        return list(lexer)
+        for part in SHELL_PARTS.finditer(text):
+            if part[1] is not None:
+                tokens.extend(shlex.split(text[start : part.start()]))
+                tokens.append(_Operator(part[1]))
+                start = part.end()
+        tokens.extend(shlex.split(text[start:]))
     except ValueError:
         return None
+    return tokens
 
 
 TRUNCATING = {">", ">|", "&>", ">&"}
@@ -593,28 +618,29 @@ def _unsupported(request, text):
 def _unlexed_writes(text):
     """Write destinations named in text the full lexer refused (plus "cd" when the directory
     may change), or None when even this loose split fails."""
-    lexer = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
-    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
-    try:
-        tokens = list(lexer)
-    except ValueError:
+    tokens = _lex(text)
+    if tokens is None:
         return None
     targets, command = [], []
-    for index, token in enumerate([*tokens, ";"]):
-        if token and set(token) <= PUNCTUATION | {"\n"}:
+    redirect_target = False
+    for index, token in enumerate([*tokens, _Operator(";")]):
+        if isinstance(token, _Operator):
+            token = token.value
+            redirect_target = token in WRITE_REDIRECTS | FD_DUPS | {"<"}
             following = tokens[index + 1] if index + 1 < len(tokens) else ""
+            following = following if isinstance(following, str) else ""
             if command and command[-1].isdigit() and token in WRITE_REDIRECTS | FD_DUPS:
                 command.pop()  # the fd of `2>`, not an operand
             if token in WRITE_REDIRECTS or (token == ">&" and not following.isdigit()):
-                if following and following != "-" and not set(following) <= PUNCTUATION:
+                if following and following != "-":
                     targets.append(following)
             if token not in WRITE_REDIRECTS | FD_DUPS | {"<"}:
                 targets.extend(_command_writes(command))
                 command = []
             continue
-        if index and tokens[index - 1] in WRITE_REDIRECTS | FD_DUPS | {"<"}:
-            continue
-        command.append(token)
+        if not redirect_target:
+            command.append(token)
+        redirect_target = False
     return targets
 
 
@@ -661,9 +687,10 @@ def _segments(tokens):
     while index < len(tokens):
         token = tokens[index]
         index += 1
-        if not token or not set(token) <= PUNCTUATION:  # '' is an empty word
+        if isinstance(token, str):
             words.append(token)
             continue
+        token = token.value
         if token in SEPARATORS:
             if not words and not redirects:
                 return None
@@ -674,7 +701,7 @@ def _segments(tokens):
             return None
         target = tokens[index]
         index += 1
-        if set(target) <= PUNCTUATION:
+        if isinstance(target, _Operator) or not target:
             return None
         # shlex splits `2>&1` into 2, >&, 1, so a bare fd number before an operator is its fd.
         if words and words[-1].isdigit():
@@ -883,6 +910,8 @@ def _tests(module, args):
 
 
 def _git(args):
+    if args[:1] == ["--no-pager"]:
+        args = args[1:]
     if not args or args[0].startswith("-"):
         return _Use("wrapper")
     sub, rest = args[0], args[1:]
@@ -910,15 +939,9 @@ def _git(args):
         if sub == "stash" or rest[0] == "list":
             return _git(["log", *rest[1:]])
     if sub in ("branch", "tag"):
-        listing = {"-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--show-current"}
-        return (
-            _Use(action="read")
-            if not rest
-            or (sub == "branch" and all(arg in listing for arg in rest))
-            or rest[:1] in (["--list"], ["-l"])
-            and all(not arg.startswith("-") for arg in rest[1:])
-            else _Use("flagged-history")
-        )
+        return _Use(action="read") if _git_ref_listing(sub, rest) else _Use("flagged-history")
+    if sub == "clean" and _git_clean_preview(rest):
+        return _Use(action="read")
     if sub == "push":
         force = any(arg in FORCE_PUSH or arg.startswith("+") for arg in rest) or any(
             re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", arg) for arg in rest
@@ -957,11 +980,63 @@ def _git(args):
     return _Use("unknown-command")
 
 
+def _git_clean_preview(args: list[str]) -> bool:
+    dry_run = False
+    words = iter(args)
+    for arg in words:
+        if arg == "--":
+            break
+        if arg == "--dry-run":
+            dry_run = True
+        elif arg == "--exclude":
+            if next(words, None) is None:
+                return False
+        elif arg == "--quiet" or arg.startswith("--exclude=") or not arg.startswith("-"):
+            continue
+        else:
+            flags, exclude, pattern = arg[1:].partition("e")
+            if any(flag not in "ndqxX" for flag in flags):
+                return False
+            dry_run |= "n" in flags
+            if exclude and not pattern and next(words, None) is None:
+                return False
+    return dry_run
+
+
+def _git_ref_listing(sub: str, args: list[str]) -> bool:
+    """Commit filters default to HEAD, while --color takes a value only after '='."""
+    filters = {"--contains", "--no-contains", "--merged", "--no-merged"}
+    required = {"--points-at", "--sort", "--format"}
+    branch_flags = {"-a", "--all", "-r", "--remotes", "-v", "-vv", "--show-current"}
+    listing = False
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        flag, attached, _ = arg.partition("=")
+        if arg in ("-l", "--list"):
+            listing = True
+        elif flag == "--color" or (sub == "branch" and arg in branch_flags):
+            continue
+        elif flag in filters | required:
+            if attached:
+                continue
+            if index < len(args) and not args[index].startswith("-"):
+                index += 1
+            elif flag in required:
+                return False
+        elif not listing or arg.startswith("-"):
+            return False
+    return True
+
+
 def _git_apply(args):
     """git apply that only checks a patch or only updates the index, else None."""
     split = args.index("--") if "--" in args else len(args)
     options = {arg for arg in args[:split] if arg.startswith("-") and arg != "-"}
-    if options - APPLY_FLAGS or not options & (APPLY_NO_WRITE | {"--cached"}):
+    if not options & (APPLY_NO_WRITE | {"--cached"}):
+        return None
+    if any(not re.fullmatch(r"-[pC][0-9]+|--whitespace=.+", opt) for opt in options - APPLY_FLAGS):
         return None
     if options & APPLY_NO_WRITE:
         return _Use(action="read")
@@ -1004,12 +1079,11 @@ def _gh(args):
 
 
 def _git_add(args):
-    if any(arg in ("-A", "--all", "-u", "--update") for arg in args):
-        return _Use(action="commit", writes=(".",))
-    paths = [arg for arg in args if arg != "--"]
-    if any(arg.startswith("-") for arg in paths):
+    split = args.index("--") if "--" in args else len(args)
+    options = {arg for arg in args[:split] if arg.startswith("-")}
+    if options - {"-A", "--all", "-u", "--update"}:
         return _Use("unknown-command")
-    # No pathspec stages nothing knowable, so it is treated as the whole tree.
+    paths = [arg for arg in args[:split] if arg not in options] + args[split + 1 :]
     return _Use(action="commit", writes=tuple(paths) or (".",))
 
 
@@ -1242,7 +1316,7 @@ def _writable(request, cwd, value):
     return any(_inside(path, item) for item in owned) or _scratch(request, path)
 
 
-def _assigned(request, path):
+def assigned(request, path):
     """Inside a path the captain assigned, not one the crew auto-claimed."""
     project = posixpath.normpath(request.project)
     return any(
@@ -1281,7 +1355,7 @@ def _escape(request, path):
 def _refusal(request, cwd, writes):
     """outside-grant, or flagged-boundary when a refused target crosses the boundary."""
     for value in writes:
-        for match in _expand(cwd, value):
+        for match in _path_targets(request, cwd, value):
             if match is None:
                 continue
             path = _resolve(cwd, match)
@@ -1331,11 +1405,11 @@ def _judge_deletes(request, cwd, deletes, overwrites=()):
     claimed = [_resolve(project, item) for item in request.claimed]
     waiting = []
     for value, whole in (*((v, False) for v in deletes), *((v, True) for v in overwrites)):
-        for match in _expand(cwd, value):
+        for match in _path_targets(request, cwd, value):
             if match is None:
                 return "flagged-loss", ()
             path = _resolve(cwd, match)
-            if whole and (not os.path.isfile(path) or _assigned(request, path)):
+            if whole and (not os.path.isfile(path) or assigned(request, path)):
                 continue
             if not path or path == project or not _writable(request, cwd, match):
                 return ("flagged-boundary" if _escape(request, path) else "flagged-loss"), ()
@@ -1426,7 +1500,12 @@ def _copy_writes(cwd, use):
 
 
 def _owns(request, cwd, writes, recursive_copy=False):
-    targets = [match for path in writes if path != NULL_DEVICE for match in _expand(cwd, path)]
+    targets = [
+        match
+        for path in writes
+        if path != NULL_DEVICE
+        for match in _path_targets(request, cwd, path)
+    ]
     if None in targets:
         return False
     # Existing trees can contain writable symlink descendants we cannot bound.
@@ -1512,6 +1591,10 @@ def _make_recipes(cwd, args):
         # Prerequisites and recursive $(MAKE) targets run too.
         queue += prerequisites + [word for line in recipe for word in line.split() if word in rules]
     return "\n".join(recipes), certain
+
+
+def _path_targets(request, cwd, value):
+    return _expand(cwd, value) if request.tool in SHELL_TOOLS else (value,)
 
 
 def _expand(cwd, value):

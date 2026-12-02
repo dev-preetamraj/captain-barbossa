@@ -14,7 +14,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from captain_barbossa.commands import agents
-from captain_barbossa.transport.pi_protocol import Adapter, Listener, extension
+from captain_barbossa.coordination.protocol_owner import Owner
+from captain_barbossa.transport.pi_protocol import LIMIT, Adapter, Listener, extension
 from captain_barbossa.transport.protocol_state import Command, ProtocolError, Refused
 
 
@@ -31,6 +32,20 @@ class PiProtocolTransportTests(unittest.TestCase):
         self.assertEqual(events[0].kind, "consumed")
         with self.assertRaises(ProtocolError):
             self.adapter.feed({"kind": "consumed", "command": self.command.id})
+
+    def test_unicode_mail_fits_the_wire_frame(self):
+        command = Command(self.command.id, "submit", None, {"text": "文😀" * 5000})
+        owner = Owner(Path("/unused"), {})
+        owner._queue(command.id, self.adapter.submit(command))
+        wire = bytes(owner.outbox[0][1])
+        self.assertLessEqual(len(wire), LIMIT)
+        self.assertEqual(json.loads(wire)["data"], command.data)
+
+    def test_oversized_frame_is_refused_before_tracking_command(self):
+        oversized = Command(self.command.id, "submit", None, {"text": "x" * LIMIT})
+        with self.assertRaises(Refused):
+            self.adapter.submit(oversized)
+        self.assertEqual(self.adapter.submit(self.command)[0]["id"], self.command.id)
 
     def test_unknown_events_and_permission_requests_fail(self):
         for kind in ("bogus", "permission"):
@@ -83,6 +98,38 @@ class PiProtocolTransportTests(unittest.TestCase):
             text=True,
             capture_output=True,
             timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_coalesced_mail_and_partial_frame_use_per_frame_limit(self):
+        probe = (
+            extension("/unused/socket", "x" * 64)
+            .replace(
+                "import { createConnection } from 'node:net';",
+                "const createConnection = () => socket;",
+            )
+            .replace("export default function(pi)", "function install(pi)")
+        )
+        probe += r"""
+const handlers = {}, listeners = {}, accepted = [];
+let closed = false;
+const socket = {
+  on: (name, fn) => { listeners[name] = fn; },
+  write: () => {}, destroy: () => { closed = true; },
+};
+install({on: (name, fn) => { handlers[name] = fn; }, sendUserMessage: s => accepted.push(s)});
+handlers.session_start({}, {sessionManager: {getSessionId: () => 'id'}, abort: () => {}});
+const frame = id => JSON.stringify({op:'send', id, data:{text:'x'.repeat(35000)}}) + '\n';
+listeners.data(Buffer.from('{"authenticated":true}\n' + frame('first') + frame('second').slice(0,-1)));
+listeners.data(Buffer.from('\n'));
+if (closed || accepted.length !== 2) throw new Error('coalesced mail lost');
+listeners.data(Buffer.alloc(65537, 32));
+if (!closed) throw new Error('oversize tail accepted');
+handlers.session_shutdown();
+"""
+        result = subprocess.run(
+            ["node", "--input-type=module"], input=probe, text=True, capture_output=True, timeout=5
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 

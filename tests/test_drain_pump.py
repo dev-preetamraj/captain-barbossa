@@ -281,6 +281,25 @@ class DrainPumpTests(SessionCase):
         self.assertEqual(result["status"], "error")
         self.assertIn("pane_not_found", result["summary"])
 
+    def test_fleet_wait_reports_a_persistent_modal_read_failure_once_ackably(self):
+        self.missing_registration()
+        self.lines.side_effect = CaptainError("Herdr: pane_not_found")
+        result = self.wait_command(all_crew=True)[1]
+        [delivery] = result["deliveries"]
+        self.assertEqual(delivery["status"], "error")
+        self.assertIn("pane_not_found", delivery["summary"])
+        self.assertTrue(delivery["delivery_id"])
+        self.assertEqual(self.wait_command(all_crew=True)[1], result)  # pending until acked
+        self.wait_command("--ack", delivery["delivery_id"])
+        quiet = {"status": "timeout", "deliveries": []}
+        self.assertEqual(self.wait_command(all_crew=True)[1], quiet)
+        # A pane read that succeeds ends the episode, so the next failure is news again.
+        self.lines.side_effect = None
+        self.lines.return_value = []
+        self.assertEqual(self.wait_command(all_crew=True)[1], quiet)
+        self.lines.side_effect = CaptainError("Herdr: pane_not_found")
+        self.assertEqual(self.wait_command(all_crew=True)[1]["deliveries"][0]["status"], "error")
+
     def test_cli_wait_handles_native_approval_and_pending_delivery_before_pane(self):
         self.missing_registration()
         self.native_event("PermissionRequest")

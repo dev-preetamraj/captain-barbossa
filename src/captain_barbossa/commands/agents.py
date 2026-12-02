@@ -4,6 +4,7 @@ import json
 import re
 import shlex
 import sys
+from dataclasses import dataclass
 from itertools import cycle
 from pathlib import Path
 from uuid import uuid4
@@ -26,12 +27,18 @@ from ..foundation.store import (
 from ..lifecycle import retirement
 from ..memory import add_memory, truncate_label
 from ..native import instructions, native_history
-from ..native.models import HOOKLESS, claude_label, model_names, resolve_model
+from ..native.models import (
+    HOOKLESS,
+    claude_label,
+    codex_post_tool_hooks,
+    model_names,
+    resolve_model,
+)
 from ..native.pane import MODEL_TIMEOUT, PROMPT_TIMEOUT, shell_ready_for_input
 from ..transport import pi_protocol, protocol_state
 from ..transport.codex_protocol import MIN_VERSION as CODEX_PROTOCOL_MIN_VERSION
 from ..workspace.dashboard import dashboard_pane, renest_dashboard
-from ..workspace.placement import Placement, launch_choices
+from ..workspace.placement import Placement, Recruitment, launch_choices
 from . import profiles
 
 # One word each: the roster name is the crew ID, the display name, and the agent suffix.
@@ -84,12 +91,17 @@ def bind_plugins(meta, record, provider, path, directory, managed=True):
     return plugins.bind(meta["plugins"], record, provider, path, directory, managed)
 
 
+def validate_wait_target(args) -> None:
+    fleet = getattr(args, "all", False)
+    if fleet and (args.name or args.ack):
+        raise CaptainError("wait --all takes no name or ack; acknowledge with wait NAME --ack ID.")
+    if not fleet and not args.name:
+        raise CaptainError("wait requires a crew name or --all.")
+
+
 def wait_crew(args, pane, project):
+    validate_wait_target(args)
     if getattr(args, "all", False):
-        if args.name or args.ack:
-            raise CaptainError(
-                "wait --all takes no name or ack; acknowledge with wait NAME --ack ID."
-            )
         current = read_session(project, args.session, pane)
         timeout = (
             config.number("crew", "wait_timeout", kind=int)
@@ -127,8 +139,6 @@ def wait_crew(args, pane, project):
             if not response["deliveries"]:
                 print("timeout: no pending deliveries")
         return
-    if not args.name:
-        raise CaptainError("wait requires a crew name or --all.")
     _, crew = Crew.for_args(args, pane, project)
     protocol.require_current(crew)
     timeout = (
@@ -218,17 +228,47 @@ def interrupt_crew(args, pane, project):
     )
 
 
+def status_entry(crew, state, current_state, model, held):
+    """One crew's `status --json` record; the assignment is the one the live incarnation owns."""
+    assignment = None
+    if state and crew.record.get("incarnation_id"):
+        key = state["active"].get(crew.crew_id)
+        found = state["assignments"].get(key)
+        if found and found.get("incarnation_id") == crew.record["incarnation_id"]:
+            assignment = {
+                "id": key,
+                "state": found.get("state"),
+                "owns": found.get("paths", []),
+                "question_id": (found.get("question") or {}).get("id"),
+            }
+    return {
+        "name": crew.display_name,
+        "agent": crew.record.get("provider"),
+        "model": model,
+        "execution": crew.record.get("execution") or "pane",
+        "pane": crew.record.get("pane"),
+        "assignment": assignment,
+        "state": current_state.state,
+        "source": current_state.source,
+        "detail": current_state.detail,
+        "mail_held": held,
+    }
+
+
 def status_crew(args, pane, project):
-    """Print a table of this session's crew, refreshing status from Herdr best-effort."""
+    """Print a table of this session's crew, or its records with --json, refreshing status
+    from Herdr best-effort. NAME narrows either output to one crew, dismissed or not."""
     current = read_session(project, args.session, pane)
     # Probed before the roster is reread, so a live recruit is never shown as failed.
     live = protocol.recruiting(current.directory)
     current = current._replace(meta=read_json(current.meta_path))
     rows = []
+    entries = []
     path = current.directory / "protocol.json"
     state = read_json(path) if path.exists() else None
-    for crew in Crew.members(current):
-        if crew.is_dismissed and not args.all:
+    members = [Crew.resolve(current, args.name)] if args.name else Crew.members(current)
+    for crew in members:
+        if crew.is_dismissed and not (args.all or args.name):
             continue
         task = (crew.record.get("task") or "").splitlines()
         held = None
@@ -264,6 +304,7 @@ def status_crew(args, pane, project):
                 model = launch.get("model") if launch.get("state") == "ready" else None
             except CaptainError:
                 model = None
+        entries.append(status_entry(crew, state, current_state, model, held))
         rows.append(
             (
                 crew.display_name,
@@ -274,6 +315,9 @@ def status_crew(args, pane, project):
                 truncate_label(task[0], 60) if task else "-",
             )
         )
+    if args.json:
+        print(json.dumps({"crew": entries}))
+        return
     if not rows:
         print("No crew.")
         return
@@ -283,6 +327,19 @@ def status_crew(args, pane, project):
         cells = [str(value).ljust(width) for value, width in zip(row, widths)]
         cells.append(str(row[-1]))
         print("  ".join(cells))
+
+
+def report_crew(args, pane, project):
+    """Print one bounded page of a finished background crew's stored report."""
+    current = read_session(project, args.session, pane)
+    offset = config.in_range(args.offset, "--offset", least=0)
+    page = background_state.read_report(current.directory, args.assignment, offset)
+    print(page.text)
+    if page.next is not None:
+        print(
+            f"(bytes {page.start}-{page.next} of {page.total}; more: "
+            f"captain report --assignment {args.assignment} --offset {page.next})"
+        )
 
 
 def tell_crew(args, pane, project):
@@ -393,7 +450,21 @@ def never_read(crew, assignment):
     )
 
 
-def dismiss_blocker(crew, assignment, project, confirmed=False, *, allow_unreported=False):
+def unacked(assignment):
+    count = len(assignment["notices"]) - assignment["ack_seq"]
+    # A notification returned but never acked; a native one has no notice behind it to count.
+    return max(count, 1) if assignment["pending"] else count
+
+
+def unlanded_reasons(crew, assignment, project, confirmed):
+    """Git's reasons the owned work has not landed; a slow read, so taken outside the lock."""
+    if confirmed or crew.record.get("worktree_id"):
+        return []
+    reported = assignment["state"] == "done" and not unacked(assignment)
+    return protocol.unlanded(project, assignment, ignore_uncommitted=reported)
+
+
+def dismiss_blocker(crew, assignment, reasons, *, allow_unreported=False):
     """Name the one thing that actually holds the dismissal, not both at once."""
     if never_read(crew, assignment) and (not crew.is_protocol or allow_unreported):
         # A failed launch can have nothing to report; unread protocol mail alone
@@ -403,19 +474,12 @@ def dismiss_blocker(crew, assignment, project, confirmed=False, *, allow_unrepor
         raise CaptainError(
             f"{crew.display_name} has no done report; finish with a report before dismissal."
         )
-    unacked = len(assignment["notices"]) - assignment["ack_seq"]
-    if assignment["pending"]:
-        # A notification returned but never acked; a native one has no notice behind it to count.
-        unacked = max(unacked, 1)
-    if unacked and not allow_unreported:
+    count = unacked(assignment)
+    if count and not allow_unreported:
         raise CaptainError(
-            f"{crew.display_name} has {unacked} unacknowledged notification(s); "
+            f"{crew.display_name} has {count} unacknowledged notification(s); "
             "acknowledge them with wait --ack before dismissal."
         )
-    reported = assignment["state"] == "done" and not unacked
-    if confirmed or crew.record.get("worktree_id"):
-        return
-    reasons = protocol.unlanded(project, assignment, ignore_uncommitted=reported)
     if reasons:
         raise CaptainError(
             f"{crew.display_name}'s owned work has not landed: {'; '.join(reasons)}. "
@@ -472,29 +536,32 @@ def dismiss_crew(args, pane, project):
         if crew.record.get("incarnation_id") and not unreserved(crew):
             if crew.is_protocol:
                 protocol.relay(crew)  # receipt what the native consumed before judging reads
-            with protocol.checkpoint(current.directory) as state:
-                assignment = protocol.active(state, crew)
-                # Same question the blocker asks: an assignment nothing reached must not keep
-                # its paths reserved by lingering in "working" after the crew is gone.
-                undelivered = never_read(crew, assignment)
-                if (
-                    assignment["state"] != "done"
-                    and (crew.is_protocol or not undelivered)
-                    and not dead_workspace
-                ):
-                    gone = dismiss_gone(crew)
-                dismiss_blocker(
-                    crew,
-                    assignment,
-                    project,
-                    getattr(args, "confirm_unlanded", False) or forced or gone,
-                    allow_unreported=dead_workspace or retrying or forced or gone,
-                )
-                untracked = [path for path in assignment["paths"] if Path(path).is_absolute()]
-                if untracked:
-                    print(
-                        f"Owned paths outside the checkout, not Git-tracked: {', '.join(untracked)}"
+            confirmed = getattr(args, "confirm_unlanded", False) or forced
+            judged = ("id", "state", "report", "paths", "notices", "ack_seq", "pending")
+            while True:
+                # Herdr and Git reads take seconds, so they run on a snapshot outside the lock
+                # and count only if the assignment they judged is unchanged under it.
+                seen = protocol.snapshot(crew)
+                alive = seen["state"] == "done" or dead_workspace or not dismiss_gone(crew)
+                reasons = unlanded_reasons(crew, seen, project, confirmed or not alive)
+                with protocol.checkpoint(current.directory) as state:
+                    assignment = protocol.active(state, crew)
+                    if any(assignment[key] != seen[key] for key in judged):
+                        continue
+                    # Same question the blocker asks: an assignment nothing reached must not
+                    # keep its paths reserved by lingering in "working" after the crew is gone.
+                    undelivered = never_read(crew, assignment)
+                    gone = not alive and (crew.is_protocol or not undelivered)
+                    dismiss_blocker(
+                        crew,
+                        assignment,
+                        reasons,
+                        allow_unreported=dead_workspace or retrying or forced or gone,
                     )
+                break
+            untracked = [path for path in seen["paths"] if Path(path).is_absolute()]
+            if untracked:
+                print(f"Owned paths outside the checkout, not Git-tracked: {', '.join(untracked)}")
         if not crew.record.get("pane") and not crew.record.get("incarnation_id"):
             raise CaptainError(f"{crew.display_name} has no recorded pane to close.")
         try:
@@ -825,7 +892,7 @@ def launch_protocol(crew, binary, model, version, text, history, env, cwd):
         "model": model,
         "native_id": native_id,
         "options": instructions.protocol_options(
-            provider, text, crew.events, record["outside_dirs"], extra
+            provider, text, crew.events, record["outside_dirs"], extra, version=version
         ),
         "cwd": cwd,
     }
@@ -908,7 +975,8 @@ def open_pane(pane, current, board, rec, cwd, label, environment):
     return created, new_pane, tab_id
 
 
-def create_crew(args, pane, project):
+def checked_recruit(args):
+    """Validate the recruit's name and flags and apply its profile: (args, profile_sources, paneless)."""
     given = args.name
     if given is not None:
         args.name = given.lower()
@@ -922,61 +990,133 @@ def create_crew(args, pane, project):
             "or omit NAME to assign one automatically. Names must be at most 16 characters."
         )
     check_text(args.task, "task")
+    if args.json and not args.dry_run:
+        raise CaptainError("--json applies to --dry-run.")
     args, profile_sources = profiles.apply(args)
     paneless = getattr(args, "background", False)
     if paneless:
         background.refuse_flags(args)
         if getattr(args, "verify", None):
             raise CaptainError("[background-flags] --background takes no --verify.")
-    current = session(project, pane, args.session)
+    return args, profile_sources, paneless
+
+
+@dataclass(frozen=True)
+class RecruitChoices:
+    """What a recruit decided before touching state; sources says where each choice came from.
+
+    rec and board are None for a background recruit, which has no pane to place.
+    """
+
+    provider: str
+    model: str
+    checkout: str
+    managed: bool
+    effective: dict
+    shown: dict
+    sources: dict
+    recruitment: dict
+    rec: Recruitment | None
+    board: str | None
+
+
+def resolve_recruitment(args, pane, project, current, profile_sources, paneless):
+    """Resolve agent, model, checkout and placement; reads the roster and Herdr, writes nothing.
+
+    create_crew calls this under the crew lock and a dry run without it, so a dry run's
+    answer is advisory: slots and ownership can change before the real recruit.
+    """
     managed = is_durable(current.directory, project)
     if paneless and not managed:
         raise CaptainError(
             "[legacy-session] This session lives in temporary storage from an older captain, "
             "so a background run could not be recovered. Start a new captain session."
         )
+    checkout, checkout_source = choose_checkout(
+        args, project, current.directory, profile_sources.get("checkout")
+    )
+    if "checkout" in profile_sources:
+        profile_sources["checkout"] = checkout_source
+    rec = board = None
+    if paneless:
+        provider, model, sources = launch_choices(args, current.directory)
+        background.check_provider(provider)
+        sources["execution"] = "--background"
+    else:
+        board = dashboard_pane(current)
+        rec = Placement(pane, current, board).resolve(args, current.directory)
+        provider, model, sources = rec.agent, rec.model, rec.sources
+    sources["checkout"] = checkout_source
+    effective = {
+        "agent": provider,
+        "model": model,
+        "execution": "background" if paneless else "foreground",
+        "checkout": checkout,
+    }
+    defaults = {"execution": "--foreground" if args.foreground else "existing foreground default"}
+    if not paneless:
+        spot = rec.spot
+        effective.update(placement=rec.placement, direction=spot.direction, split_pane=spot.pane)
+        defaults["direction"] = "--direction" if args.direction else "automatic placement"
+        defaults["split_pane"] = "--split-pane" if args.split_pane else "automatic placement"
+    shown = {**defaults, **sources, **profile_sources}
+    recruitment = {}
+    if getattr(args, "profile", None) is not None:
+        sources = shown
+        recruitment = {"profile": args.profile, "effective": effective, "sources": shown}
+    return RecruitChoices(
+        provider, model, checkout, managed, effective, shown, sources, recruitment, rec, board
+    )
+
+
+def print_dry_run(args, choices):
+    """Print the resolved recruit as text or JSON; nothing was reserved, written or opened."""
+    if args.json:
+        print(
+            json.dumps(
+                {"dry_run": True, "effective": choices.effective, "sources": choices.shown},
+                sort_keys=True,
+            )
+        )
+        return
+    print("Dry run: nothing reserved, written or opened. A real recruit resolves again.")
+    rows = [(key, str(value)) for key, value in choices.effective.items()]
+    key_width, value_width = (max(len(row[i]) for row in rows) for i in (0, 1))
+    for key, value in rows:
+        print(f"  {key.ljust(key_width)}  {value.ljust(value_width)}  ({choices.shown[key]})")
+
+
+def create_crew(args, pane, project):
+    args, profile_sources, paneless = checked_recruit(args)
+    if args.dry_run:
+        current = read_session(project, args.session, pane)
+        print_dry_run(
+            args, resolve_recruitment(args, pane, project, current, profile_sources, paneless)
+        )
+        return
+    current = session(project, pane, args.session)
     with crew_meta(current.directory) as meta:
         current = current._replace(meta=meta)
         # Under the crew lock, so a same-session recruit cannot slip into the gap.
-        checkout, checkout_source = choose_checkout(
-            args, project, current.directory, profile_sources.get("checkout")
+        choices = resolve_recruitment(args, pane, project, current, profile_sources, paneless)
+        provider, model, checkout, managed = (
+            choices.provider,
+            choices.model,
+            choices.checkout,
+            choices.managed,
         )
-        if "checkout" in profile_sources:
-            profile_sources["checkout"] = checkout_source
+        sources, recruitment = choices.sources, choices.recruitment
         if not managed and checkout == "shared":
             print(
                 "captain: legacy shared crew uses an unmanaged launch; native-history cleanup is "
                 "unavailable. Start a new captain session for managed cleanup.",
                 file=sys.stderr,
             )
-        if paneless:
-            provider, model, sources = launch_choices(args, current.directory)
-            background.check_provider(provider)
-            sources["execution"] = "--background"
-        else:
-            board = dashboard_pane(current)
-            rec = Placement(pane, current, board).resolve(args, current.directory)
-            provider, placement, spot, model = rec.agent, rec.placement, rec.spot, rec.model
+        if not paneless:
+            rec, board = choices.rec, choices.board
+            placement, spot = rec.placement, rec.spot
             direction, split_pane, tab_id, auto = spot.direction, spot.pane, spot.tab, spot.reason
-            sources = rec.sources
-        sources["checkout"] = checkout_source
-        recruitment = {}
-        if getattr(args, "profile", None) is not None:
-            sources.setdefault(
-                "execution", "--foreground" if args.foreground else "existing foreground default"
-            )
-            sources.update(profile_sources)
-            effective = {
-                "agent": provider,
-                "model": model,
-                "execution": "background" if paneless else "foreground",
-                "checkout": checkout,
-            }
-            if not paneless:
-                effective.update(placement=placement, direction=direction, split_pane=split_pane)
-                sources["direction"] = "--direction" if args.direction else "automatic placement"
-                sources["split_pane"] = "--split-pane" if args.split_pane else "automatic placement"
-            recruitment = {"profile": args.profile, "effective": effective, "sources": sources}
+        if recruitment:
             print(
                 f"Recruitment profile: {json.dumps(recruitment, sort_keys=True)}", file=sys.stderr
             )
@@ -1033,6 +1173,10 @@ def create_crew(args, pane, project):
         # Published before begin reserves anything, as for background: a recruiter that dies
         # later leaves a record status reports, wait reconciles and dismiss retires.
         crew.record.update(provider=provider, task=args.task, status="starting")
+        if (provider == "codex" and codex_post_tool_hooks(version)) or (
+            provider == "pi" and managed
+        ):
+            crew.record["post_tool_hooks"] = True
         if use_protocol:
             crew.record["execution"] = "protocol"
         meta["crew"][name] = crew.record
@@ -1128,6 +1272,7 @@ def create_crew(args, pane, project):
                         model,
                         events,
                         add_dirs=crew.record["outside_dirs"],
+                        version=version,
                     ),
                     *history["argv"],
                 ]
@@ -1183,8 +1328,11 @@ def create_crew(args, pane, project):
                 raise
             # No native task was delivered, so release ownership but retain the failure record.
             with protocol.checkpoint(current.directory) as state:
-                failed = protocol.active(state, crew)
-                failed.update(state="done", report=f"Recruitment failed before launch: {exc}")
+                protocol.close_unreported(
+                    protocol.active(state, crew),
+                    "failed",
+                    f"[recruit-failed] Recruitment failed before launch: {exc}",
+                )
             crew.record.update(status="dismissed", startup_error=str(exc))
             write_json(current.meta_path, meta)
             raise
@@ -1288,8 +1436,11 @@ def create_crew(args, pane, project):
             write_json(current.meta_path, meta)
             if not record.get("pane"):
                 with protocol.checkpoint(current.directory) as state:
-                    failed = protocol.active(state, crew)
-                    failed.update(state="done", report=f"Recruitment failed before launch: {exc}")
+                    protocol.close_unreported(
+                        protocol.active(state, crew),
+                        "failed",
+                        f"[recruit-failed] Recruitment failed before launch: {exc}",
+                    )
                 record.update(status="dismissed", startup_error=str(exc))
                 write_json(current.meta_path, meta)
                 raise

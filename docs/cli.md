@@ -56,6 +56,9 @@ Omitted terminal agent/model choices use `[captain]` settings. An empty agent se
 
 `--staged` selects index diff; `--text` supplies the literal grep pattern. File inspection accepts absolute external paths but does not let crew inspect captain state. Git writes require the user's authorization for the stated scope; declaring a Makefile target grants no permission by itself.
 
+Git inspection accepts literal `branch.<name>.<key>` settings and a small allowlist of other Git settings.
+When Git config validation refuses a setting, the error gives its name and line when available.
+
 ### Quiet turns
 
 | Command or option | Purpose |
@@ -74,9 +77,10 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 | Command or option | Purpose |
 | --- | --- |
 | `crew [NAME] --task TEXT` | Recruit a named or automatically named crew |
-| `--agent claude\|codex\|pi\|grok` | Override crew provider |
+| `--agent claude\|codex\|pi\|grok` | Override `[crew] agent` or the captain's CLI |
 | `--model MODEL` | Tier, model ID, or alias; default crew tier `cheap` |
 | `--profile NAME` | Apply an explicit settings preset |
+| `--dry-run [--json]` | Print the agent, model, checkout and placement a recruit would use, then exit; a real recruit resolves again |
 | `--checkout auto\|shared\|worktree` | Choose checkout mode; isolation ships disabled |
 | `--owns PATH` | Repeatable ownership declaration |
 | `--allow ACTION` | Repeatable work grant |
@@ -85,14 +89,17 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 | `--background` | One read-only turn without a pane; Codex or pi |
 | `--foreground` | Override background profile execution; exclusive with `--background` |
 | `--placement pane\|tab\|auto`, `--p pane\|tab\|auto` | Override automatic placement |
-| `--direction vertical\|horizontal\|auto` | Split direction |
-| `--split-pane ID_OR_AUTO` | Select the split target |
+| `--direction vertical\|horizontal\|auto` | Split direction, automatic by default |
+| `--split-pane ID_OR_AUTO` | Split target, automatic by default |
+
+When neither `[crew] agent` nor the captain's CLI provides an agent, a terminal prompt asks for one.
 
 ### Crew controls and results
 
 | Command | Purpose |
 | --- | --- |
-| `status [--all]` | Show evidence-based crew state; include dismissed crew with `--all` |
+| `status [NAME] [--all] [--json]` | Show evidence-based crew state; `--json` adds assignment ids, owned paths and pending question ids |
+| `report --assignment ID [--offset N]` | Read a finished background crew's stored report, 64 KiB per call, with the next offset when more remains |
 | `focus NAME` | Focus a foreground crew's pane and tab |
 | `interrupt NAME [--reason TEXT]` | Stop a foreground turn or cancel a background run |
 | `model NAME MODEL` | Switch a running foreground crew's model with confirmation |
@@ -112,8 +119,8 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 
 | Command | Purpose |
 | --- | --- |
-| `wait [NAME] [--json] [--ack DELIVERY_ID] [--timeout SECONDS]` | Read or acknowledge a crew notification |
-| `wait --all [--json] [--timeout SECONDS]` | Read fleet deliveries without acknowledging |
+| `wait NAME \| --all [--json] [--timeout SECONDS]` | Read one crew's notification or pending fleet deliveries |
+| `wait NAME --ack DELIVERY_ID [--json] [--timeout SECONDS]` | Acknowledge a crew notification |
 | `tell NAME MESSAGE --assignment ID` | Append a follow-up |
 | `inbox NAME` | Re-read queued mail and write receipts |
 | `assign NAME --task TEXT --handoff ID [--owns PATH] [--allow ACTION] [--verify TARGET]` | Start a replacement assignment after acknowledged completion |
@@ -131,7 +138,7 @@ Actions are `read`, `search`, `edit`, `test`, `build`, `format`, `commit`, `vers
 | --- | --- |
 | `dashboard [--interval SECONDS] [--once] [--refresh-prices]` | Print or refresh the usage table |
 | `--interval SECONDS` | Override `[dashboard] interval`, shipped as `2.0` |
-| `--once` | Print one frame and exit |
+| `--once` | Print one frame and exit, including outside Herdr |
 | `--refresh-prices` | Explicitly refresh the price cache in the background |
 
 ### Plugins

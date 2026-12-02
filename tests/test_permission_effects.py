@@ -77,6 +77,85 @@ class EffectClassTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(shell(command, actions=("edit", "commit")).code, code)
 
+    def test_git_apply_check_accepts_patch_options_without_enabling_writes(self):
+        for options in (
+            "--no-pager apply --check",
+            "apply --check -p1",
+            "apply -p1 --check",
+            "apply -C12 --check --recount",
+            "apply --whitespace=error -w --check",
+            "apply --check --ignore-whitespace",
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(shell(f"git {options} fix.patch", actions=()).code, "granted")
+        for option in ("--apply", "--3way", "--index", "-p1x", "-C"):
+            with self.subTest(option=option):
+                self.assertEqual(
+                    shell(f"git --no-pager apply --stat {option} fix.patch").code, "flagged-loss"
+                )
+
+    def test_git_add_scopes_update_and_all_to_explicit_paths(self):
+        for args, expected in (
+            ("-u -- src/a.py", "granted"),
+            ("-u src/a.py", "granted"),
+            ("-A -- src/a.py", "granted"),
+            ("--update src/a.py other.py", "outside-grant"),
+            ("--all", "outside-grant"),
+            ("-u", "outside-grant"),
+            ("-A --patch src/a.py", "unknown-command"),
+            ("-u -- -A", "outside-grant"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    shell(f"git add {args}", owned=("src/a.py",), actions=("commit",)).code,
+                    expected,
+                )
+
+    def test_git_clean_requires_an_unconsumed_dry_run_flag(self):
+        for args in ("-n", "-nd", "-qdnX", "--dry-run -- src", "-e cache -n"):
+            with self.subTest(args=args):
+                self.assertEqual(shell(f"git clean {args}", actions=()).code, "granted")
+        for args in (
+            "-d",
+            "-ndf",
+            "-fin",
+            "--dry-run --interactive",
+            "-n --force",
+            "-e -n",
+            "-en",
+            "-- -n",
+            "-n --no-dry-run",
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(shell(f"git clean {args}").code, "flagged-loss")
+
+    def test_git_ref_queries_accept_only_their_own_arguments(self):
+        for sub in ("branch", "tag"):
+            for args in (
+                "--contains HEAD",
+                "--no-contains=HEAD",
+                "--merged",
+                "--no-merged HEAD",
+                "--points-at HEAD",
+                "--sort refname --format='%(refname)' --color=never",
+                "--contains --merged --color",
+            ):
+                with self.subTest(sub=sub, args=args):
+                    self.assertEqual(shell(f"git {sub} {args}", actions=()).code, "granted")
+            for args in (
+                "--contains HEAD extra",
+                "--merged -d old",
+                "--no-merged -D old",
+                "--points-at HEAD -m old new",
+                "--format=x -f old",
+                "--color newref",
+                "--sort",
+                "--sort=refname newref",
+                "--points-at",
+            ):
+                with self.subTest(sub=sub, args=args):
+                    self.assertEqual(shell(f"git {sub} {args}").code, "flagged-history")
+
     def test_risky_git_stays_flagged_alone_or_after_cd(self):
         for command, code in (
             ("git checkout -- f", "flagged-loss"),
@@ -186,6 +265,15 @@ class EffectClassTests(unittest.TestCase):
         heredoc = "python3 - <<'EOF'\nif a > b: print(a)\nEOF"
         self.assertEqual(shell(heredoc).code, "unsupported-syntax")
         self.assertEqual(shell("echo $X > /dev/null", actions=()).code, "unsupported-syntax")
+
+    def test_quoted_shell_operators_are_arguments_in_both_lexers(self):
+        for literal in ("'>'", '"<"', r"\>", "'|'"):
+            with self.subTest(literal=literal):
+                self.assertEqual(shell(f"rg -F {literal} README.md", actions=()).code, "granted")
+                self.assertEqual(shell(f"rg -F {literal} README.md $X").code, "unsupported-syntax")
+        for command in ("rg x > README.md", "rg -F '>' README.md $X > README.md", "rg x > '>'"):
+            with self.subTest(command=command):
+                self.assertEqual(shell(command).code, "outside-grant")
 
     def test_unlexable_shell_mid_word_hash_hides_no_write_target(self):
         self.assertEqual(shell("echo $X x#; echo y > other.py").code, "outside-grant")
@@ -352,8 +440,8 @@ class ProviderPayloadTests(SessionCase):
         protocol.begin(self.crew, self.project, "edit src", ["src"], ["edit"])
         self.crew.events.parent.mkdir(parents=True, exist_ok=True)
 
-    def provider(self, name):
-        self.crew.record["provider"] = name
+    def provider(self, name, *, post_tool_hooks=False):
+        self.crew.record.update(provider=name, post_tool_hooks=post_tool_hooks)
         store.write_json(self.current.meta_path, self.current.meta)
 
     def send(self, event):
@@ -400,6 +488,27 @@ class ProviderPayloadTests(SessionCase):
         _, event = self.codex("PreToolUse", "Bash", {"command": ["git", "status"]})
         self.assertEqual(event["approval"]["code"], "granted")
 
+    def test_native_edits_judge_and_claim_literal_paths(self):
+        self.provider("claude")
+        for folder in ("src", "notes"):
+            (self.project / folder).mkdir()
+            for name in ("note1.txt", "note[1].txt"):
+                (self.project / folder / name).touch()
+        with protocol.checkpoint(self.current.directory) as state:
+            state["assignments"][state["active"]["jack"]]["paths"] = ["src/note[1].txt"]
+        for tool, path in (("Write", "src/note[1].txt"), ("Edit", "notes/note[1].txt")):
+            with self.subTest(tool=tool):
+                _, event = self.send(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "cwd": str(self.project),
+                        "tool_name": tool,
+                        "tool_input": {"file_path": path},
+                    }
+                )
+                self.assertEqual(event["approval"]["code"], "granted")
+        self.assertEqual(protocol.active_assignment(self.crew)["claimed"], ["notes/note[1].txt"])
+
     def test_codex_apply_patch_paths_are_judged_and_claimed(self):
         # core/src/tools/handlers/apply_patch.rs:370-374: the raw patch is tool_input.command.
         patch_text = (
@@ -424,6 +533,23 @@ class ProviderPayloadTests(SessionCase):
         self.assertEqual(event["approval"]["code"], "flagged-boundary")
         _, event = self.codex("PreToolUse", "apply_patch", {"command": "not a patch"})
         self.assertEqual(event["approval"]["code"], "unparsed")
+
+    def test_a_mixed_patch_does_not_demote_an_assigned_file_to_a_claim(self):
+        state = store.read_json(self.current.directory / "protocol.json")
+        state["assignments"][state["active"]["jack"]]["actions"].append("delete")
+        store.write_json(self.current.directory / "protocol.json", state)
+        (self.project / "src").mkdir()
+        (self.project / "src" / "a.py").write_text("x\n")
+        mixed = (
+            "*** Begin Patch\n*** Update File: src/a.py\n@@\n-x\n+y\n"
+            "*** Add File: notes.md\n+n\n*** End Patch\n"
+        )
+        _, event = self.codex("PreToolUse", "apply_patch", {"command": mixed})
+        self.assertEqual(event["approval"]["code"], "granted")
+        self.assertEqual(protocol.active_assignment(self.crew)["claimed"], ["notes.md"])
+        delete = "*** Begin Patch\n*** Delete File: src/a.py\n*** End Patch\n"
+        _, event = self.codex("PreToolUse", "apply_patch", {"command": delete})
+        self.assertEqual(event["approval"]["code"], "granted")
 
     def test_codex_session_start_and_stop_keep_their_own_handling(self):
         with patch.object(events, "permission_decision") as permission:
@@ -459,6 +585,28 @@ class ProviderPayloadTests(SessionCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             events.append_event([str(path), json.dumps(event)])
         self.assertEqual(output.getvalue(), "")
+
+    def test_claude_gates_monitor_commands_and_denies_powershell(self):
+        self.provider("claude")
+        event = {"hook_event_name": "PreToolUse", "cwd": str(self.project)}
+        for tool, inputs, expected in (
+            ("Monitor", {"command": "git status"}, "granted"),
+            ("Monitor", {"command": "git push --force origin main"}, "flagged-history"),
+            ("Monitor", {"id": "task"}, None),
+            ("PowerShell", {"command": "Get-Location"}, "unsupported-powershell"),
+        ):
+            with self.subTest(tool=tool, inputs=inputs):
+                output, logged = self.send({**event, "tool_name": tool, "tool_input": inputs})
+                self.assertEqual(logged.get("approval", {}).get("code"), expected)
+                if expected is None:
+                    self.assertEqual(output, {})
+                else:
+                    decision = output["hookSpecificOutput"]
+                    self.assertEqual(
+                        decision["permissionDecision"], "allow" if expected == "granted" else "deny"
+                    )
+                    if tool == "PowerShell":
+                        self.assertIn("use Bash", decision["permissionDecisionReason"])
 
     def test_a_claude_captain_keeps_its_native_permission_prompt(self):
         self.current.meta["captain_provider"] = "claude"
@@ -570,8 +718,10 @@ class ProviderPayloadTests(SessionCase):
         self.assertEqual(created(), ())
         _, event = claude("PreToolUse", "t4", {"command": "rm src/new.py"})
         self.assertEqual(event["approval"]["code"], "flagged-loss")
-        # Codex has no post-tool hook: its next event settles, and a missing file is dropped.
+
+    def test_legacy_codex_settles_creations_on_its_next_hook(self):
         self.provider("codex")
+        (self.project / "src").mkdir()
         add = {"command": "*** Begin Patch\n*** Add File: src/lazy.py\n+x\n*** End Patch\n"}
         self.codex("PreToolUse", "apply_patch", add)
         self.send({"hook_event_name": "Stop", "session_id": "s"})
@@ -579,7 +729,99 @@ class ProviderPayloadTests(SessionCase):
         self.codex("PreToolUse", "apply_patch", add)
         (self.project / "src" / "lazy.py").write_text("x\n")
         self.send({"hook_event_name": "Stop", "session_id": "s"})
-        self.assertEqual(created(), (str(self.project / "src" / "lazy.py"),))
+        self.assertEqual(
+            events.trusted_created(protocol.active_assignment(self.crew)),
+            (str(self.project / "src" / "lazy.py"),),
+        )
+
+    def test_codex_and_pi_credit_creations_only_on_matching_successful_tool_results(self):
+        (self.project / "src").mkdir()
+
+        def created():
+            return events.trusted_created(protocol.active_assignment(self.crew))
+
+        for provider in ("codex", "pi"):
+            with self.subTest(provider=provider):
+                self.provider(provider, post_tool_hooks=True)
+                path = self.project / "src" / f"{provider}.py"
+                relative = path.relative_to(self.project)
+                tool, inputs = (
+                    (
+                        "apply_patch",
+                        {
+                            "command": f"*** Begin Patch\n*** Add File: {relative}\n+x\n*** End Patch\n"
+                        },
+                    )
+                    if provider == "codex"
+                    else ("write", {"path": str(relative), "content": "x\n"})
+                )
+
+                def hook(kind, call):
+                    return self.codex(kind, tool, inputs, tool_use_id=f"{provider}-{call}")
+
+                hook("PreToolUse", "failed")
+                path.write_text("someone else's work\n")
+                self.send({"hook_event_name": "Stop", "session_id": "s"})
+                hook("PostToolUse", "unrelated")
+                self.assertEqual(created(), ())
+                pending = {"path": str(path), "call": f"{provider}-failed"}
+                self.assertIn(pending, protocol.active_assignment(self.crew)["creating"])
+                if provider == "pi":
+                    hook("PostToolUseFailure", "failed")
+                    self.assertNotIn(pending, protocol.active_assignment(self.crew)["creating"])
+                self.assertEqual(created(), ())
+                path.unlink()
+
+                hook("PreToolUse", "successful")
+                path.write_text("x\n")
+                hook("PostToolUse", "successful")
+                self.assertEqual(created(), (str(path),))
+                path.unlink()
+
+    def test_a_created_file_edited_in_place_is_no_longer_trusted_as_created(self):
+        self.provider("claude")
+        (self.project / "src").mkdir()
+        new = self.project / "src" / "new.py"
+
+        def claude(hook, call, tool, inputs):
+            event = {"hook_event_name": hook, "session_id": "s", "tool_use_id": call}
+            return self.send(
+                {**event, "cwd": str(self.project), "tool_name": tool, "tool_input": inputs}
+            )
+
+        def created():
+            return events.trusted_created(protocol.active_assignment(self.crew))
+
+        write = {"file_path": "src/new.py", "content": "x"}
+        claude("PreToolUse", "t1", "Write", write)
+        new.write_text("x\n")
+        claude("PostToolUse", "t1", "Write", write)
+        self.assertEqual(created(), (str(new),))
+        inode = new.stat().st_ino
+        with new.open("a") as handle:
+            handle.write("the user's edit\n")
+        self.assertEqual(new.stat().st_ino, inode)
+        self.assertEqual(created(), ())
+        _, event = claude("PreToolUse", "t2", "Bash", {"command": "rm src/new.py"})
+        self.assertEqual(event["approval"]["code"], "flagged-loss")
+        claude("PreToolUse", "t3", "Write", write)
+        claude("PostToolUse", "t3", "Write", write)
+        self.assertEqual(created(), ())
+        new.unlink()
+        claude("PreToolUse", "t4", "Write", write)
+        new.write_text("x\n")
+        claude("PostToolUse", "t4", "Write", write)
+        self.assertEqual(created(), (str(new),))
+        status = new.stat()
+        os.utime(new, ns=(status.st_atime_ns, status.st_mtime_ns + 10**9))
+        self.assertEqual(created(), ())
+
+    def test_a_created_receipt_without_size_and_mtime_is_not_trusted(self):
+        path = self.project / "old.py"
+        path.write_text("x\n")
+        status = path.stat()
+        legacy = {"created": {str(path): [status.st_dev, status.st_ino]}}
+        self.assertEqual(events.trusted_created(legacy), ())
 
     def test_an_edit_only_writer_builds_and_tests_with_no_prompt(self):
         captain = shlex.join([sys.executable, "-m", "captain_barbossa", "memory", "add"])

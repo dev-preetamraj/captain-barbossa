@@ -46,7 +46,8 @@ model = "strong"
 
 ## Reference
 
-`captain models [--agent claude|codex|pi|grok]` prints Captain's catalog and configured tiers. For pi it discovers the authenticated models on this machine.
+`captain models [--agent claude|codex|pi|grok]` prints Captain's catalog first, then each tier's model or an explanation if that tier is unresolved.
+For pi it discovers the authenticated models on this machine.
 
 ### Claude Code
 
@@ -57,7 +58,8 @@ Captain's known IDs and aliases:
 | `cheap` | `claude-haiku-5-5` | `haiku` |
 | `mid` | `claude-sonnet-5-5` | `sonnet` |
 | `strong` | `claude-opus-5-5` | `opus` |
-| (none) | `claude-fable-5-1` | `fable` |
+| (none) | `claude-fable-5-1` | `fable 5.1` |
+| (none) | `claude-fable-5-2` | `fable`, `fable 5.2` |
 
 ### Codex
 
@@ -102,12 +104,15 @@ not ranked from it. Instead, in order:
 2. Otherwise Gemini: the newest `flash-lite` is `cheap`, the newest `flash` is
    `mid`, the newest `pro` is `strong`, preferring a stable release over a preview
    of the same version. Variants such as `-image`, `-live` and `-latest` never match.
+   When newer Gemini models have names Captain cannot rank, such as Gemini 4's `argon` and `neon`, Gemini tier inference stops.
+   Pin the tiers you use under `[models.pi]`.
 3. Otherwise asking for a tier fails and names the `[models.pi]` keys to set. A
    full `provider/model` ID still works with `--model`.
 
 A local model (`ollama/...`) therefore never becomes a tier unless you pin it. Run
 `captain models --agent pi` for the live list. A `[models.pi]` table in settings
 overrides any tier, using pi's `provider/model` IDs or an unambiguous short name.
+Each pinned tier can resolve independently, even when pi's catalog gives Captain too little information to infer the other tiers.
 
 ## See also
 

@@ -19,6 +19,7 @@ from captain_barbossa.coordination import protocol
 from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import sessions, store
 from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.lifecycle import recovery
 from tests.home_isolation import SessionCase
 
 
@@ -100,12 +101,16 @@ class CloseSessionPanesTests(SessionCase):
         message = protocol.deliver(crew, "edit", initial=True, queue_only=True)
         with patch.object(protocol, "unlanded", return_value=[]):
             self.close(lambda *args, **_: {})
-        saved = store.read_json(self.current.directory / "protocol.json")
-        self.assertEqual(saved["assignments"][assignment["id"]]["state"], "done")
+        saved = store.read_json(self.current.directory / "protocol.json")["assignments"]
+        self.assertEqual(saved[assignment["id"]]["state"], "done")
+        self.assertEqual(saved[assignment["id"]]["outcome"], "cancelled")
+        self.assertEqual(saved[assignment["id"]]["notices"][-1]["status"], "error")
         mail = store.read_json(
             protocol.mail_dir(self.current.directory, "jack") / f"{message}.json"
         )
         self.assertEqual(mail["state"], "bounced")
+        report = recovery.session_digest(self.current, self.project)["reports"][0]
+        self.assertEqual(report["outcome"], "cancelled")
         other = Crew("gibbs", self.current.meta["crew"]["gibbs"], self.current)
         protocol.begin(other, self.project, "new edit", ["src"], ["edit"])
 
@@ -317,6 +322,23 @@ class LaunchTeardownTests(SessionCase):
         super().setUp()
         self.enterContext(contextlib.chdir(self.project))
         self.current = sessions.session(self.project, self.pane, create=True)
+
+    def test_exit_watcher_starts_before_the_update_check(self):
+        args = SimpleNamespace(
+            agent="claude", session=self.current.meta["id"], prompt=None, no_dashboard=True
+        )
+        with (
+            patch.object(agents.runtime, "herdr", return_value={}),
+            patch.object(launch, "executable", return_value="/bin/claude"),
+            patch.object(launch, "close_panes_on_exit") as watcher,
+            patch.object(
+                launch, "check_for_update", side_effect=lambda: watcher.assert_called_once()
+            ) as check,
+            patch.object(agents.sys.stdin, "isatty", return_value=True),
+            patch.object(os, "execvpe"),
+        ):
+            launch.launch(args, self.pane, self.project)
+        check.assert_called_once()
 
     def test_a_watcher_that_cannot_fork_does_not_cost_the_launch(self):
         args = SimpleNamespace(

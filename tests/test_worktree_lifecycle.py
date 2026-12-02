@@ -116,6 +116,11 @@ class WorktreeLifecycleTests(SessionCase):
         second = worktrees.create(self.session, self.reserve()["id"])
         self.assertNotEqual(second["execution_root"], created["execution_root"])
 
+    def test_worktree_creation_accepts_custom_branch_metadata(self):
+        self.git("config", "branch.feature/topic.t3-merge-base", "main")
+        record = worktrees.create(self.session, self.reserve()["id"])
+        self.assertEqual((Path(record["execution_root"]) / "file").read_text(), "base\n")
+
     def test_creation_failure_keeps_intent(self):
         record = self.reserve()
         with patch.object(worktrees, "git", side_effect=CaptainError("interrupted")):

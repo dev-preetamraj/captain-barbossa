@@ -7,7 +7,9 @@ The record types here are the adapter contract (docs/_internal/protocol-crew.md)
 adapters import nothing above this module.
 """
 
+import io
 import json
+import logging
 import os
 import re
 import time
@@ -117,13 +119,12 @@ def read_launch(base):
 
 
 def write_launch(base, record):
-    encode(record)
-    store.write_json(paths(base)["launch"], record)
+    store.write_text(paths(base)["launch"], encode(record).decode())
     return record
 
 
-def update_launch(base, **changes):
-    with store.lock(paths(base)["launch_update_lock"]):
+def update_launch(base, *, timeout=None, **changes):
+    with store.lock(paths(base)["launch_update_lock"], timeout=timeout):
         return write_launch(base, {**read_launch(base), **changes})
 
 
@@ -146,25 +147,36 @@ def publish(base, kind, *, epoch, assignment=None, data=None):
         "data": data or {},
         "at": time.time(),
     }
-    encode(command)
+    encoded = encode(command).decode()
     files = paths(base)
     store.private_dir(files["commands"])
     with store.lock(files["commands_lock"]):
         sequence = store.read_json(files["sequence"]) if files["sequence"].exists() else 0
         # Count first: a crash between the writes leaves a gap, never an overwrite.
         store.write_json(files["sequence"], sequence + 1)
-        store.write_json(files["commands"] / f"{sequence:012d}.json", command)
+        store.write_text(files["commands"] / f"{sequence:012d}.json", encoded)
     return command["id"]
 
 
 def append(path, line, limit):
-    """Durably append one record line; only the owner writes these files."""
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    """Append one durable line as the sole writer. A torn predecessor stays invalid."""
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        if os.fstat(fd).st_size + len(line) + 1 > limit:
+        size = os.fstat(fd).st_size
+        prefix = b"\x00\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b""
+        remaining = memoryview(prefix + line + b"\n")
+        if size + len(remaining) > limit:
             raise ProtocolError(f"[protocol-journal] {path.name} reached its {limit}-byte bound.")
-        os.write(fd, line + b"\n")
-        os.fsync(fd)
+        try:
+            while remaining:
+                count = os.write(fd, remaining)
+                if not count:
+                    raise OSError("Protocol journal write made no progress.")
+                remaining = remaining[count:]
+            os.fsync(fd)
+        except OSError:
+            os.ftruncate(fd, size)
+            raise
     finally:
         os.close(fd)
 
@@ -190,8 +202,24 @@ def journal(base, offset=0):
             data = file.read(JOURNAL_LIMIT)
     except FileNotFoundError:
         return [], offset
-    end = data.rfind(b"\n") + 1
-    return [json.loads(line) for line in data[:end].splitlines()], offset + end
+    records = []
+    logger = logging.getLogger(__name__)
+    for line in io.BytesIO(data):
+        if not line.endswith(b"\n"):
+            logger.warning("Incomplete protocol journal line at byte %d in %s", offset, base)
+            break
+        try:
+            record = json.loads(line)
+            if not isinstance(record, dict):
+                raise ValueError("expected an object")
+        except ValueError:
+            logger.warning(
+                "Skipping malformed protocol journal line at byte %d in %s", offset, base
+            )
+        else:
+            records.append(record)
+        offset += len(line)
+    return records, offset
 
 
 def command_states(base):
@@ -206,7 +234,7 @@ def command_states(base):
 def alive(base):
     """Whether a recruiter or the owner holds this launch: flocks, never PIDs or clocks."""
     files = paths(base)
-    for name in ("owner_lock", "launch_lock"):
+    for name in ("launch_lock", "owner_lock"):
         if files[name].exists():
             try:
                 with store.lock(files[name], timeout=0):

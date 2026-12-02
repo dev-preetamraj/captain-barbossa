@@ -25,14 +25,29 @@ captain check Gibbs edit docs/parser.md
 
 `check` validates an action; it executes nothing and does not claim a file. With an edit grant, the native edit tool can claim an unowned, unprotected checkout path on first edit. Another live crew's paths and protected paths remain refused. Shell writes do not gain that automatic claim behavior. Other mutation actions require ownership covering their paths.
 
+Native edit tools take literal filenames, so an edit to `note[1].txt` checks and claims that exact path.
+Claude, managed pi, and Codex 0.172.0 or later with trusted crew hooks record a file as created when the native edit tool reports success for that call.
+Crews launched without a result hook keep the older next-event check.
+
 Protocol verbs validate themselves; checks are for filesystem and work actions. Missing grants, revoked managed lifetimes, and paths outside a grant return explicit refusal codes.
+
+In shell commands, quoted or escaped punctuation is a literal argument. For example, `rg -F '>' README.md` needs only read access, while `rg x > README.md` needs permission to overwrite `README.md`.
+
+Crew can preview a patch with `git --no-pager apply --check -p1 fix.patch` using read access.
+The gate also accepts `-C<N>`, `--whitespace=<mode>`, `-w`, `--ignore-whitespace`, and `--recount` when checking a patch.
+
+`git clean -nd` previews removals with read access.
+Force and interactive clean options require captain review.
+Branch and tag queries such as `git branch --merged` and `git tag --points-at HEAD` also use read access.
+Use `--color=<when>` to set the color mode for a listing.
 
 ## Preserve shared work
 
 - Use your launch checkout and keep simultaneous writers on disjoint files.
 - Re-read immediately before editing and preserve unexpected changes.
 - Edit in place. Ask the user before replacing existing content or discarding work.
-- Stage only your files and hunks, never `git add -A` or repo-wide formatting.
+- With a commit grant, stage owned paths explicitly, for example with `git add -u -- src/a.py` or `git add -A -- src/a.py`.
+  Without paths, `-A` and `-u` stage across the checkout.
 - Finish or record a handoff before another crew edits the same file.
 - Commit or bump versions only when the user explicitly asks. Otherwise report the working-tree diff.
 
@@ -43,6 +58,9 @@ Ownership authorizes edits; it does not remove the obligation to preserve others
 The native gate checks assignment-scoped grants and flags risky effects. Writers can perform unflagged checkout edits, builds, and tests without a human permission prompt. Read-only crew are denied writes.
 
 Claude uses auto permission mode with hooks. Supported pane-mode Codex declares hooks that the user must trust in Codex itself; older or untrusted versions retain native prompt and sandbox limitations. Protocol-mode Codex routes approvals through its managed owner. Pi uses a managed extension and fails closed on a missing hook, timeout, nonzero exit, or malformed output. Grok has no equivalent hook gate.
+
+Claude crew commands sent through `Monitor` as a string receive the same checks as `Bash` commands.
+Use `Bash` for crew shell work. The gate denies Claude's `PowerShell` tool because it cannot parse PowerShell commands.
 
 A denial is a resolved decision, not an invitation to type `y` into the pane. When a plugin forbids a crew command, that denial is checked before grants.
 

@@ -56,6 +56,16 @@ class TellCrewTests(SessionCase):
             [(m["id"], m["text"]) for m in mail], [(output["message_id"], "now do the docs")]
         )
 
+    def test_a_repeated_follow_up_is_refused_naming_the_earlier_message(self):
+        first = json.loads(
+            self.tell("Jack", "now do the docs", "--assignment", self.assignment["id"])
+        )
+        with self.assertRaisesRegex(
+            agents.CaptainError, rf"duplicate-message.*{first['message_id']}.*sent"
+        ):
+            self.tell("Jack", "now do the docs", "--assignment", self.assignment["id"])
+        self.assertEqual(len(protocol.unread(self.crew)), 1)
+
     def test_follow_up_requires_the_assignment_id(self):
         with self.assertRaisesRegex(agents.CaptainError, "--assignment"):
             self.tell("Jack", "keep going")

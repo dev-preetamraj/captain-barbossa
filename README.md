@@ -221,7 +221,7 @@ mechanical follow-up on a strong crew.
 
 Free text also works and is matched to the closest model the chosen CLI
 offers (exact IDs and aliases first, then prefixes, substrings, and close
-spellings): Claude Code additionally offers `claude-fable-5-1` (fable);
+spellings): Claude Code additionally offers `claude-fable-5-2` (`fable`) and `claude-fable-5-1`;
 Codex additionally offers `gpt-5.6-terra` (terra), `gpt-6-luna` (luna),
 `gpt-6-sol`, and `gpt-6.1-sol` (sol); Grok additionally
 offers `grok-4.5`. Ambiguous or unknown text reports the options and creates nothing.
@@ -436,8 +436,10 @@ No shell, arbitrary flags, or external helpers are accepted. Results are JSON,
 bounded to 64 KiB, 200 results, 10,000 entries, 8 MiB searched, and five seconds;
 limits produce truncation markers or explicit errors. Filesystem deadlines are
 cooperative. Git requires a trusted system installation and an ordinary stable
-local checkout; linked worktrees, partial clones, alternates, and unsupported
-config are refused. Git must be root-owned at `/usr/bin/git` on Linux or the
+local checkout; linked worktrees, partial clones, and alternates are refused.
+Git config accepts literal `branch.<name>.<key>` settings and a small allowlist of other settings.
+Refusals identify the setting or section and its line when available.
+Git must be root-owned at `/usr/bin/git` on Linux or the
 Command Line Tools installation on macOS; the macOS `/usr/bin/git` launcher is
 not used. Reads accept regular UTF-8 text files; enumeration skips symlinks and
 `.git`, and direct symlink reads fail. Native sandbox permissions still apply. See
@@ -640,7 +642,7 @@ Read the affected pane before retrying or approving anything.
 | `captain recover` | JSON recovery digest (user preferences, title, reports, memory, assignments) with explicit omission counts; no acknowledgements. Launch, `--resume` and `--session` already inject it; use after compaction |
 | `captain model NAME cheap\|mid\|strong\|<model>` | Switch a running crew's model |
 | `captain models [--agent claude\|codex\|pi\|grok]` | List model IDs, aliases, and tier resolutions |
-| `captain tell NAME MESSAGE [--assignment ID]` | Append a follow-up to an active assignment |
+| `captain tell NAME MESSAGE --assignment ID` | Append a follow-up to an active assignment |
 | `captain inbox NAME` | Print a crew's queued mail oldest first and write the read receipt |
 | `captain assign NAME --task TEXT --handoff ID [--owns PATH] [--allow ACTION] [--verify TARGET]` | Start the next assignment after acknowledged completion |
 | `captain ask NAME QUESTION [--assignment ID]` | Record one pending question; ID may default for newly launched crew |

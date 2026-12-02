@@ -71,6 +71,8 @@ worktrees, sharing otherwise. `--checkout shared` and `--checkout worktree` forc
 the choice; explicit worktree use fails while isolation is disabled. External
 owned paths cannot use worktree isolation.
 
+Worktree creation accepts literal `branch.<name>.<key>` settings and a small allowlist of other Git settings.
+
 ```sh
 captain result show <result-id>
 captain result apply <result-id>
@@ -89,12 +91,37 @@ grants. Explicit flags win; omitted profile keys keep normal defaults. There is
 no implicit default profile. `--foreground` overrides background execution.
 Recruitment saves effective choices and their sources in the crew record.
 
+### Previewing a recruit
+
+`captain crew --task TEXT --dry-run [--json] [other flags]` resolves the agent,
+model, execution, checkout and placement from flags, profile and settings, prints
+each with its source, and exits. It reserves no name, writes no roster or assignment
+and opens no pane; it only reads the session and the Herdr layout.
+A real recruit resolves again, because slots and ownership can change in between.
+
+```text
+Dry run: nothing reserved, written or opened. A real recruit resolves again.
+  agent       codex         (--agent)
+  model       gpt-5.6-luna  ([crew] model = 'cheap' from defaults.toml)
+  execution   foreground    (existing foreground default)
+  checkout    shared        ([crew] checkout: isolation disabled)
+  placement   pane          ([crew] placement from defaults.toml)
+  direction   vertical      (automatic placement)
+  split_pane  w1:p1         (automatic placement)
+```
+
+With `--json` the same data is one object: `{"dry_run": true, "effective": {...},
+"sources": {...}}`. `--json` is refused without `--dry-run`.
+
 ## Foreground transport
 
 `[crew] transport = "protocol"` is the shipped default for Codex and pi. Codex
 uses a managed app-server and native remote TUI; pi uses its native TUI with a
 private extension bridge. These owners handle mail, approvals, interruption,
 and model changes without relying on terminal scraping for protocol delivery.
+The owner processes a final Codex reply received alongside the connection close.
+Codex requests for user input, extra permissions, or external tool execution receive the denial defined for that request.
+Unknown requests receive a JSON-RPC method-not-found error.
 `transport = "pane"` selects pane-driven delivery. Claude and Grok retain pane
 transport; background runs are separate from this choice.
 
@@ -145,6 +172,7 @@ Lifecycle:
    20 seconds after the intent, or for an assignment already closed, withdraws too.
    That clock only expires stale intent; whether a recruiter or owner is alive is
    always decided by its lock, never by time or a PID.
+   Even with an unreadable run record, a held recruiter or owner lock keeps the assignment active.
 3. The owner runs the provider's read-only headless argv (quiet's gate plus pi's
    isolation flags in the README) under a guard process that leads its own process
    group, with stdout capped at 8 MiB and stderr at 64 KiB, until the CLI exits,
@@ -157,8 +185,12 @@ Lifecycle:
    ignored TERM or still held the output pipes is gone. Only a process that left
    the group (`setsid`, daemonizing, its own process group) can outlive the run; the
    owner waits 5 seconds more for output such a process holds and moves on.
-4. A complete result document becomes `done` with the report (at most 4000
-   characters in the delivery; the whole report is kept beside the run record).
+4. A complete result document becomes `done` with the report. The delivery
+   carries at most 4000 characters; when it clips, it ends with the command that
+   reads the rest, and the whole report stays on disk. Read it with
+   `captain report --assignment ID [--offset N]`: at most 64 KiB per call from a
+   byte offset, then a `more:` line with the next offset until the end. It works
+   outside Herdr, and only a run that finished `done` has a report.
    Anything else closes the assignment with an `error` delivery:
    `[background-failed]`, `[background-timeout]`, `[background-output-limit]` or
    `[background-cancelled]`. `status` shows those as `state:failed`, never done.
@@ -243,7 +275,9 @@ exact handoff ID. Stale assignment, incarnation, and question IDs are refused.
 
 `assign`, `tell`, and `answer` reach a crew as mail.
 Each writes the message to a durable file. Protocol transport relays it through
-its managed owner. With pane transport, Claude hooks deliver and receipt the body.
+its managed owner.
+Codex 0.172.0 and later receipt protocol mail by client message ID, so the model and TUI see the mail body without a tracking marker.
+With pane transport, Claude hooks deliver and receipt the body.
 For other pane-transport providers, the first ring carries the body plus a
 line to run `captain inbox NAME`; once that body lands, it counts as delivered even
 without an inbox read. Dismissal therefore keeps the report check.
@@ -300,6 +334,10 @@ captain grant Jack --command 'git push origin feature' --assignment <id>
 The grant is consumed on first exact match and never inherited by handoff.
 PermissionRequest is total for Claude and Codex: allow when granted, otherwise deny.
 Recruit-time `--allow` is unchanged. Reads pass wherever they point.
+Crew PreToolUse and PermissionRequest hooks are registered with `onFailure: block`
+on Claude Code 2.1.295+ and Codex 0.173.0+, so a hook that cannot start, crashes or
+times out blocks the tool. Older versions treat a hook failure as non-blocking and run
+the tool; Stop, SessionStart and mail-delivery hooks always fail open.
 
 With pane transport, Codex crew above the version floor (`native/models.py`) launch with
 `check_for_update_on_startup=false` and no `approvals_reviewer`, and register four
@@ -309,8 +347,9 @@ writes Codex's trust store. Below the floor, or with untrusted hooks, Codex fall
 to its native prompts and sandbox flags. pi's managed extension pipes a Claude-shaped
 PreToolUse to the same hook command and blocks the call on a deny, staying
 prompt-free; it fails closed, so a missing hook, timeout, non-zero exit or invalid
-output blocks the call with a reason. pi extension tools outside the tool map pass
-(a known gap). Grok has no hooks: its auto mode is the only gate, a documented gap.
+output blocks the call with a reason. Foreground pi crew launch with `--no-mcp` and
+`--exclude-tools 'mcp__*'`, so the user's MCP servers never connect; pi extension tools
+outside the tool map pass (a known gap). Grok has no hooks: its auto mode is the only gate, a documented gap.
 Owned paths authorize overwrite, since the captain assigned them. Temp is shared
 scratch across crew (a known ceiling). Hook and captain commands are written with the
 `python3` sibling of the interpreter, since Codex trust hashes the literal command.
@@ -386,6 +425,8 @@ Dismissed and legacy crew are refused; recruit new crew instead.
 ```sh
 captain status
 captain status --all
+captain status --json
+captain status --json Jack
 ```
 
 `status` prints a plain-text table of this session's crew: name, provider,
@@ -395,6 +436,21 @@ from current hook, pane, or assignment evidence. Missing evidence stays `unknown
 native idle or done alone does not establish assignment completion. Dismissed
 crew are omitted unless `--all` is given; `captain status` with no crew prints
 `No crew.`
+
+`--json` prints one record per crew from stored session state, so it works after
+a restart and outside Herdr. It carries the live assignment's `id`, `state`,
+`owns` paths and pending `question_id`, which `tell`, `answer` and `grant` need.
+A trailing NAME narrows either output to that crew, dismissed or not.
+
+```json
+{"crew": [{"name": "Jack", "agent": "codex", "model": "gpt-6-astra",
+  "execution": "protocol", "pane": "w1:p2",
+  "assignment": {"id": "9f2c…", "state": "working", "owns": ["src/a.py"], "question_id": null},
+  "state": "working", "source": "hook", "detail": "PreToolUse", "mail_held": null}]}
+```
+
+`execution` is `pane`, `protocol` or `background`; `assignment` is `null` for a crew
+with no assignment of its current incarnation.
 
 ## Focusing crew
 
@@ -478,8 +534,11 @@ unlanded work is still refused unless `--confirm-unlanded` is given.
 `captain dismiss NAME --force` dismisses a crew with no done report, unacknowledged notifications or unlanded work.
 The captain uses it only when the user explicitly says to dismiss without a report.
 Unread mail is still bounced, the assignment closes as "Dismissed without a report (--force).", and worktree retirement and result safety are unchanged.
+Revoking a launch during guard startup prevents the native crew command from starting.
 A managed writer is released once its exit receipt confirms shutdown, or once its owner is confirmed dead with its managed process group gone (e.g. after a Herdr restart).
+On Linux, an unreadable process record leaves descendant evidence unverified and retains the isolated worktree.
 Until then the crew stays `cleanup_pending` and `dismiss` can be retried.
+The protocol owner stop timeout includes time spent waiting for the launch or revocation lock.
 A real done report is kept; otherwise the assignment closes as "Dismissed after Herdr workspace disappeared."
 
 ## Editing guardrails
@@ -511,6 +570,7 @@ native sandbox enabled; these commands are not broad native allow rules.
 | `--owns PATH`, `--allow ACTION` | Repeatable ownership and grants |
 | `--agent`, `--model` | Override provider and tier or model |
 | `--profile NAME` | Apply an explicit recruitment preset |
+| `--dry-run [--json]` | Print the resolved choices and their sources, then exit without recruiting |
 | `--background`, `--foreground` | Mutually exclusive execution choices |
 | `--checkout auto\|shared\|worktree` | Checkout choice; default `auto` |
 | `--placement`, `--p` | `pane`, `tab`, or `auto` |

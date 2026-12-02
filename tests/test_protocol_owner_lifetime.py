@@ -10,18 +10,17 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-import fake_protocol
-from home_isolation import SessionCase
-
 from captain_barbossa import lifetime
 from captain_barbossa.coordination import protocol_owner
 from captain_barbossa.foundation import sessions, store
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.transport import protocol_state
+from tests import fake_protocol
+from tests.home_isolation import SessionCase
 
 DETACH = (
-    "import subprocess,sys; subprocess.Popen(sys.argv[1:], start_new_session=True, "
-    "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"
+    "import os,subprocess,sys; proc = subprocess.Popen(sys.argv[1:], start_new_session=True, "
+    "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); os._exit(0)"
 )
 
 
@@ -62,6 +61,18 @@ class OwnerLifetimeTests(SessionCase):
 
     def ref(self, base):
         return protocol_state.read_launch(base)["lifetime_id"]
+
+    def test_stop_budget_includes_revocation_and_launch_update_locks(self):
+        base = fake_protocol.prepare(self.session, self.crew)
+        lifetime_lock = lifetime._path(self.session, self.ref(base), ".lock")
+        launch_lock = protocol_state.paths(base)["launch_update_lock"]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for pane_native, lock in ((False, lifetime_lock), (True, launch_lock)):
+                with self.subTest(pane_native=pane_native):
+                    protocol_state.update_launch(base, pane_native=pane_native)
+                    with store.lock(lock):
+                        stopped = pool.submit(protocol_owner.stop, self.session, base, 0.05)
+                        self.assertFalse(stopped.result(timeout=0.5))
 
     def test_concurrent_launch_updates_preserve_stop_and_owner_fields(self):
         base = fake_protocol.prepare(self.session, self.crew)
@@ -257,10 +268,19 @@ class OwnerLifetimeTests(SessionCase):
         )
 
     def test_start_returns_on_claim_and_withdraws_a_dead_owner(self):
+        popen = subprocess.Popen
+
+        def tracked_popen(*args, **kwargs):
+            owner = popen(*args, **kwargs)
+            self.addCleanup(fake_protocol.stop, base, owner)
+            return owner
+
         base = fake_protocol.prepare(self.session, self.crew)
-        with patch.object(protocol_owner, "_owner_argv", fake_protocol.owner_argv):
+        with (
+            patch.object(protocol_owner, "_owner_argv", fake_protocol.owner_argv),
+            patch.object(protocol_owner.subprocess, "Popen", side_effect=tracked_popen),
+        ):
             protocol_owner.start(base)
-        self.addCleanup(fake_protocol.stop, base)
         self.assertTrue(protocol_state.paths(base)["claimed"].exists())
         self.reach(base, "ready")
 
@@ -270,6 +290,7 @@ class OwnerLifetimeTests(SessionCase):
         base = fake_protocol.prepare(self.session, other)
         with (
             patch.object(protocol_owner, "_owner_argv", return_value=[sys.executable, "-c", ""]),
+            patch.object(protocol_owner.subprocess, "Popen", side_effect=tracked_popen),
             self.assertRaisesRegex(CaptainError, "protocol-start"),
         ):
             protocol_owner.start(base)

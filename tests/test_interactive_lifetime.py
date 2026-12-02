@@ -1,5 +1,6 @@
 """Native lifetime uses inherited terminal descriptors and direct-child waits."""
 
+import errno
 import json
 import os
 import select
@@ -10,6 +11,7 @@ import time
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from home_isolation import SessionCase
@@ -146,6 +148,25 @@ class InteractiveLifetimeTests(SessionCase):
         self.assertEqual(native[1], native[2])
         self.assertEqual(native[3:], [True, True, True, "hello", "will"])
         self.assertEqual(lifetime.read(self.session, ref)["state"], "exited")
+
+    def test_revocation_while_guard_starts_prevents_native_launch(self):
+        ref = self.prepare([sys.executable, "-c", "open('started', 'w').close()"])
+        with lifetime.claim(self.session, ref) as job:
+            drain = job._drain
+
+            def revoke_when_ready():
+                drain()
+                if job._ready:
+                    lifetime.revoke(self.session, ref)
+
+            with (
+                patch.object(job, "_drain", revoke_when_ready),
+                self.assertRaisesRegex(CaptainError, "revoked"),
+            ):
+                job.start(detached=True)
+            self.assertIsNone(lifetime.read(self.session, ref)["group"])
+        self.assertTrue(job._reaped)
+        self.assertFalse((self.project / "started").exists())
 
     def test_failed_spawn_retains_unknown(self):
         ref = self.prepare()
@@ -294,6 +315,7 @@ class InteractiveLifetimeTests(SessionCase):
         with lifetime.claim(self.session, ref) as job:
             job._guard = Mock(pid=987654)
             job._guard.wait.return_value = -signal.SIGKILL
+            job._started = True
             job.native_returncode = 0
             events = []
 
@@ -488,6 +510,32 @@ class InteractiveLifetimeTests(SessionCase):
         self.assertEqual(
             (receipt["escape_evidence"], receipt["escape_state"]), ("subreaper", "survived")
         )
+
+    def test_linux_unreadable_process_keeps_descendant_evidence_unverified(self):
+        proc = self.root / "proc"
+        stat = proc / "123" / "stat"
+        stat.parent.mkdir(parents=True)
+        ref = self.prepare()
+        with (
+            patch.object(lifetime, "_PROC", proc),
+            patch.object(lifetime, "_LINUX", True),
+            lifetime.claim(self.session, ref) as job,
+        ):
+            job._baseline = set()
+            for error, expected in (
+                (errno.ENOENT, "none-surviving"),
+                (errno.ESRCH, "none-surviving"),
+                (errno.EACCES, "unverified"),
+            ):
+                with (
+                    self.subTest(error=error),
+                    patch.object(Path, "read_text", side_effect=OSError(error, "stat unavailable")),
+                ):
+                    job._count_survivors()
+                    self.assertEqual(job._escape_state(), ("subreaper", expected))
+            stat.write_text("malformed")
+            job._count_survivors()
+            self.assertEqual(job._escape_state(), ("subreaper", "unverified"))
 
     def test_linux_receipt_reports_subreaped_survivors_or_unverified(self):
         for baseline, after, expected in (

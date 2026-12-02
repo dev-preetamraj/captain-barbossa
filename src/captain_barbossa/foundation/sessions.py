@@ -1,11 +1,14 @@
 """The session directory lifecycle: open one, create one, name its crew, prune the dead."""
 
+import os
 import re
 import shutil
+import tempfile
 import time
 import uuid
 from collections import namedtuple
 from contextlib import contextmanager
+from pathlib import Path
 
 from .runtime import HERDR_ERRORS, CaptainError, herdr
 from .store import (
@@ -198,9 +201,17 @@ def migrate_project_graph(project):
     if source == destination or destination.exists():
         return
     with lock(destination.parent / "graph.lock"):
-        if not destination.exists():
-            shutil.copyfile(source, destination)
-            destination.chmod(0o600)
+        if destination.exists():
+            return
+        fd, name = tempfile.mkstemp(prefix=".captain-", dir=destination.parent)
+        try:
+            with os.fdopen(fd, "wb") as target, source.open("rb") as legacy:
+                shutil.copyfileobj(legacy, target)
+                target.flush()
+                os.fsync(target.fileno())
+            os.replace(name, destination)
+        finally:
+            Path(name).unlink(missing_ok=True)
 
 
 def backfill_terminal_id(directory, pane):

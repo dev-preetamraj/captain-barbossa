@@ -1257,6 +1257,22 @@ class StalledCrewTests(unittest.TestCase):
         nudge.assert_called_once()
         self.assertEqual(store.read_json(stamp)["id"], message_id)
 
+    def test_a_dead_pane_on_a_stall_retry_keeps_the_receipt_and_reports_the_crew_gone(self):
+        message_id = self.hand_over(gate=None)
+        mail = protocol.mail_dir(self.directory, self.crew.crew_id) / f"{message_id}.json"
+        read_at = store.read_json(mail)["read_at"]
+        for _ in range(2):
+            self.backdate()
+            with patch.object(Pane, "nudge_block", side_effect=CaptainError("pane_not_found")):
+                protocol.drain(self.crew)
+        self.assertEqual(store.read_json(mail)["state"], "read")
+        self.assertEqual(store.read_json(mail)["read_at"], read_at)
+        self.assertEqual(self.saved()["messages"][0]["delivery"], "read")
+        [gone] = self.saved()["notices"]
+        self.assertEqual(gone["status"], "error")
+        self.assertIn("[crew-gone]", gone["summary"])
+        self.assertNotIn("bounced", gone["summary"])
+
     def test_a_crew_that_woke_stops_the_retries(self):
         self.hand_over()
         self.event({"hook_event_name": "UserPromptSubmit"})

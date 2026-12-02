@@ -30,6 +30,7 @@ from ..native.approval import (
     Decision,
     Request,
     Verdict,
+    assigned,
     command_text,
     decide,
     denied,
@@ -41,9 +42,9 @@ from ..native.eventlog import DELIVERY_HOOKS, event_incarnation, event_line, mat
 # and Stop keep their own handling: Codex mail rides the ring, never a hook.
 GATE_HOOKS = ("PreToolUse", "PermissionRequest")
 GATED_PROVIDERS = ("claude", "codex", "pi")
-# Providers whose hooks report each call's outcome; the rest settle a creation lazily.
-POST_TOOL_PROVIDERS = ("claude",)
 POST_TOOL_HOOKS = ("PostToolUse", "PostToolUseFailure")
+# Claude Code replaces additionalContext over 10,000 characters with a file path and preview.
+HOOK_CONTEXT_LIMIT = 9000
 # pi's managed extension forwards its lowercase built-in tool names (pi docs, extensions.md
 # "tool_call"; dist/core/tools/*.d.ts schemas: bash{command}, read/edit/write{path}; the
 # optional powershell{command} is a shell too, dist/core/tools/index.d.ts ToolName).
@@ -103,6 +104,8 @@ def native_call(provider, tool, inputs):
     if provider == "pi":
         tool = PI_TOOLS.get(tool, tool)
     command = inputs.get("command")
+    if provider == "claude" and tool == "Monitor" and isinstance(command, str):
+        tool = "Bash"
     if provider == "codex" and tool == "apply_patch":
         written, deleted, added, moved = patch_paths(command)
         return "Edit", written, None, None, deleted, added, (*added, *moved)
@@ -141,16 +144,22 @@ def crew_for_events(events_path):
     return directory, crew_id, assignment
 
 
-def mail_context(events_path):
+def mail_context(events_path, limit=None):
     """This crew's rendered mail (or None), and the exact message IDs it contains.
 
     Flush this before stamping the receipt (`receipt_for`), or a dropped hook output
-    marks mail read that no model saw.
+    marks mail read that no model saw. With a limit, only the oldest whole messages whose
+    rendering fits are taken, the rest wait for the next delivery; one message always goes.
     """
     from .protocol import queued, render
 
     directory, crew_id, _ = crew_for_events(events_path)
     messages = queued(directory, crew_id)
+    if limit is not None:
+        count = 1
+        while count < len(messages) and len(render(directory, messages[: count + 1])) <= limit:
+            count += 1
+        messages = messages[:count]
     return render(directory, messages), [message["id"] for message in messages]
 
 
@@ -227,6 +236,8 @@ def permission_decision(events_path, event, reuse=None):
         # pi's extension forwards ctx.cwd; pi's tools fall back to the execution root too.
         cwd = event.get("cwd") or (project if provider == "pi" else None)
         tool, inputs = event["tool_name"], event["tool_input"]
+        if provider == "claude" and tool == "PowerShell":
+            return Decision("unsupported-powershell")
         if not all(isinstance(value, str) and value for value in (project, cwd, tool)):
             return Decision("unparsed")
         if not isinstance(inputs, dict) or not Path(cwd).is_absolute():
@@ -361,12 +372,15 @@ def consume_grant(directory, assignment_id, request):
 
 
 def file_identity(path):
-    """[device, inode] of a regular file, or None: a replaced file gets a new identity."""
+    """[device, inode, size, mtime_ns] of a regular file, or None: a replaced or edited file
+    gets a new identity, so a receipt never vouches for content the crew did not write."""
     try:
         status = os.lstat(path)
     except OSError:
         return None
-    return [status.st_dev, status.st_ino] if stat.S_ISREG(status.st_mode) else None
+    if not stat.S_ISREG(status.st_mode):
+        return None
+    return [status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns]
 
 
 def trusted_created(assignment):
@@ -391,14 +405,13 @@ def note_creating(directory, assignment_id, call, paths):
                     pending.append({"path": path, "call": call})
 
 
-def settle_created(events_path, event, provider):
-    """Record pending creations once their call ran: at its PostToolUse where the provider
-    has one, else at the crew's next hook event, when a sequential call has finished. A
-    failed call or a missing file records nothing."""
+def settle_created(events_path, event, post_tool_hooks):
+    """Credit a creation on its matching successful tool result, or on the next event for
+    legacy launches without result hooks."""
     from .protocol import checkpoint
 
     kind = event.get("hook_event_name")
-    if provider in POST_TOOL_PROVIDERS:
+    if post_tool_hooks:
         call = event.get("tool_use_id")
         if kind not in POST_TOOL_HOOKS or not call:
             return
@@ -468,6 +481,7 @@ def claim_decision(events_path, current, record, assignment_id, request):
             paths = owned_paths(root, request.paths)
         except CaptainError:
             return Decision("flagged-boundary")
+        paths = [path for path in paths if not assigned(request, str(root.resolve() / path))]
         # A claimed path is not assigned: replacing its uncommitted work is flagged (decide).
         proposed = replace(
             request,
@@ -693,7 +707,8 @@ def record_event(events_path, event, reply=True):
             kind = None
         if incarnation and provider in GATED_PROVIDERS:
             try:
-                settle_created(Path(events_path), event, provider)
+                post_tool_hooks = provider == "claude" or crew.record.get("post_tool_hooks") is True
+                settle_created(Path(events_path), event, post_tool_hooks)
             except (CaptainError, OSError, ValueError, KeyError, TypeError):
                 pass  # an unsettled creation only stays untrusted
         if kind == "PreToolUse":
@@ -770,7 +785,7 @@ def record_event(events_path, event, reply=True):
 
 def deliver_mail(events_path, hook):
     """Hand this crew its queued mail, then stamp the receipt once the body is flushed."""
-    body, message_ids = mail_context(events_path)
+    body, message_ids = mail_context(events_path, HOOK_CONTEXT_LIMIT)
     if body is None:
         reason = stop_reason(events_path) if hook == "Stop" else None
         if reason:

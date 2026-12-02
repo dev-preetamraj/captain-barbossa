@@ -221,6 +221,32 @@ class RecruitTests(SessionCase):
         self.assertFalse(Crew.name_reserved(current, "jack"))
         self.assertNotIn(("tab", "create"), [call.args[:2] for call in herdr.call_args_list])
 
+    def test_pane_creation_failure_closes_the_assignment_as_failed_not_done(self):
+        from captain_barbossa.coordination import protocol
+
+        args = self.args(
+            "crew", "jack", "--agent", "codex", "--task", "edit src", "--checkout",
+            "shared", "--placement", "tab",
+        )  # fmt: skip
+
+        def herdr(*call, **_):
+            if call[:2] == ("tab", "create"):
+                raise runtime.CaptainError("tab create failed")
+            return {}
+
+        with (
+            patch.object(agents, "executable", return_value="/bin/codex"),
+            patch.object(runtime, "herdr", side_effect=pane_stub(herdr)),
+            self.assertRaisesRegex(runtime.CaptainError, "tab create failed"),
+        ):
+            agents.create_crew(args, self.pane, self.project)
+        current = sessions.Session(self.directory, store.read_json(self.directory / "session.json"))
+        record = current.meta["crew"]["jack"]
+        self.assertEqual(record["status"], "dismissed")
+        assignment = protocol.active_assignment(Crew("jack", record, current))
+        self.assertEqual((assignment["state"], assignment["outcome"]), ("done", "failed"))
+        self.assertIn("tab create failed", assignment["report"])
+
     def test_crew_name_is_case_insensitive_and_refusals_are_distinct(self):
         self.meta["crew"] = {"jack": {"id": "jack", "name": "Jack", "agent": "c-jack"}}
         store.write_json(self.directory / "session.json", self.meta)
