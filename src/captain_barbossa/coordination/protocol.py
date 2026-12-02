@@ -268,16 +268,20 @@ def begin(
         lock(state_storage(project) / "allocation.lock"),
         checkpoint(crew.session.directory) as state,
     ):
-        previous = state["active"].get(crew.crew_id)
+        previous, resumed = state["active"].get(crew.crew_id), None
         if previous:
             old = state["assignments"][previous]
             if not handoff and old["incarnation_id"] != crew.record["incarnation_id"]:
                 # The name was reused after its former incarnation was dismissed; that
                 # incarnation released the name, so a plain recruit starts fresh.
                 previous = None
+            elif handoff and old.get("handoff") == handoff and old["state"] != "done":
+                # A retried handoff whose first run died before delivery; judged below.
+                resumed = old
             elif old["state"] != "done" or handoff != previous:
                 raise CaptainError(
-                    "Reassignment requires done with report and --handoff ASSIGNMENT_ID."
+                    "Reassignment requires done with report and --handoff ASSIGNMENT_ID; "
+                    f"this crew's live assignment is {previous}."
                 )
             elif old["pending"] or old["ack_seq"] != len(old["notices"]):
                 raise CaptainError(
@@ -291,6 +295,16 @@ def begin(
                 paths = inherited["paths"]
             if inherit_actions:
                 actions = inherited["actions"]
+        if resumed:
+            request = (task, paths, actions, verify)
+            if request != tuple(
+                resumed[key] for key in ("original_task", "paths", "actions", "verify")
+            ):
+                raise CaptainError(
+                    f"[handoff-started] Handoff from {handoff} already started live assignment "
+                    f"{previous} with a different request; retry it unchanged to resume delivery."
+                )
+            return resumed
         launched_dirs = crew.record.get("outside_dirs")
         if launched_dirs is not None and outside_dirs(execution_root, paths) != launched_dirs:
             raise CaptainError(
@@ -335,6 +349,7 @@ def begin(
             "last_ack": None,
             "native_status": None,
             "verify": verify,
+            "handoff": handoff,
         }
         state["assignments"][assignment["id"]] = assignment
         state["active"][crew.crew_id] = assignment["id"]

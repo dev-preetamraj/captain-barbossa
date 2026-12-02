@@ -109,7 +109,7 @@ captain assign Jack --task "Document the parser" --handoff <old-assignment-id> \
   --owns docs/parser.md --allow edit
 ```
 
-Omitted ownership or action lists inherit from the prior assignment. One-shot exact-command grants do not. Isolated worktrees require a fresh recruit rather than handoff. Background crew cannot receive follow-up mail or another assignment. Legacy records without incarnations must be dismissed and replaced.
+Omitted ownership or action lists inherit from the prior assignment. One-shot exact-command grants do not. Rerunning the identical handoff while its successor is unfinished resumes delivery to that successor instead of starting another; a different request is refused with `[handoff-started]` and the live assignment ID. Isolated worktrees require a fresh recruit rather than handoff. Background crew cannot receive follow-up mail or another assignment. Legacy records without incarnations must be dismissed and replaced.
 
 ## Reference
 
