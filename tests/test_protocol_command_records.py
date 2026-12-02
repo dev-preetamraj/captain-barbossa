@@ -1,6 +1,8 @@
 """Protocol commands publish atomically in order and bound to their launch; readers fold the
 journal, refuse unknown schemas and read liveness from flocks alone."""
 
+from unittest.mock import patch
+
 from home_isolation import SessionCase
 
 from captain_barbossa.foundation import sessions, store
@@ -44,6 +46,24 @@ class CommandRecordTests(SessionCase):
         protocol_state.update_launch(self.base, state="failed")
         with self.assertRaisesRegex(CaptainError, "protocol-stopped"):
             protocol_state.publish(self.base, "submit", epoch="e" * 32, data={"text": "b"})
+
+    def test_launch_at_record_limit_round_trips(self):
+        launch = {**self.launch, "detail": ""}
+        launch["detail"] = "x" * (protocol_state.RECORD_LIMIT - len(protocol_state.encode(launch)))
+        protocol_state.write_launch(self.base, launch)
+        self.assertEqual(protocol_state.read_launch(self.base), launch)
+
+    def test_command_at_record_limit_keeps_its_delivery_id(self):
+        data = {"text": ""}
+        with patch.object(protocol_state.time, "time", return_value=1.0):
+            protocol_state.publish(self.base, "submit", epoch="epoch", data=data)
+            first = store.read_json(self.files["commands"] / "000000000000.json")
+            data["text"] = "x" * (protocol_state.RECORD_LIMIT - len(protocol_state.encode(first)))
+            command = protocol_state.publish(self.base, "submit", epoch="epoch", data=data)
+        record = store.read_json(
+            self.files["commands"] / "000000000001.json", max_bytes=protocol_state.RECORD_LIMIT
+        )
+        self.assertEqual((record["id"], record["data"]), (command, data))
 
     def test_unknown_schema_asks_for_a_fresh_recruit(self):
         protocol_state.write_launch(self.base, {**self.launch, "schema": 99})

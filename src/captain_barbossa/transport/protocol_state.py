@@ -117,8 +117,7 @@ def read_launch(base):
 
 
 def write_launch(base, record):
-    encode(record)
-    store.write_json(paths(base)["launch"], record)
+    store.write_text(paths(base)["launch"], encode(record).decode())
     return record
 
 
@@ -146,14 +145,14 @@ def publish(base, kind, *, epoch, assignment=None, data=None):
         "data": data or {},
         "at": time.time(),
     }
-    encode(command)
+    encoded = encode(command).decode()
     files = paths(base)
     store.private_dir(files["commands"])
     with store.lock(files["commands_lock"]):
         sequence = store.read_json(files["sequence"]) if files["sequence"].exists() else 0
         # Count first: a crash between the writes leaves a gap, never an overwrite.
         store.write_json(files["sequence"], sequence + 1)
-        store.write_json(files["commands"] / f"{sequence:012d}.json", command)
+        store.write_text(files["commands"] / f"{sequence:012d}.json", encoded)
     return command["id"]
 
 

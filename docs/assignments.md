@@ -79,6 +79,7 @@ A pi captain uses nonblocking shell polls rather than blocking shell waits. Othe
 `assign`, `tell`, and `answer` first write durable mail. Transport then delivers it:
 
 - Protocol crew receive mail through their managed owner's native bridge and delivery journal.
+  The 64 KiB record limit includes command metadata and uses the compact UTF-8 JSON stored on disk.
   The pi bridge counts UTF-8 bytes and rejects an individual command over 64 KiB, including framing, while keeping the crew connected.
   Commands that arrive together each have their own 64 KiB allowance.
 - Pane-mode Claude receives bodies through native hooks. Its terminal doorbell carries a fixed wake line, not the message.
