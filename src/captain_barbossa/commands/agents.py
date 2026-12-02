@@ -218,17 +218,47 @@ def interrupt_crew(args, pane, project):
     )
 
 
+def status_entry(crew, state, current_state, model, held):
+    """One crew's `status --json` record; the assignment is the one the live incarnation owns."""
+    assignment = None
+    if state and crew.record.get("incarnation_id"):
+        key = state["active"].get(crew.crew_id)
+        found = state["assignments"].get(key)
+        if found and found.get("incarnation_id") == crew.record["incarnation_id"]:
+            assignment = {
+                "id": key,
+                "state": found.get("state"),
+                "owns": found.get("paths", []),
+                "question_id": (found.get("question") or {}).get("id"),
+            }
+    return {
+        "name": crew.display_name,
+        "agent": crew.record.get("provider"),
+        "model": model,
+        "execution": crew.record.get("execution") or "pane",
+        "pane": crew.record.get("pane"),
+        "assignment": assignment,
+        "state": current_state.state,
+        "source": current_state.source,
+        "detail": current_state.detail,
+        "mail_held": held,
+    }
+
+
 def status_crew(args, pane, project):
-    """Print a table of this session's crew, refreshing status from Herdr best-effort."""
+    """Print a table of this session's crew, or its records with --json, refreshing status
+    from Herdr best-effort. NAME narrows either output to one crew, dismissed or not."""
     current = read_session(project, args.session, pane)
     # Probed before the roster is reread, so a live recruit is never shown as failed.
     live = protocol.recruiting(current.directory)
     current = current._replace(meta=read_json(current.meta_path))
     rows = []
+    entries = []
     path = current.directory / "protocol.json"
     state = read_json(path) if path.exists() else None
-    for crew in Crew.members(current):
-        if crew.is_dismissed and not args.all:
+    members = [Crew.resolve(current, args.name)] if args.name else Crew.members(current)
+    for crew in members:
+        if crew.is_dismissed and not (args.all or args.name):
             continue
         task = (crew.record.get("task") or "").splitlines()
         held = None
@@ -264,6 +294,7 @@ def status_crew(args, pane, project):
                 model = launch.get("model") if launch.get("state") == "ready" else None
             except CaptainError:
                 model = None
+        entries.append(status_entry(crew, state, current_state, model, held))
         rows.append(
             (
                 crew.display_name,
@@ -274,6 +305,9 @@ def status_crew(args, pane, project):
                 truncate_label(task[0], 60) if task else "-",
             )
         )
+    if args.json:
+        print(json.dumps({"crew": entries}))
+        return
     if not rows:
         print("No crew.")
         return

@@ -92,7 +92,7 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 
 | Command | Purpose |
 | --- | --- |
-| `status [--all]` | Show evidence-based crew state; include dismissed crew with `--all` |
+| `status [NAME] [--all] [--json]` | Show evidence-based crew state; `--json` adds assignment ids, owned paths and pending question ids |
 | `focus NAME` | Focus a foreground crew's pane and tab |
 | `interrupt NAME [--reason TEXT]` | Stop a foreground turn or cancel a background run |
 | `model NAME MODEL` | Switch a running foreground crew's model with confirmation |

@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -145,6 +146,67 @@ class StatusCrewTests(SessionCase):
         jack_line = next(line for line in output.splitlines() if line.startswith("Jack"))
         self.assertIn("mail held: permission prompt", jack_line)
         self.assertTrue(jack_line.endswith("ship it"))
+
+    def test_json_reports_assignment_ownership_and_pending_question(self):
+        self.meta["crew"]["jack"].update(incarnation_id="inc1", execution="protocol")
+        store.write_json(self.directory / "session.json", self.meta)
+        store.write_json(
+            self.directory / "protocol.json",
+            {
+                "active": {"jack": "a1", "will": "a2"},
+                "assignments": {
+                    "a1": {
+                        "incarnation_id": "inc1",
+                        "state": "working",
+                        "paths": ["src/a.py"],
+                        "original_task": "ship it",
+                        "question": {"id": "q1", "text": "which?"},
+                    },
+                    "a2": {"incarnation_id": "other", "state": "done", "paths": []},
+                },
+            },
+        )
+        with patch.object(
+            Crew, "current_state", return_value=CrewState("needs-decision", "mail", "asked")
+        ):
+            output = self.status(lambda *a, **k: {"agent": {}}, "--json")
+        jack, will = json.loads(output)["crew"]
+        self.assertEqual(
+            jack,
+            {
+                "name": "Jack",
+                "agent": "claude",
+                "model": "claude-sonnet-5",
+                "execution": "protocol",
+                "pane": "w1:p2",
+                "assignment": {
+                    "id": "a1",
+                    "state": "working",
+                    "owns": ["src/a.py"],
+                    "question_id": "q1",
+                },
+                "state": "needs-decision",
+                "source": "mail",
+                "detail": "asked",
+                "mail_held": None,
+            },
+        )
+        self.assertEqual(
+            (will["name"], will["execution"], will["assignment"]), ("Will", "pane", None)
+        )
+
+    def test_json_name_filters_to_one_crew_and_includes_it_when_dismissed(self):
+        output = self.status(lambda *a, **k: {"agent": {}}, "--json", "gibbs")
+        self.assertEqual([row["name"] for row in json.loads(output)["crew"]], ["Gibbs"])
+
+    def test_json_unknown_name_is_an_error(self):
+        with self.assertRaises(agents.CaptainError):
+            self.status(lambda *a, **k: {"agent": {}}, "--json", "nobody")
+
+    def test_json_without_crew_is_an_empty_list(self):
+        self.meta["crew"] = {}
+        store.write_json(self.directory / "session.json", self.meta)
+        self.assertEqual(json.loads(self.status(lambda *a, **k: {}, "--json")), {"crew": []})
 
     def test_no_crew_prints_placeholder(self):
         self.meta["crew"] = {}

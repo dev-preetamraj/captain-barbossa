@@ -386,6 +386,8 @@ Dismissed and legacy crew are refused; recruit new crew instead.
 ```sh
 captain status
 captain status --all
+captain status --json
+captain status --json Jack
 ```
 
 `status` prints a plain-text table of this session's crew: name, provider,
@@ -395,6 +397,21 @@ from current hook, pane, or assignment evidence. Missing evidence stays `unknown
 native idle or done alone does not establish assignment completion. Dismissed
 crew are omitted unless `--all` is given; `captain status` with no crew prints
 `No crew.`
+
+`--json` prints one record per crew from stored session state, so it works after
+a restart and outside Herdr. It carries the live assignment's `id`, `state`,
+`owns` paths and pending `question_id`, which `tell`, `answer` and `grant` need.
+A trailing NAME narrows either output to that crew, dismissed or not.
+
+```json
+{"crew": [{"name": "Jack", "agent": "codex", "model": "gpt-6-astra",
+  "execution": "protocol", "pane": "w1:p2",
+  "assignment": {"id": "9f2c…", "state": "working", "owns": ["src/a.py"], "question_id": null},
+  "state": "working", "source": "hook", "detail": "PreToolUse", "mail_held": null}]}
+```
+
+`execution` is `pane`, `protocol` or `background`; `assignment` is `null` for a crew
+with no assignment of its current incarnation.
 
 ## Focusing crew
 

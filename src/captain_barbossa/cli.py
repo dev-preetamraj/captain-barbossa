@@ -259,7 +259,13 @@ def parser(*, plan=False):
         help="write ~/.captain/settings.toml instead of the project's",
     )
     status = commands.add_parser("status", help="print a table of this session's crew")
+    status.add_argument("name", nargs="?", help="only this crew (dismissed included)")
     status.add_argument("--all", action="store_true", help="include dismissed crew")
+    status.add_argument(
+        "--json",
+        action="store_true",
+        help="print each crew's assignment id, owned paths and pending question as JSON",
+    )
     board = commands.add_parser(
         "dashboard", help="refresh a crew token-usage table in this pane until interrupted"
     )

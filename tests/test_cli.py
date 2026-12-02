@@ -500,7 +500,7 @@ class CliCommandTests(SessionCase):
 
     def test_status_read_does_not_create_state_or_call_native_done_completion(self):
         before = {p: p.read_bytes() for p in self.directory.rglob("*") if p.is_file()}
-        args = SimpleNamespace(session=self.current.meta["id"], all=False)
+        args = SimpleNamespace(session=self.current.meta["id"], all=False, name=None, json=False)
         with (
             patch.object(agents.runtime, "herdr", return_value={"agent": {"agent_status": "done"}}),
             patch("captain_barbossa.native.pane.Pane.lines", return_value=[]),
