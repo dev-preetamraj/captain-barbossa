@@ -522,7 +522,7 @@ class Owner:
     def _queue(self, command, frames):
         if not isinstance(frames, list) or not all(isinstance(frame, dict) for frame in frames):
             raise ProtocolError("[protocol-adapter] frames must be a list of objects.")
-        lines = [json.dumps(frame, separators=(",", ":")).encode() + b"\n" for frame in frames]
+        lines = [encode(frame, FRAME_LIMIT) + b"\n" for frame in frames]
         queued = sum(len(view) for _, view in self.outbox) + sum(map(len, lines))
         if queued > OUTBOX_LIMIT or any(len(line) > FRAME_LIMIT for line in lines):
             raise ProtocolError("[protocol-overflow] native input exceeded its bound.")
