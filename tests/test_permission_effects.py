@@ -111,6 +111,51 @@ class EffectClassTests(unittest.TestCase):
                     expected,
                 )
 
+    def test_git_clean_requires_an_unconsumed_dry_run_flag(self):
+        for args in ("-n", "-nd", "-qdnX", "--dry-run -- src", "-e cache -n"):
+            with self.subTest(args=args):
+                self.assertEqual(shell(f"git clean {args}", actions=()).code, "granted")
+        for args in (
+            "-d",
+            "-ndf",
+            "-fin",
+            "--dry-run --interactive",
+            "-n --force",
+            "-e -n",
+            "-en",
+            "-- -n",
+            "-n --no-dry-run",
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(shell(f"git clean {args}").code, "flagged-loss")
+
+    def test_git_ref_queries_accept_only_their_own_arguments(self):
+        for sub in ("branch", "tag"):
+            for args in (
+                "--contains HEAD",
+                "--no-contains=HEAD",
+                "--merged",
+                "--no-merged HEAD",
+                "--points-at HEAD",
+                "--sort refname --format='%(refname)' --color=never",
+                "--contains --merged --color",
+            ):
+                with self.subTest(sub=sub, args=args):
+                    self.assertEqual(shell(f"git {sub} {args}", actions=()).code, "granted")
+            for args in (
+                "--contains HEAD extra",
+                "--merged -d old",
+                "--no-merged -D old",
+                "--points-at HEAD -m old new",
+                "--format=x -f old",
+                "--color newref",
+                "--sort",
+                "--sort=refname newref",
+                "--points-at",
+            ):
+                with self.subTest(sub=sub, args=args):
+                    self.assertEqual(shell(f"git {sub} {args}").code, "flagged-history")
+
     def test_risky_git_stays_flagged_alone_or_after_cd(self):
         for command, code in (
             ("git checkout -- f", "flagged-loss"),

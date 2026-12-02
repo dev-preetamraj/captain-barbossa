@@ -935,15 +935,9 @@ def _git(args):
         if sub == "stash" or rest[0] == "list":
             return _git(["log", *rest[1:]])
     if sub in ("branch", "tag"):
-        listing = {"-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--show-current"}
-        return (
-            _Use(action="read")
-            if not rest
-            or (sub == "branch" and all(arg in listing for arg in rest))
-            or rest[:1] in (["--list"], ["-l"])
-            and all(not arg.startswith("-") for arg in rest[1:])
-            else _Use("flagged-history")
-        )
+        return _Use(action="read") if _git_ref_listing(sub, rest) else _Use("flagged-history")
+    if sub == "clean" and _git_clean_preview(rest):
+        return _Use(action="read")
     if sub == "push":
         force = any(arg in FORCE_PUSH or arg.startswith("+") for arg in rest) or any(
             re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", arg) for arg in rest
@@ -980,6 +974,56 @@ def _git(args):
     if sub == "commit":
         return _git_commit(rest)
     return _Use("unknown-command")
+
+
+def _git_clean_preview(args: list[str]) -> bool:
+    dry_run = False
+    words = iter(args)
+    for arg in words:
+        if arg == "--":
+            break
+        if arg == "--dry-run":
+            dry_run = True
+        elif arg == "--exclude":
+            if next(words, None) is None:
+                return False
+        elif arg == "--quiet" or arg.startswith("--exclude=") or not arg.startswith("-"):
+            continue
+        else:
+            flags, exclude, pattern = arg[1:].partition("e")
+            if any(flag not in "ndqxX" for flag in flags):
+                return False
+            dry_run |= "n" in flags
+            if exclude and not pattern and next(words, None) is None:
+                return False
+    return dry_run
+
+
+def _git_ref_listing(sub: str, args: list[str]) -> bool:
+    """Commit filters default to HEAD, while --color takes a value only after '='."""
+    filters = {"--contains", "--no-contains", "--merged", "--no-merged"}
+    required = {"--points-at", "--sort", "--format"}
+    branch_flags = {"-a", "--all", "-r", "--remotes", "-v", "-vv", "--show-current"}
+    listing = False
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        flag, attached, _ = arg.partition("=")
+        if arg in ("-l", "--list"):
+            listing = True
+        elif flag == "--color" or (sub == "branch" and arg in branch_flags):
+            continue
+        elif flag in filters | required:
+            if attached:
+                continue
+            if index < len(args) and not args[index].startswith("-"):
+                index += 1
+            elif flag in required:
+                return False
+        elif not listing or arg.startswith("-"):
+            return False
+    return True
 
 
 def _git_apply(args):

@@ -34,6 +34,11 @@ In shell commands, quoted or escaped punctuation is a literal argument. For exam
 Crew can preview a patch with `git --no-pager apply --check -p1 fix.patch` using read access.
 The gate also accepts `-C<N>`, `--whitespace=<mode>`, `-w`, `--ignore-whitespace`, and `--recount` when checking a patch.
 
+`git clean -nd` previews removals with read access.
+Force and interactive clean options require captain review.
+Branch and tag queries such as `git branch --merged` and `git tag --points-at HEAD` also use read access.
+Use `--color=<when>` to set the color mode for a listing.
+
 ## Preserve shared work
 
 - Use your launch checkout and keep simultaneous writers on disjoint files.
