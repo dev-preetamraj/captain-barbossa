@@ -1031,12 +1031,11 @@ def _gh(args):
 
 
 def _git_add(args):
-    if any(arg in ("-A", "--all", "-u", "--update") for arg in args):
-        return _Use(action="commit", writes=(".",))
-    paths = [arg for arg in args if arg != "--"]
-    if any(arg.startswith("-") for arg in paths):
+    split = args.index("--") if "--" in args else len(args)
+    options = {arg for arg in args[:split] if arg.startswith("-")}
+    if options - {"-A", "--all", "-u", "--update"}:
         return _Use("unknown-command")
-    # No pathspec stages nothing knowable, so it is treated as the whole tree.
+    paths = [arg for arg in args[:split] if arg not in options] + args[split + 1 :]
     return _Use(action="commit", writes=tuple(paths) or (".",))
 
 

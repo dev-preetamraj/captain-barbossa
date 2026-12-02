@@ -39,7 +39,8 @@ The gate also accepts `-C<N>`, `--whitespace=<mode>`, `-w`, `--ignore-whitespace
 - Use your launch checkout and keep simultaneous writers on disjoint files.
 - Re-read immediately before editing and preserve unexpected changes.
 - Edit in place. Ask the user before replacing existing content or discarding work.
-- Stage only your files and hunks, never `git add -A` or repo-wide formatting.
+- With a commit grant, stage owned paths explicitly, for example with `git add -u -- src/a.py` or `git add -A -- src/a.py`.
+  Without paths, `-A` and `-u` stage across the checkout.
 - Finish or record a handoff before another crew edits the same file.
 - Commit or bump versions only when the user explicitly asks. Otherwise report the working-tree diff.
 

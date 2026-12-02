@@ -94,6 +94,23 @@ class EffectClassTests(unittest.TestCase):
                     shell(f"git --no-pager apply --stat {option} fix.patch").code, "flagged-loss"
                 )
 
+    def test_git_add_scopes_update_and_all_to_explicit_paths(self):
+        for args, expected in (
+            ("-u -- src/a.py", "granted"),
+            ("-u src/a.py", "granted"),
+            ("-A -- src/a.py", "granted"),
+            ("--update src/a.py other.py", "outside-grant"),
+            ("--all", "outside-grant"),
+            ("-u", "outside-grant"),
+            ("-A --patch src/a.py", "unknown-command"),
+            ("-u -- -A", "outside-grant"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    shell(f"git add {args}", owned=("src/a.py",), actions=("commit",)).code,
+                    expected,
+                )
+
     def test_risky_git_stays_flagged_alone_or_after_cd(self):
         for command, code in (
             ("git checkout -- f", "flagged-loss"),
