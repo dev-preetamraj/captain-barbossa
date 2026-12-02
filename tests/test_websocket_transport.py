@@ -10,6 +10,7 @@ import time
 import unittest
 
 from captain_barbossa.foundation import store
+from captain_barbossa.transport.protocol_state import ProtocolError
 from captain_barbossa.transport.websocket_transport import Transport
 
 
@@ -24,6 +25,7 @@ class WebSocketTests(unittest.TestCase):
         self.transport.buffer = bytearray()
         self.transport.fragments = bytearray()
         self.transport.fragmented = False
+        self.transport.peer_closed = False
         self.transport.pending = bytearray()
         self.transport.controls = bytearray()
 
@@ -35,6 +37,20 @@ class WebSocketTests(unittest.TestCase):
         pong = self.server.recv(128)
         self.assertEqual(pong[0], 0x8A)
         self.assertFalse(self.transport.wants_write())
+
+    def test_text_before_close_is_returned_before_reporting_peer_closed(self):
+        self.server.sendall(b"\x81\x02{}\x88\x00")
+        self.assertEqual(self.transport.read(65536), b"{}\n")
+        self.assertTrue(select.select([self.client], [], [], 0)[0])
+        with self.assertRaisesRegex(ProtocolError, "WebSocket peer closed"):
+            self.transport.read(65536)
+
+    def test_final_message_survives_immediate_socket_disconnect(self):
+        self.server.sendall(b"\x81\x02{}\x88\x00")
+        self.server.close()
+        self.assertEqual(self.transport.read(65536), b"{}\n")
+        with self.assertRaisesRegex(ProtocolError, "WebSocket peer closed"):
+            self.transport.read(65536)
 
     def test_client_frames_are_masked(self):
         self.assertEqual(self.transport.write(b"{}\n"), 3)

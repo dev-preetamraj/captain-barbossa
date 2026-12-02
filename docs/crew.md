@@ -95,6 +95,7 @@ Recruitment saves effective choices and their sources in the crew record.
 uses a managed app-server and native remote TUI; pi uses its native TUI with a
 private extension bridge. These owners handle mail, approvals, interruption,
 and model changes without relying on terminal scraping for protocol delivery.
+The owner processes a final Codex reply received alongside the connection close.
 `transport = "pane"` selects pane-driven delivery. Claude and Grok retain pane
 transport; background runs are separate from this choice.
 

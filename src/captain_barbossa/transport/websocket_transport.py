@@ -1,6 +1,7 @@
 """Bounded Unix WebSocket client for the native app-server."""
 
 import base64
+import errno
 import hashlib
 import os
 import socket
@@ -16,6 +17,7 @@ class Transport:
         self.buffer = bytearray()
         self.fragments = bytearray()
         self.fragmented = False
+        self.peer_closed = False
         self.pending = bytearray()
         self.controls = bytearray()
         try:
@@ -107,6 +109,8 @@ class Transport:
         return len(data)
 
     def read(self, size):
+        if self.peer_closed:
+            raise ProtocolError("WebSocket peer closed")
         data = self.socket.recv(size)
         if not data:
             return b""
@@ -133,6 +137,15 @@ class Transport:
             payload = bytes(self.buffer[start : start + length])
             del self.buffer[: start + length]
             if opcode == 8:
+                self.peer_closed = True
+                if output:
+                    # Wake the owner's next select even if the peer keeps its socket open.
+                    try:
+                        self.socket.shutdown(socket.SHUT_RD)
+                    except OSError as exc:
+                        if exc.errno != errno.ENOTCONN:
+                            raise
+                    break
                 raise ProtocolError("WebSocket peer closed")
             if opcode == 9:
                 self.controls.extend(self._frame(payload, 10))
