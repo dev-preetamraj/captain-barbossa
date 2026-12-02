@@ -103,6 +103,8 @@ def native_call(provider, tool, inputs):
     if provider == "pi":
         tool = PI_TOOLS.get(tool, tool)
     command = inputs.get("command")
+    if provider == "claude" and tool == "Monitor" and isinstance(command, str):
+        tool = "Bash"
     if provider == "codex" and tool == "apply_patch":
         written, deleted, added, moved = patch_paths(command)
         return "Edit", written, None, None, deleted, added, (*added, *moved)
@@ -227,6 +229,8 @@ def permission_decision(events_path, event, reuse=None):
         # pi's extension forwards ctx.cwd; pi's tools fall back to the execution root too.
         cwd = event.get("cwd") or (project if provider == "pi" else None)
         tool, inputs = event["tool_name"], event["tool_input"]
+        if provider == "claude" and tool == "PowerShell":
+            return Decision("unsupported-powershell")
         if not all(isinstance(value, str) and value for value in (project, cwd, tool)):
             return Decision("unparsed")
         if not isinstance(inputs, dict) or not Path(cwd).is_absolute():

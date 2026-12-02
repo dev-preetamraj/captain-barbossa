@@ -569,6 +569,28 @@ class ProviderPayloadTests(SessionCase):
             events.append_event([str(path), json.dumps(event)])
         self.assertEqual(output.getvalue(), "")
 
+    def test_claude_gates_monitor_commands_and_denies_powershell(self):
+        self.provider("claude")
+        event = {"hook_event_name": "PreToolUse", "cwd": str(self.project)}
+        for tool, inputs, expected in (
+            ("Monitor", {"command": "git status"}, "granted"),
+            ("Monitor", {"command": "git push --force origin main"}, "flagged-history"),
+            ("Monitor", {"id": "task"}, None),
+            ("PowerShell", {"command": "Get-Location"}, "unsupported-powershell"),
+        ):
+            with self.subTest(tool=tool, inputs=inputs):
+                output, logged = self.send({**event, "tool_name": tool, "tool_input": inputs})
+                self.assertEqual(logged.get("approval", {}).get("code"), expected)
+                if expected is None:
+                    self.assertEqual(output, {})
+                else:
+                    decision = output["hookSpecificOutput"]
+                    self.assertEqual(
+                        decision["permissionDecision"], "allow" if expected == "granted" else "deny"
+                    )
+                    if tool == "PowerShell":
+                        self.assertIn("use Bash", decision["permissionDecisionReason"])
+
     def test_a_claude_captain_keeps_its_native_permission_prompt(self):
         self.current.meta["captain_provider"] = "claude"
         store.write_json(self.current.meta_path, self.current.meta)

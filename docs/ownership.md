@@ -57,6 +57,9 @@ The native gate checks assignment-scoped grants and flags risky effects. Writers
 
 Claude uses auto permission mode with hooks. Supported pane-mode Codex declares hooks that the user must trust in Codex itself; older or untrusted versions retain native prompt and sandbox limitations. Protocol-mode Codex routes approvals through its managed owner. Pi uses a managed extension and fails closed on a missing hook, timeout, nonzero exit, or malformed output. Grok has no equivalent hook gate.
 
+Claude crew commands sent through `Monitor` as a string receive the same checks as `Bash` commands.
+Use `Bash` for crew shell work. The gate denies Claude's `PowerShell` tool because it cannot parse PowerShell commands.
+
 A denial is a resolved decision, not an invitation to type `y` into the pane. When a plugin forbids a crew command, that denial is checked before grants.
 
 ## When a call is denied: ask, then grant

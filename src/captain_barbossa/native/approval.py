@@ -39,6 +39,10 @@ REASONS = {
         "captain could not verify this crew or evaluate the request; run captain ask",
     ),
     "unknown-tool": (Verdict.DEFER, "the tool has no policy"),
+    "unsupported-powershell": (
+        Verdict.DENY,
+        "the crew gate cannot parse PowerShell. Please use Bash.",
+    ),
     "unparsed": (Verdict.DEFER, "the request is empty or the shell text does not lex"),
     "unsupported-syntax": (
         Verdict.DEFER,
