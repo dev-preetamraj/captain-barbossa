@@ -188,6 +188,9 @@ pane lookup. Full `--json` and `--all` output remain unbounded; use
 `inspect state SCOPE [PATH]` for bounded stored-file
 inspection. Crew can inspect only repo state.
 
+Opening a session publishes a legacy project graph to durable storage only after the copy finishes.
+An interrupted copy is retried the next time a session opens.
+
 Protocol state stays session-local and is separate from graph memory. Questions,
 reports, original tasks, and message delivery records survive captain restarts;
 legacy crew are not silently adopted into the protocol. See

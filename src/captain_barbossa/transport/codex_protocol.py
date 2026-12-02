@@ -6,6 +6,10 @@ from .protocol_state import Event, ProtocolError, Refused
 from .websocket_transport import Transport
 
 MIN_VERSION = (0, 172, 0)
+APPROVAL_TOOLS = {
+    "item/commandExecution/requestApproval": "Bash",
+    "item/fileChange/requestApproval": "Edit",
+}
 UNREAD = "[mail-unread] the turn ended before the steered mail was read"
 
 
@@ -113,10 +117,25 @@ class Adapter:
         request = event.data["request"]
         if request not in self.permissions:
             raise ProtocolError("unknown approval")
-        supported = self.permissions.pop(request)
-        return [
-            {"id": request, "result": {"decision": "accept" if allow and supported else "decline"}}
-        ]
+        method, tool = self.permissions.pop(request)
+        match method:
+            case method if method in APPROVAL_TOOLS:
+                result = {"decision": "accept" if allow and tool else "decline"}
+            case "mcpServer/elicitation/request":
+                result = {"action": "decline"}
+            case "item/tool/requestUserInput":
+                result = {"answers": {}}
+            case "item/permissions/requestApproval":
+                result = {"permissions": {}}
+            case "item/tool/call":
+                result = {"contentItems": [], "success": False}
+            case "execCommandApproval" | "applyPatchApproval":
+                result = {"decision": {"denied": {"rejection": reason}}}
+            case "account/chatgptAuthTokens/refresh" | "attestation/generate":
+                return [{"id": request, "error": {"code": -32000, "message": reason}}]
+            case _:
+                return [{"id": request, "error": {"code": -32601, "message": "Method not found"}}]
+        return [{"id": request, "result": result}]
 
     def _receipts(self):
         events = []
@@ -224,17 +243,11 @@ class Adapter:
                 or request in self.permissions
             ):
                 raise ProtocolError("invalid or duplicate approval id")
-            supported = not foreign and method in (
-                "item/commandExecution/requestApproval",
-                "item/fileChange/requestApproval",
-            )
-            self.permissions[request] = supported
-            tool = "unknown"
-            if supported:
-                tool = "Bash" if method == "item/commandExecution/requestApproval" else "Edit"
+            tool = None if foreign else APPROVAL_TOOLS.get(method)
+            self.permissions[request] = method, tool
             data = {
                 "request": request,
-                "tool": tool,
+                "tool": tool or "unknown",
                 "summary": str(params.get("command", params.get("reason", "approval")))[:2000],
                 "turn": params.get("turnId"),
                 "item": params.get("itemId"),

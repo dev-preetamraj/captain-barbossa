@@ -8,7 +8,7 @@ import stat
 import time
 from pathlib import Path
 
-from .protocol_state import EVENTS, Event, ProtocolError, Refused
+from .protocol_state import EVENTS, Event, ProtocolError, Refused, encode
 
 LIMIT = 64 * 1024
 
@@ -126,8 +126,13 @@ class Adapter:
     def _command(self, command, op):
         if len(self.pending) >= 256 or command.id in self.pending:
             raise Refused("pi command window full or duplicate command")
+        frame = {"op": op, "id": command.id, "data": command.data}
+        try:
+            encode(frame, LIMIT - 1)
+        except ProtocolError as exc:
+            raise Refused("pi command exceeds the 65536-byte frame limit") from exc
         self.pending.add(command.id)
-        return [{"op": op, "id": command.id, "data": command.data}]
+        return [frame]
 
     def respond_permission(self, event, allow, reason):
         return []
@@ -202,9 +207,9 @@ export default function(pi) {
     socket.on('data', chunk => {
       if (!buffer.length) frameTimer = setTimeout(fail, 10000);
       buffer = Buffer.concat([buffer, chunk]);
-      if (buffer.length > 65536) return fail();
       let end;
       while ((end = buffer.indexOf(10)) >= 0) {
+        if (end + 1 > 65536) return fail();
         const line = buffer.subarray(0,end); buffer = buffer.subarray(end+1);
         try {
           const c = JSON.parse(line.toString('utf8'));
@@ -215,6 +220,7 @@ export default function(pi) {
           } else void command(c);
         } catch { return fail(); }
       }
+      if (buffer.length >= 65536) return fail();
       if (!buffer.length) clearTimeout(frameTimer);
     });
   });

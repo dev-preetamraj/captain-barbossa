@@ -95,6 +95,9 @@ Recruitment saves effective choices and their sources in the crew record.
 uses a managed app-server and native remote TUI; pi uses its native TUI with a
 private extension bridge. These owners handle mail, approvals, interruption,
 and model changes without relying on terminal scraping for protocol delivery.
+The owner processes a final Codex reply received alongside the connection close.
+Codex requests for user input, extra permissions, or external tool execution receive the denial defined for that request.
+Unknown requests receive a JSON-RPC method-not-found error.
 `transport = "pane"` selects pane-driven delivery. Claude and Grok retain pane
 transport; background runs are separate from this choice.
 
@@ -145,6 +148,7 @@ Lifecycle:
    20 seconds after the intent, or for an assignment already closed, withdraws too.
    That clock only expires stale intent; whether a recruiter or owner is alive is
    always decided by its lock, never by time or a PID.
+   Even with an unreadable run record, a held recruiter or owner lock keeps the assignment active.
 3. The owner runs the provider's read-only headless argv (quiet's gate plus pi's
    isolation flags in the README) under a guard process that leads its own process
    group, with stdout capped at 8 MiB and stderr at 64 KiB, until the CLI exits,
@@ -483,8 +487,11 @@ unlanded work is still refused unless `--confirm-unlanded` is given.
 `captain dismiss NAME --force` dismisses a crew with no done report, unacknowledged notifications or unlanded work.
 The captain uses it only when the user explicitly says to dismiss without a report.
 Unread mail is still bounced, the assignment closes as "Dismissed without a report (--force).", and worktree retirement and result safety are unchanged.
+Revoking a launch during guard startup prevents the native crew command from starting.
 A managed writer is released once its exit receipt confirms shutdown, or once its owner is confirmed dead with its managed process group gone (e.g. after a Herdr restart).
+On Linux, an unreadable process record leaves descendant evidence unverified and retains the isolated worktree.
 Until then the crew stays `cleanup_pending` and `dismiss` can be retried.
+The protocol owner stop timeout includes time spent waiting for the launch or revocation lock.
 A real done report is kept; otherwise the assignment closes as "Dismissed after Herdr workspace disappeared."
 
 ## Editing guardrails

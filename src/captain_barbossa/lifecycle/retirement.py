@@ -86,7 +86,8 @@ def retire(crew):
         background.cancel(crew, "Crew dismissed.")
     if crew.is_protocol:
         # The owner stops the whole group and drains it before the receipt is read.
-        protocol_owner.stop(crew.session, crew.protocol_base, owner_stop_timeout())
+        if not protocol_owner.stop(crew.session, crew.protocol_base, owner_stop_timeout()):
+            raise CaptainError("[cleanup-pending] Protocol owner stop timed out.")
     ref = crew.record["lifetime_id"]
     verdict = stop(crew.session, ref, scope="group")
     state = {"lifetime": {"ok": verdict.ok, "reason": verdict.reason}}
