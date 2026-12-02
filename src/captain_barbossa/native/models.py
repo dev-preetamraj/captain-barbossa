@@ -65,8 +65,7 @@ GEMINI_ID = re.compile(r"gemini-(\d+(?:\.\d+)*)-(flash-lite|flash|pro)(-preview)
 
 
 @lru_cache(maxsize=1)
-def codex_stop_hooks():
-    """Conservative floor verified against rust-v0.164.0 hooks/src/schema.rs."""
+def _codex_version() -> tuple[int, ...]:
     try:
         result = runtime.subprocess.run(
             [runtime.executable("codex"), "--version"],
@@ -75,9 +74,23 @@ def codex_stop_hooks():
             timeout=5,
         )
     except (CaptainError, *runtime.HERDR_ERRORS):
-        return False
-    match = re.fullmatch(r"codex-cli (\d+)\.(\d+)\.(\d+)\s*", result.stdout)
-    return bool(result.returncode == 0 and match and tuple(map(int, match.groups())) >= (0, 164, 0))
+        return ()
+    return _parse_codex_version(result.stdout) if result.returncode == 0 else ()
+
+
+def _parse_codex_version(version: str) -> tuple[int, ...]:
+    match = re.fullmatch(r"codex-cli (\d+)\.(\d+)\.(\d+)\s*", version)
+    return tuple(map(int, match.groups())) if match else ()
+
+
+def codex_stop_hooks(version: str | None = None) -> bool:
+    """Conservative floor verified against rust-v0.164.0 hooks/src/schema.rs."""
+    return (_codex_version() if version is None else _parse_codex_version(version)) >= (0, 164, 0)
+
+
+def codex_post_tool_hooks(version: str | None = None) -> bool:
+    """Conservative floor verified for apply_patch's PostToolUse payload."""
+    return (_codex_version() if version is None else _parse_codex_version(version)) >= (0, 172, 0)
 
 
 @lru_cache(maxsize=1)

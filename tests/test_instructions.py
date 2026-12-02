@@ -643,9 +643,11 @@ class InstructionTests(SessionCase):
             self.assertIn(declarations[0][0], captain)
 
     def test_protocol_codex_runs_like_pane_crew_behind_the_same_trusted_hooks(self):
-        with patch("captain_barbossa.native.instructions.codex_stop_hooks", return_value=True):
+        with patch("captain_barbossa.native.models._codex_version", return_value=(0, 172, 0)):
             pane = instruction_prompts.native_args("codex", "instructions", events="/e/jack.jsonl")
-        options = instruction_prompts.protocol_options("codex", "instructions", "/e/jack.jsonl")
+        options = instruction_prompts.protocol_options(
+            "codex", "instructions", "/e/jack.jsonl", version="codex-cli 0.172.0"
+        )
         self.assertEqual(
             (options["approval"], options["sandbox"]), ("on-request", "workspace-write")
         )
@@ -656,6 +658,7 @@ class InstructionTests(SessionCase):
             [arg for arg in pane if arg.startswith("hooks.") and "PermissionRequest" not in arg],
         )
         self.assertTrue(any(arg.startswith("hooks.PreToolUse=") for arg in hooks))
+        self.assertTrue(any(arg.startswith("hooks.PostToolUse=") for arg in hooks))
 
     def test_codex_stop_support_probe_fails_open(self):
         for version, status, expected in (
@@ -664,7 +667,7 @@ class InstructionTests(SessionCase):
             ("codex-cli 0.164.0\n", 1, False),
             ("unknown", 0, False),
         ):
-            models.codex_stop_hooks.cache_clear()
+            models._codex_version.cache_clear()
             with (
                 self.subTest(version=version, status=status),
                 patch("captain_barbossa.native.models.runtime.executable", return_value="codex"),
@@ -673,10 +676,10 @@ class InstructionTests(SessionCase):
                 run.return_value.stdout = version
                 run.return_value.returncode = status
                 self.assertEqual(models.codex_stop_hooks(), expected)
-        models.codex_stop_hooks.cache_clear()
+        models._codex_version.cache_clear()
         with patch("captain_barbossa.native.models.runtime.executable", side_effect=OSError):
             self.assertFalse(models.codex_stop_hooks())
-        models.codex_stop_hooks.cache_clear()
+        models._codex_version.cache_clear()
 
     def test_native_hook_runs_the_module_entry_point_not_an_internal_path(self):
         hook = [

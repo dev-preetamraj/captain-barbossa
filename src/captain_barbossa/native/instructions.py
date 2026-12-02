@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ..foundation.sessions import session_name
 from .eventlog import DELIVERY_HOOKS
-from .models import HOOK_DELIVERED, codex_stop_hooks, native_model_args
+from .models import HOOK_DELIVERED, codex_post_tool_hooks, codex_stop_hooks, native_model_args
 
 QUIET_PROMPT = (
     "You are a one-shot agent for Captain Barbossa: do the task and finish. Nobody is "
@@ -314,7 +314,7 @@ def codex_instruction_arg(text: str) -> str:
     return "developer_instructions=" + json.dumps(text, ensure_ascii=False)
 
 
-def protocol_options(provider, instructions, events, add_dirs=(), extra=()):
+def protocol_options(provider, instructions, events, add_dirs=(), extra=(), *, version=None):
     """Launch options for a protocol crew's adapter: the pane crew's instructions and
     guards, without the pane. Codex runs like pane crew (on-request): PreToolUse denies
     flagged effects, escalations reach the owner's approval gate (the PermissionRequest
@@ -331,12 +331,14 @@ def protocol_options(provider, instructions, events, add_dirs=(), extra=()):
     args += ["-c", "features.hooks=true"]
     for event in ("SessionStart", "Stop", "PreToolUse"):
         args += codex_hook(event, hook)
+    if codex_post_tool_hooks(version):
+        args += codex_hook("PostToolUse", hook)
     if add_dirs:
         args += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps(list(add_dirs))]
     return {"args": [*args, *extra], "approval": "on-request", "sandbox": "workspace-write"}
 
 
-def native_args(provider, instructions, model=None, events=None, add_dirs=()):
+def native_args(provider, instructions, model=None, events=None, add_dirs=(), *, version=None):
     """add_dirs: directories of crew-owned paths outside the checkout, made writable."""
     hook = hook_command(events) if events is not None else None
     # pi has no permission prompts; its extension (pi_history) pipes PreToolUse to the hook.
@@ -368,12 +370,13 @@ def native_args(provider, instructions, model=None, events=None, add_dirs=()):
         if crew:
             # The update screen is no composer: it would hold the crew's first prompt.
             flags.extend(["-c", "check_for_update_on_startup=false"])
-        if crew and codex_stop_hooks():
-            # Four identical declarations (SessionStart is above): one trust review covers
-            # them. Invoke Python directly: a nested login shell can pollute the JSON stdout.
+        if crew and codex_stop_hooks(version):
+            # Invoke Python directly: a nested login shell can pollute the JSON stdout.
             flags.extend(["-c", "features.hooks=true"])
             for event in ("Stop", "PreToolUse", "PermissionRequest"):
                 flags.extend(codex_hook(event, hook))
+            if codex_post_tool_hooks(version):
+                flags.extend(codex_hook("PostToolUse", hook))
         # No approvals_reviewer: the hooks deny flagged effects and the sandbox holds the
         # rest. --add-dir makes owned outside directories writable; .git stays read-only.
         # (Below the hook floor these flags are all there is.)

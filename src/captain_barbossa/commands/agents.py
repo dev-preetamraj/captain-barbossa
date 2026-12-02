@@ -26,7 +26,13 @@ from ..foundation.store import (
 from ..lifecycle import retirement
 from ..memory import add_memory, truncate_label
 from ..native import instructions, native_history
-from ..native.models import HOOKLESS, claude_label, model_names, resolve_model
+from ..native.models import (
+    HOOKLESS,
+    claude_label,
+    codex_post_tool_hooks,
+    model_names,
+    resolve_model,
+)
 from ..native.pane import MODEL_TIMEOUT, PROMPT_TIMEOUT, shell_ready_for_input
 from ..transport import pi_protocol, protocol_state
 from ..transport.codex_protocol import MIN_VERSION as CODEX_PROTOCOL_MIN_VERSION
@@ -825,7 +831,7 @@ def launch_protocol(crew, binary, model, version, text, history, env, cwd):
         "model": model,
         "native_id": native_id,
         "options": instructions.protocol_options(
-            provider, text, crew.events, record["outside_dirs"], extra
+            provider, text, crew.events, record["outside_dirs"], extra, version=version
         ),
         "cwd": cwd,
     }
@@ -1033,6 +1039,10 @@ def create_crew(args, pane, project):
         # Published before begin reserves anything, as for background: a recruiter that dies
         # later leaves a record status reports, wait reconciles and dismiss retires.
         crew.record.update(provider=provider, task=args.task, status="starting")
+        if (provider == "codex" and codex_post_tool_hooks(version)) or (
+            provider == "pi" and managed
+        ):
+            crew.record["post_tool_hooks"] = True
         if use_protocol:
             crew.record["execution"] = "protocol"
         meta["crew"][name] = crew.record
@@ -1128,6 +1138,7 @@ def create_crew(args, pane, project):
                         model,
                         events,
                         add_dirs=crew.record["outside_dirs"],
+                        version=version,
                     ),
                     *history["argv"],
                 ]

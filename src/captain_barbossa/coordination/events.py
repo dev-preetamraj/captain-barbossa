@@ -41,8 +41,6 @@ from ..native.eventlog import DELIVERY_HOOKS, event_incarnation, event_line, mat
 # and Stop keep their own handling: Codex mail rides the ring, never a hook.
 GATE_HOOKS = ("PreToolUse", "PermissionRequest")
 GATED_PROVIDERS = ("claude", "codex", "pi")
-# Providers whose hooks report each call's outcome; the rest settle a creation lazily.
-POST_TOOL_PROVIDERS = ("claude",)
 POST_TOOL_HOOKS = ("PostToolUse", "PostToolUseFailure")
 # pi's managed extension forwards its lowercase built-in tool names (pi docs, extensions.md
 # "tool_call"; dist/core/tools/*.d.ts schemas: bash{command}, read/edit/write{path}; the
@@ -391,14 +389,13 @@ def note_creating(directory, assignment_id, call, paths):
                     pending.append({"path": path, "call": call})
 
 
-def settle_created(events_path, event, provider):
-    """Record pending creations once their call ran: at its PostToolUse where the provider
-    has one, else at the crew's next hook event, when a sequential call has finished. A
-    failed call or a missing file records nothing."""
+def settle_created(events_path, event, post_tool_hooks):
+    """Credit a creation on its matching successful tool result, or on the next event for
+    legacy launches without result hooks."""
     from .protocol import checkpoint
 
     kind = event.get("hook_event_name")
-    if provider in POST_TOOL_PROVIDERS:
+    if post_tool_hooks:
         call = event.get("tool_use_id")
         if kind not in POST_TOOL_HOOKS or not call:
             return
@@ -693,7 +690,8 @@ def record_event(events_path, event, reply=True):
             kind = None
         if incarnation and provider in GATED_PROVIDERS:
             try:
-                settle_created(Path(events_path), event, provider)
+                post_tool_hooks = provider == "claude" or crew.record.get("post_tool_hooks") is True
+                settle_created(Path(events_path), event, post_tool_hooks)
             except (CaptainError, OSError, ValueError, KeyError, TypeError):
                 pass  # an unsettled creation only stays untrusted
         if kind == "PreToolUse":
