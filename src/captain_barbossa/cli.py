@@ -20,6 +20,7 @@ from .commands.agents import (
     status_crew,
     switch_model,
     tell_crew,
+    validate_wait_target,
     wait_crew,
 )
 from .commands.launch import LaunchPlanError, launch, launch_plan
@@ -41,7 +42,7 @@ from .lifecycle import recovery
 from .lifecycle.retention import PRUNE_DAYS
 from .lifecycle.retirement import artifact_command
 from .memory import REPO_RELATIONS, RULEBOOK_FILES, memory
-from .native.models import PROVIDERS, TIER_NAMES, models_for, tiers_for
+from .native.models import PROVIDERS, TIER_NAMES, models_for, resolve_model
 from .workspace import dashboard
 from .workspace.layout import HERDR_DIRECTIONS
 from .workspace.onboarding import bootstrap
@@ -134,7 +135,8 @@ def parser(*, plan=False):
         "--agent",
         dest="crew_agent",
         choices=PROVIDERS,
-        help="crew CLI (asks when omitted)",
+        help="crew CLI (defaults to [crew] agent, then the captain's CLI). "
+        "Prompts in a terminal if neither is set.",
     )
     crew.add_argument("--task", required=True)
     crew.add_argument("--profile", help="recruitment preset from [profiles.NAME] settings")
@@ -163,12 +165,11 @@ def parser(*, plan=False):
     crew.add_argument(
         "--direction",
         choices=(*HERDR_DIRECTIONS, "auto"),
-        help="pane split direction chosen by the user, or auto (asks when omitted)",
+        help="pane split direction (automatic when omitted or set to auto)",
     )
     crew.add_argument(
         "--split-pane",
-        help="pane ID anywhere in the workspace to split, or auto to pick pane and direction "
-        "from the current tab's layout (asks when omitted)",
+        help="pane ID anywhere in the workspace to split (defaults to auto for the next layout slot)",
     )
     crew.add_argument(
         "--model",
@@ -444,7 +445,6 @@ def print_models(args):
         print(f"{provider}:")
         try:
             entries = models_for(provider)
-            tiers = tiers_for(provider)
         except CaptainError as exc:
             print(f"  {exc}")
             continue
@@ -452,7 +452,16 @@ def print_models(args):
             f"{model} ({', '.join(aliases)})" if aliases else model for model, aliases in entries
         )
         print(f"  models: {listed}")
-        print(f"  tiers: {' '.join(f'{name}={tiers[name]}' for name in TIER_NAMES)}")
+        tiers, unresolved = {}, {}
+        for name in TIER_NAMES:
+            try:
+                tiers[name] = resolve_model(provider, name)
+            except CaptainError as exc:
+                tiers[name] = "unresolved"
+                unresolved[name] = str(exc)
+        print(f"  tiers: {' '.join(f'{name}={model}' for name, model in tiers.items())}")
+        for name, reason in unresolved.items():
+            print(f"  {name}: {reason}")
 
 
 def pump_mail(args, pane, project):
@@ -583,6 +592,9 @@ def main(argv=None):
         if args.command == "status":
             status_crew(args, None, active_project())
             return 0
+        if args.command == "dashboard" and args.once:
+            print(dashboard.render(read_session(active_project(), args.session)))
+            return 0
         if args.command == "memory" and args.memory_command in ("show", "path"):
             memory(args, None, active_project())
             return 0
@@ -591,6 +603,8 @@ def main(argv=None):
             return 0
         if args.command == "memory" and args.memory_command == "prune":
             config.in_range(args.older_than, "--older-than", below=float("inf"))
+        if args.command == "wait":
+            validate_wait_target(args)
         # Crew protocol verbs resolve identity from CAPTAIN_* env, so any cwd works, and need
         # no pane: a sandboxed crew cannot reach the Herdr socket at all.
         as_crew = os.environ.get("CAPTAIN_ROLE") == "crew"
@@ -622,10 +636,7 @@ def main(argv=None):
             current = read_session(project, args.session, pane)
             do.run(args, current.directory, project, current.meta)
         elif args.command == "dashboard":
-            if args.once:
-                print(dashboard.render(read_session(project, args.session, pane)))
-            else:
-                dashboard.run_dashboard(args, pane, project)
+            dashboard.run_dashboard(args, pane, project)
         elif args.command == "dismiss":
             dismiss_crew(args, pane, project)
         elif args.command == "relayout":

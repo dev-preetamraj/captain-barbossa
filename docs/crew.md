@@ -71,6 +71,8 @@ worktrees, sharing otherwise. `--checkout shared` and `--checkout worktree` forc
 the choice; explicit worktree use fails while isolation is disabled. External
 owned paths cannot use worktree isolation.
 
+Worktree creation accepts literal `branch.<name>.<key>` settings and a small allowlist of other Git settings.
+
 ```sh
 captain result show <result-id>
 captain result apply <result-id>

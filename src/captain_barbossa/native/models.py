@@ -15,7 +15,8 @@ MODELS = {
         ("claude-haiku-5-5", ("haiku",)),
         ("claude-sonnet-5-5", ("sonnet",)),
         ("claude-opus-5-5", ("opus",)),
-        ("claude-fable-5-1", ("fable",)),
+        ("claude-fable-5-1", ("fable-5.1",)),
+        ("claude-fable-5-2", ("fable", "fable-5.2")),
     ),
     # Keep explicit IDs for older builds; bare aliases follow the newest picker entries.
     "codex": (
@@ -63,7 +64,7 @@ PI_FAMILIES = ("claude", "codex", "grok")
 # The one family pi serves that MODELS does not rank: lite is cheap, flash mid, pro strong,
 # newest version, stable over preview. Variants (image, live, customtools) never match.
 GEMINI_TIERS = {"flash-lite": "cheap", "flash": "mid", "pro": "strong"}
-GEMINI_ID = re.compile(r"gemini-(\d+(?:\.\d+)*)-(flash-lite|flash|pro)(-preview)?")
+GEMINI_ID = re.compile(r"gemini-(\d+(?:\.\d+)*)-(.+)")
 
 
 def _cli_at_least(binary, pattern, floor):
@@ -144,7 +145,7 @@ def pi_models():
 
 
 def pi_tiers():
-    """The tiers pi_models() can be ranked into with confidence; {} when it cannot."""
+    """Infer pi tiers from supported families without falling back past newer Gemini models."""
     served = {}
     for model_id in model_ids("pi"):
         served.setdefault(model_id.partition("/")[2], model_id)
@@ -152,12 +153,26 @@ def pi_tiers():
         if all(model in served for model in TIERS[family].values()):
             return {tier: served[model] for tier, model in TIERS[family].items()}
     newest = {}
+    newest_unranked = ()
     for model, model_id in served.items():
         match = GEMINI_ID.fullmatch(model)
-        if match:
-            rank = (tuple(map(int, match[1].split("."))), not match[3])
-            tier = GEMINI_TIERS[match[2]]
-            newest[tier] = max(newest.get(tier, (rank, model_id)), (rank, model_id))
+        if not match:
+            continue
+        version = tuple(map(int, match[1].split(".")))
+        variant = match[2]
+        tier = GEMINI_TIERS.get(variant.removesuffix("-preview"))
+        if tier is None:
+            newest_unranked = max(newest_unranked, version)
+            continue
+        rank = (version, not variant.endswith("-preview"))
+        newest[tier] = max(newest.get(tier, (rank, model_id)), (rank, model_id))
+    if newest_unranked > max((rank[0] for rank, _ in newest.values()), default=()):
+        version_label = ".".join(map(str, newest_unranked))
+        raise CaptainError(
+            f"Cannot infer pi tiers for Gemini {version_label}. "
+            "Pin the tiers you use under [models.pi] in .captain/settings.toml "
+            "or pass --model a full provider/model ID."
+        )
     return {tier: newest[tier][1] for tier in TIER_NAMES} if len(newest) == 3 else {}
 
 
@@ -165,31 +180,32 @@ def models_for(provider):
     return pi_models() if provider == "pi" else MODELS[provider]
 
 
-def tiers_for(provider):
-    """The built-in tiers, with any tier named in [models.<provider>] settings replacing one.
-
-    Settings may name a model however the user says it, so aliases are mapped here rather
-    than through resolve_model, which calls this and would recurse.
-    """
-    if provider == "pi":
-        tiers = pi_tiers()
-    else:
-        tiers = dict(TIERS[provider])
-    names = {name: model for model, aliases in models_for(provider) for name in (model, *aliases)}
-    for tier in TIER_NAMES:
-        choice = config.text("models", provider, tier)
-        if choice:
-            tiers[tier] = names.get(normalized(choice), choice)
-    missing = [tier for tier in TIER_NAMES if tier not in tiers]
+def tiers_for(provider: str, *, requested: tuple[str, ...] = TIER_NAMES) -> dict[str, str]:
+    """Resolve configured tiers before inferring defaults for any remaining tiers."""
+    choices = {tier: config.text("models", provider, tier) for tier in requested}
+    overrides = {}
+    if any(choices.values()):
+        names = {
+            name: model for model, aliases in models_for(provider) for name in (model, *aliases)
+        }
+        overrides = {
+            tier: names.get(normalized(choice), choice)
+            for tier, choice in choices.items()
+            if choice
+        }
+    if len(overrides) == len(requested):
+        return overrides
+    defaults = pi_tiers() if provider == "pi" else TIERS[provider]
+    tiers = defaults | overrides
+    missing = [tier for tier in requested if tier not in tiers]
     if missing:
-        # A guessed default is worse than an error: a weak model fails every crew turn.
         raise CaptainError(
             f"Cannot rank pi's models into tiers: none of the {', '.join(PI_FAMILIES)} or "
             f"gemini families it knows is fully authenticated. Set {', '.join(missing)} "
             "under [models.pi] in .captain/settings.toml to IDs from `pi --list-models`, "
             "or pass --model a full provider/model ID."
         )
-    return tiers
+    return {tier: tiers[tier] for tier in requested}
 
 
 def model_ids(provider):
@@ -224,6 +240,8 @@ def resolve_model(provider, text):
     # A blank or unset setting is a user mistake to report, not a crash: None reaches
     # here whenever a settings key is left empty.
     wanted = normalized(text or "")
+    if wanted in TIER_NAMES:
+        return tiers_for(provider, requested=(wanted,))[wanted]
     names = {}
     for model, aliases in models_for(provider):
         for name in (model, *aliases):
@@ -233,9 +251,6 @@ def resolve_model(provider, text):
             f"Provide a tier ({'|'.join(TIER_NAMES)}) or model name. "
             f"{provider} models: {', '.join(model_ids(provider))}."
         )
-    # Only a tier asks for tiers, so a full pi ID works on a catalog that cannot be ranked.
-    if wanted in TIER_NAMES:
-        return tiers_for(provider)[wanted]
     if wanted in names:
         return names[wanted]
     for match, fuzzy in (

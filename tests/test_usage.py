@@ -53,8 +53,7 @@ def _turn(model="claude-opus-5-5", call=None, when=None, hour=0, **counts):
     return record
 
 
-# The LiteLLM extract for every id models.MODELS launches, read 2026-10-10. Tests point
-# prices_file at this so none of them touches the state root or the network.
+# Tests use a local price fixture to keep pricing reads off the network.
 PRICES = {
     "claude-haiku-5-5": {
         "input_cost_per_token": 1e-07,
@@ -86,6 +85,14 @@ PRICES = {
         "cache_read_input_token_cost": 2.5e-07,
         "cache_creation_input_token_cost": 1.25e-05,
         "cache_creation_input_token_cost_above_1hr": 2e-05,
+        "max_input_tokens": 1000000,
+    },
+    "claude-fable-5-2": {
+        "input_cost_per_token": 8e-06,
+        "output_cost_per_token": 4e-05,
+        "cache_read_input_token_cost": 2e-07,
+        "cache_creation_input_token_cost": 1e-05,
+        "cache_creation_input_token_cost_above_1hr": 1.6e-05,
         "max_input_tokens": 1000000,
     },
     "gpt-5.6-luna": {
@@ -408,12 +415,10 @@ class ContextLimitTests(LimitTestCase):
                 self.assertIn(model, usage.CONTEXT_WINDOWS)
 
     def test_documented_windows(self):
-        # LiteLLM max_input_tokens, read 2026-10-10: haiku-5-5 from
-        # https://platform.claude.com/docs/en/models/haiku-5-5/overview, the rest from
-        # https://platform.claude.com/docs/en/about-claude/pricing.
         self.assertEqual(context_limit("claude-opus-5-5"), 1_000_000)
         self.assertEqual(context_limit("claude-sonnet-5-5"), 1_000_000)
         self.assertEqual(context_limit("claude-fable-5-1"), 1_000_000)
+        self.assertEqual(context_limit("claude-fable-5-2"), 1_000_000)
         self.assertEqual(context_limit("claude-haiku-5-5"), 1_000_000)
 
     def test_a_live_opus_5_reading_renders_the_percentage_claude_reports(self):

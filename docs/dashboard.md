@@ -10,6 +10,7 @@ order: 13
 ## Open the dashboard
 
 Use `--interval SECONDS` to change the refresh cadence or `--once` to print one frame and exit.
+Outside Herdr, use `captain --session ID dashboard --once` from the session's project.
 
 ```sh
 captain dashboard

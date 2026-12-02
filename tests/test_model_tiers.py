@@ -71,6 +71,9 @@ def fake_pi(stdout=PI_TABLE, returncode=0, stderr=""):
 class PiModelDiscoveryTests(unittest.TestCase):
     """pi is provider-agnostic, so its catalog comes from `pi --list-models`, not a table."""
 
+    def setUp(self):
+        self.enterContext(patch.object(config, "settings", config.defaults))
+
     def tearDown(self):
         models.pi_models.cache_clear()
 
@@ -129,13 +132,31 @@ class PiModelDiscoveryTests(unittest.TestCase):
                 },
             )
 
+    def test_newer_unrankable_gemini_models_require_explicit_tiers(self):
+        google = "".join(
+            line + "\n" for line in PI_LIVE.splitlines() if line.startswith(("provider", "google"))
+        )
+        google += "".join(
+            f"google  gemini-4-{name}  1.0M  65.5K  yes  yes\n"
+            for name in ("argon", "carbon", "hydrogen", "neon")
+        )
+        which, run = fake_pi(google)
+        with which, run:
+            with self.assertRaisesRegex(CaptainError, r"Gemini 4.*\[models\.pi\]"):
+                models.resolve_model("pi", "mid")
+            self.assertEqual(
+                models.resolve_model("pi", "gemini-4-carbon"), "google/gemini-4-carbon"
+            )
+            with patch.object(config, "text", return_value="gemini-4-argon"):
+                self.assertEqual(models.resolve_model("pi", "mid"), "google/gemini-4-argon")
+
     def test_an_unrankable_catalog_fails_pointing_at_settings(self):
         local = "".join(
             line + "\n" for line in PI_LIVE.splitlines() if line.startswith(("provider", "ollama"))
         )
         which, run = fake_pi(local)
         with which, run:
-            with self.assertRaisesRegex(CaptainError, r"cheap, mid, strong under \[models\.pi\]"):
+            with self.assertRaisesRegex(CaptainError, r"Set cheap under \[models\.pi\]"):
                 models.resolve_model("pi", "cheap")
             self.assertEqual(models.resolve_model("pi", "ollama/qwen3:4b"), "ollama/qwen3:4b")
             with patch.object(
@@ -162,6 +183,20 @@ class PiModelDiscoveryTests(unittest.TestCase):
                     "strong": "xai/grok-4.7",
                 },
             )
+
+    def test_one_pinned_pi_tier_resolves_with_only_local_models(self):
+        which, run = fake_pi("acme  foo-1  128K  16K  no  no\n")
+        with (
+            which,
+            run,
+            patch.object(
+                config, "text", side_effect=lambda *names: "foo-1" if names[-1] == "cheap" else None
+            ) as setting,
+        ):
+            self.assertEqual(models.resolve_model("pi", "cheap"), "acme/foo-1")
+            setting.assert_called_once_with("models", "pi", "cheap")
+            with self.assertRaisesRegex(CaptainError, r"Set mid under \[models\.pi\]"):
+                models.resolve_model("pi", "mid")
 
     def test_unique_short_names_resolve_but_shared_ones_stay_ambiguous(self):
         which, run = fake_pi()
@@ -257,7 +292,7 @@ class ModelTierTests(unittest.TestCase):
         """A picker row is only the model asked for when the version matches: "opus"
         alone also names an "Opus 4.7" row, and that row once took the keypress."""
         labels = [models.claude_label(model) for model in models.model_ids("claude")]
-        self.assertEqual(labels, ["haiku 5.5", "sonnet 5.5", "opus 5.5", "fable 5.1"])
+        self.assertEqual(labels, ["haiku 5.5", "sonnet 5.5", "opus 5.5", "fable 5.1", "fable 5.2"])
         self.assertFalse("opus 4.7".startswith(models.claude_label("claude-opus-5-5")))
         self.assertTrue("opus 5.5.1".startswith(models.claude_label("claude-opus-5-5")))
 
@@ -269,6 +304,9 @@ class ModelTextTests(unittest.TestCase):
             ("claude", "opus", "claude-opus-5-5"),
             ("claude", "Claude Sonnet 5 5", "claude-sonnet-5-5"),
             ("claude", "haiku_5_5", "claude-haiku-5-5"),
+            ("claude", "fable", "claude-fable-5-2"),
+            ("claude", "fable 5.2", "claude-fable-5-2"),
+            ("claude", "claude-fable-5-1", "claude-fable-5-1"),
             ("claude", "fable 5.1", "claude-fable-5-1"),
             ("claude", "sonet", "claude-sonnet-5-5"),
             ("codex", "gpt-6-sol", "gpt-6-sol"),
