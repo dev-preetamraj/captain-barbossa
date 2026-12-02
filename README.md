@@ -436,8 +436,10 @@ No shell, arbitrary flags, or external helpers are accepted. Results are JSON,
 bounded to 64 KiB, 200 results, 10,000 entries, 8 MiB searched, and five seconds;
 limits produce truncation markers or explicit errors. Filesystem deadlines are
 cooperative. Git requires a trusted system installation and an ordinary stable
-local checkout; linked worktrees, partial clones, alternates, and unsupported
-config are refused. Git must be root-owned at `/usr/bin/git` on Linux or the
+local checkout; linked worktrees, partial clones, and alternates are refused.
+Git config accepts literal `branch.<name>.<key>` settings and a small allowlist of other settings.
+Refusals identify the setting or section and its line when available.
+Git must be root-owned at `/usr/bin/git` on Linux or the
 Command Line Tools installation on macOS; the macOS `/usr/bin/git` launcher is
 not used. Reads accept regular UTF-8 text files; enumeration skips symlinks and
 `.git`, and direct symlink reads fail. Native sandbox permissions still apply. See

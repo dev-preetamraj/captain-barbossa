@@ -56,6 +56,9 @@ Omitted terminal agent/model choices use `[captain]` settings. An empty agent se
 
 `--staged` selects index diff; `--text` supplies the literal grep pattern. File inspection accepts absolute external paths but does not let crew inspect captain state. Git writes require the user's authorization for the stated scope; declaring a Makefile target grants no permission by itself.
 
+Git inspection accepts literal `branch.<name>.<key>` settings and a small allowlist of other Git settings.
+When Git config validation refuses a setting, the error gives its name and line when available.
+
 ### Quiet turns
 
 | Command or option | Purpose |

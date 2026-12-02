@@ -304,6 +304,17 @@ class InspectionTests(unittest.TestCase):
         self.assertIn("+changed", self.inspect("git", "diff", "--staged")["text"])
         self.assertEqual(self.inspect("git", "diff")["text"], "")
 
+    def test_git_inspection_accepts_literal_branch_settings(self):
+        self.init_git()
+        for key, value in (
+            ("t3-merge-base", "main"),
+            ("description", "A branch description"),
+            ("rebase", "true"),
+            ("pushRemote", "origin"),
+        ):
+            self.git("config", f"branch.main.{key}", value)
+        self.assertEqual(self.inspect("git", "status")["text"], "")
+
     def test_tracked_reads_skip_what_the_worktree_walk_has_to_step_over(self):
         self.init_git()
         (self.project / ".gitignore").write_text("ignored/\n")
@@ -442,6 +453,21 @@ class InspectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(CaptainError, "unsupported-git"):
                     self.inspect("git", "status")
                 popen.assert_not_called()
+
+    def test_unsupported_git_setting_reports_its_key_and_line(self):
+        self.init_git()
+        config = self.project / ".git/config"
+        original = config.read_text()
+        line = len(original.splitlines()) + 2
+        for header, entry, key in (
+            ("[core]", "fsmonitor = command", "core.fsmonitor"),
+            ('[branch "test"]', r"description = bad\value", "branch.test.description"),
+        ):
+            config.write_text(f"{original}{header}\n{entry}\n")
+            with self.subTest(key=key), self.assertRaises(CaptainError) as error:
+                self.inspect("git", "status")
+            self.assertIn(key, str(error.exception))
+            self.assertIn(f"line {line}", str(error.exception))
 
     def test_git_metadata_symlinks_and_alternates_are_rejected(self):
         self.init_git()

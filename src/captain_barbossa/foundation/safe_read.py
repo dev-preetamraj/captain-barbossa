@@ -176,7 +176,6 @@ def validate_git_config(root):
     data, cut = read_bytes(root, Path(".git/config"))
     if cut:
         fail("unsupported-git", "Git config exceeds 65536 bytes.")
-    # Accept a small literal subset; never ask Git to parse includes before validation.
     allowed = {
         "core": {
             "repositoryformatversion",
@@ -190,25 +189,40 @@ def validate_git_config(root):
         "branch": {"remote", "merge", "vscode-merge-base"},
         "user": {"name", "email"},
     }
-    section = None
-    for line in decode_text(data).splitlines():
+    section, subsection = "", None
+    for number, line in enumerate(decode_text(data).splitlines(), start=1):
         line = line.strip()
         if not line or line.startswith(("#", ";")):
             continue
-        header = re.fullmatch(r'\[([a-zA-Z]+)(?: "[^"\\\x00-\x1f]+")?\]', line)
+        header = re.fullmatch(r'\[([a-zA-Z]+)(?: "([^"\\\x00-\x1f]+)")?\]', line)
         if header:
-            section = header[1].lower()
+            section, subsection = header[1].lower(), header[2]
             if section not in allowed:
-                fail("unsupported-git", "Git config contains an unsupported section.")
+                fail(
+                    "unsupported-git",
+                    f"Unsupported Git config section {section!r} at line {number}.",
+                )
             continue
-        entry = re.fullmatch(r"([a-zA-Z][a-zA-Z0-9-]*)\s*=\s*([^\\\x00-\x1f]*)", line)
-        if not entry or entry[1].lower() not in allowed.get(section, set()):
-            fail("unsupported-git", "Git config contains an unsupported setting or syntax.")
-        key, value = entry[1].lower(), entry[2].strip().lower()
+        entry = re.match(r"([a-zA-Z][a-zA-Z0-9-]*)\s*=\s*", line)
+        if not entry:
+            fail("unsupported-git", f"Unsupported Git config syntax at line {number}.")
+        key = entry[1].lower()
+        value = line[entry.end() :]
+        setting = ".".join(part for part in (section, subsection, entry[1]) if part)
+        branch_setting = section == "branch" and subsection is not None
+        if not re.fullmatch(r"[^\\\x00-\x1f]*", value) or (
+            not branch_setting and key not in allowed.get(section, set())
+        ):
+            fail("unsupported-git", f"Unsupported Git config setting {setting!r} at line {number}.")
         if section == "core":
+            value = value.strip().lower()
             valid = value == "0" if key == "repositoryformatversion" else value in ("true", "false")
             if not valid or (key == "bare" and value != "false"):
-                fail("unsupported-git", "only ordinary format-0 worktrees are supported.")
+                fail(
+                    "unsupported-git",
+                    f"Unsupported Git config setting {setting!r} at line {number}. "
+                    "Only ordinary format-0 worktrees are supported.",
+                )
 
 
 def unsupported_git_metadata(path):
