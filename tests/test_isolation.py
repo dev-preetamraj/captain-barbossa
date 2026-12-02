@@ -1,9 +1,4 @@
-"""Guard: the suite must not be able to reach the developer's real HOME or memory roots.
-
-This module deliberately does not import tests/home_isolation.py. Something else has to
-have imported it (tests/test_startup.py does), so these tests fail if that import is
-ever dropped and the suite starts writing into the real captain memory root again.
-"""
+"""Guard: the suite must not be able to reach the developer's real HOME or memory roots."""
 
 import os
 import pwd
@@ -12,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from captain_barbossa.foundation import config, sessions, store
+from tests import home_isolation  # noqa: F401
 
 
 def real_home():
@@ -22,6 +18,17 @@ def real_home():
 def real_temp_root():
     """store.temp_root()'s default, which a live captain session also exports."""
     return Path(tempfile.gettempdir()) / f"captain-barbossa-{os.getuid()}"
+
+
+def real_state_root():
+    """store.state_root()'s default, before CAPTAIN_MEMORY_ROOT overrides it."""
+    xdg = os.environ.get("XDG_STATE_HOME")
+    base = Path(xdg).expanduser() if xdg else real_home() / ".local" / "state"
+    return (base / "captain-barbossa").absolute()
+
+
+def real_roots():
+    return (real_temp_root(), real_state_root(), real_home() / ".captain")
 
 
 class IsolationTests(unittest.TestCase):
@@ -53,10 +60,11 @@ class IsolationTests(unittest.TestCase):
 
     def test_the_default_memory_roots_are_not_the_real_ones(self):
         self.assertNotEqual(store.temp_root(), real_temp_root())
-        self.assertNotEqual(store.state_root(), real_home() / ".local/state/captain-barbossa")
+        self.assertNotEqual(store.state_root(), real_state_root())
         for root in (store.temp_root(), store.state_root()):
-            with self.subTest(root=root):
-                self.assertFalse(root.is_relative_to(real_home()))
+            for real_root in real_roots():
+                with self.subTest(root=root, real_root=real_root):
+                    self.assertFalse(root.is_relative_to(real_root))
 
     def test_a_session_created_with_no_root_set_lands_outside_the_real_roots(self):
         """The end state that matters: a forgetful test must not litter the real root."""
@@ -65,8 +73,9 @@ class IsolationTests(unittest.TestCase):
             project, {"workspace_id": "w1", "tab_id": "w1:t1", "pane_id": "w1:p1"}, create=True
         )
         self.assertTrue(directory.is_dir())
-        self.assertFalse(directory.is_relative_to(real_temp_root()))
-        self.assertFalse(directory.is_relative_to(real_home()))
+        for real_root in real_roots():
+            with self.subTest(real_root=real_root):
+                self.assertFalse(directory.is_relative_to(real_root))
 
 
 if __name__ == "__main__":
