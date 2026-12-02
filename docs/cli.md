@@ -80,6 +80,7 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 | `--agent claude\|codex\|pi\|grok` | Override `[crew] agent` or the captain's CLI |
 | `--model MODEL` | Tier, model ID, or alias; default crew tier `cheap` |
 | `--profile NAME` | Apply an explicit settings preset |
+| `--dry-run [--json]` | Print the agent, model, checkout and placement a recruit would use, then exit; a real recruit resolves again |
 | `--checkout auto\|shared\|worktree` | Choose checkout mode; isolation ships disabled |
 | `--owns PATH` | Repeatable ownership declaration |
 | `--allow ACTION` | Repeatable work grant |
@@ -97,7 +98,8 @@ When neither `[crew] agent` nor the captain's CLI provides an agent, a terminal 
 
 | Command | Purpose |
 | --- | --- |
-| `status [--all]` | Show evidence-based crew state; include dismissed crew with `--all` |
+| `status [NAME] [--all] [--json]` | Show evidence-based crew state; `--json` adds assignment ids, owned paths and pending question ids |
+| `report --assignment ID [--offset N]` | Read a finished background crew's stored report, 64 KiB per call, with the next offset when more remains |
 | `focus NAME` | Focus a foreground crew's pane and tab |
 | `interrupt NAME [--reason TEXT]` | Stop a foreground turn or cancel a background run |
 | `model NAME MODEL` | Switch a running foreground crew's model with confirmation |

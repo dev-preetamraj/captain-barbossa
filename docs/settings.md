@@ -103,6 +103,8 @@ Profile recruits print and save `profile`, `effective`, and per-field `sources`
 in their crew record. Effective values include the resolved model ID and actual
 placement; sources identify flags, profile keys and settings files, or existing
 defaults. Recruitment without `--profile` keeps its existing behavior.
+To see what a profile resolves to without recruiting, add `--dry-run`; see
+[crew](crew.md#previewing-a-recruit).
 
 ## Create a settings file
 

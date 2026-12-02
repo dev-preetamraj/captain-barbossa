@@ -91,6 +91,28 @@ grants. Explicit flags win; omitted profile keys keep normal defaults. There is
 no implicit default profile. `--foreground` overrides background execution.
 Recruitment saves effective choices and their sources in the crew record.
 
+### Previewing a recruit
+
+`captain crew --task TEXT --dry-run [--json] [other flags]` resolves the agent,
+model, execution, checkout and placement from flags, profile and settings, prints
+each with its source, and exits. It reserves no name, writes no roster or assignment
+and opens no pane; it only reads the session and the Herdr layout.
+A real recruit resolves again, because slots and ownership can change in between.
+
+```text
+Dry run: nothing reserved, written or opened. A real recruit resolves again.
+  agent       codex         (--agent)
+  model       gpt-5.6-luna  ([crew] model = 'cheap' from defaults.toml)
+  execution   foreground    (existing foreground default)
+  checkout    shared        ([crew] checkout: isolation disabled)
+  placement   pane          ([crew] placement from defaults.toml)
+  direction   vertical      (automatic placement)
+  split_pane  w1:p1         (automatic placement)
+```
+
+With `--json` the same data is one object: `{"dry_run": true, "effective": {...},
+"sources": {...}}`. `--json` is refused without `--dry-run`.
+
 ## Foreground transport
 
 `[crew] transport = "protocol"` is the shipped default for Codex and pi. Codex
@@ -163,8 +185,12 @@ Lifecycle:
    ignored TERM or still held the output pipes is gone. Only a process that left
    the group (`setsid`, daemonizing, its own process group) can outlive the run; the
    owner waits 5 seconds more for output such a process holds and moves on.
-4. A complete result document becomes `done` with the report (at most 4000
-   characters in the delivery; the whole report is kept beside the run record).
+4. A complete result document becomes `done` with the report. The delivery
+   carries at most 4000 characters; when it clips, it ends with the command that
+   reads the rest, and the whole report stays on disk. Read it with
+   `captain report --assignment ID [--offset N]`: at most 64 KiB per call from a
+   byte offset, then a `more:` line with the next offset until the end. It works
+   outside Herdr, and only a run that finished `done` has a report.
    Anything else closes the assignment with an `error` delivery:
    `[background-failed]`, `[background-timeout]`, `[background-output-limit]` or
    `[background-cancelled]`. `status` shows those as `state:failed`, never done.
@@ -399,6 +425,8 @@ Dismissed and legacy crew are refused; recruit new crew instead.
 ```sh
 captain status
 captain status --all
+captain status --json
+captain status --json Jack
 ```
 
 `status` prints a plain-text table of this session's crew: name, provider,
@@ -408,6 +436,21 @@ from current hook, pane, or assignment evidence. Missing evidence stays `unknown
 native idle or done alone does not establish assignment completion. Dismissed
 crew are omitted unless `--all` is given; `captain status` with no crew prints
 `No crew.`
+
+`--json` prints one record per crew from stored session state, so it works after
+a restart and outside Herdr. It carries the live assignment's `id`, `state`,
+`owns` paths and pending `question_id`, which `tell`, `answer` and `grant` need.
+A trailing NAME narrows either output to that crew, dismissed or not.
+
+```json
+{"crew": [{"name": "Jack", "agent": "codex", "model": "gpt-6-astra",
+  "execution": "protocol", "pane": "w1:p2",
+  "assignment": {"id": "9f2c…", "state": "working", "owns": ["src/a.py"], "question_id": null},
+  "state": "working", "source": "hook", "detail": "PreToolUse", "mail_held": null}]}
+```
+
+`execution` is `pane`, `protocol` or `background`; `assignment` is `null` for a crew
+with no assignment of its current incarnation.
 
 ## Focusing crew
 
@@ -527,6 +570,7 @@ native sandbox enabled; these commands are not broad native allow rules.
 | `--owns PATH`, `--allow ACTION` | Repeatable ownership and grants |
 | `--agent`, `--model` | Override provider and tier or model |
 | `--profile NAME` | Apply an explicit recruitment preset |
+| `--dry-run [--json]` | Print the resolved choices and their sources, then exit without recruiting |
 | `--background`, `--foreground` | Mutually exclusive execution choices |
 | `--checkout auto\|shared\|worktree` | Checkout choice; default `auto` |
 | `--placement`, `--p` | `pane`, `tab`, or `auto` |

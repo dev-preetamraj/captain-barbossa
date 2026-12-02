@@ -17,6 +17,7 @@ from .commands.agents import (
     interrupt_crew,
     protocol_command,
     relayout_crew,
+    report_crew,
     status_crew,
     switch_model,
     tell_crew,
@@ -177,6 +178,13 @@ def parser(*, plan=False):
         "([crew] model when omitted, so routine work never silently lands on an expensive "
         "default)",
     )
+    crew.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the agent, model, checkout and placement this recruit would use, and exit; "
+        "a real recruit resolves again, because slots and ownership can change",
+    )
+    crew.add_argument("--json", action="store_true", help="print the --dry-run result as JSON")
     wait = commands.add_parser("wait", help="wait for a crew notification")
     wait.add_argument("name", nargs="?", help="crew name or ID (case-insensitive)")
     wait.add_argument(
@@ -260,7 +268,18 @@ def parser(*, plan=False):
         help="write ~/.captain/settings.toml instead of the project's",
     )
     status = commands.add_parser("status", help="print a table of this session's crew")
+    status.add_argument("name", nargs="?", help="only this crew (dismissed included)")
     status.add_argument("--all", action="store_true", help="include dismissed crew")
+    status.add_argument(
+        "--json",
+        action="store_true",
+        help="print each crew's assignment id, owned paths and pending question as JSON",
+    )
+    report = commands.add_parser(
+        "report", help="read a finished background crew's stored report, 64 KiB at a time"
+    )
+    report.add_argument("--assignment", required=True, metavar="ID")
+    report.add_argument("--offset", type=int, default=0, help="byte offset to read from")
     board = commands.add_parser(
         "dashboard", help="refresh a crew token-usage table in this pane until interrupted"
     )
@@ -594,6 +613,9 @@ def main(argv=None):
             return 0
         if args.command == "dashboard" and args.once:
             print(dashboard.render(read_session(active_project(), args.session)))
+            return 0
+        if args.command == "report":
+            report_crew(args, None, active_project())
             return 0
         if args.command == "memory" and args.memory_command in ("show", "path"):
             memory(args, None, active_project())

@@ -248,10 +248,15 @@ def _tail(path):
         return ""
 
 
-def _bounded(text, report):
+def _bounded(text, assignment_id):
+    """The delivered report; a clipped one names the command that reads the rest."""
     if len(text) <= REPORT_LIMIT:
         return text
-    return f"{text[:REPORT_LIMIT]}\n(truncated; full report: {report})"
+    clipped = text[:REPORT_LIMIT]
+    return (
+        f"{clipped}\n(truncated; read the rest with: "
+        f"captain report --assignment {assignment_id} --offset {len(clipped.encode())})"
+    )
 
 
 def _settle(record, outcome, text):
@@ -308,7 +313,7 @@ def run(path):
             outcome, text = "failed", f"[background-failed] owner error: {exc!r}"
         if outcome == "done":
             write_text(files["report"], text)
-            text = _bounded(text, files["report"])
+            text = _bounded(text, record["assignment_id"])
         _settle(record, outcome, text)
         write_json(
             record_path,
