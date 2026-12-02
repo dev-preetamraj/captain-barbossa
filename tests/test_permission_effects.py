@@ -400,6 +400,27 @@ class ProviderPayloadTests(SessionCase):
         _, event = self.codex("PreToolUse", "Bash", {"command": ["git", "status"]})
         self.assertEqual(event["approval"]["code"], "granted")
 
+    def test_native_edits_judge_and_claim_literal_paths(self):
+        self.provider("claude")
+        for folder in ("src", "notes"):
+            (self.project / folder).mkdir()
+            for name in ("note1.txt", "note[1].txt"):
+                (self.project / folder / name).touch()
+        with protocol.checkpoint(self.current.directory) as state:
+            state["assignments"][state["active"]["jack"]]["paths"] = ["src/note[1].txt"]
+        for tool, path in (("Write", "src/note[1].txt"), ("Edit", "notes/note[1].txt")):
+            with self.subTest(tool=tool):
+                _, event = self.send(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "cwd": str(self.project),
+                        "tool_name": tool,
+                        "tool_input": {"file_path": path},
+                    }
+                )
+                self.assertEqual(event["approval"]["code"], "granted")
+        self.assertEqual(protocol.active_assignment(self.crew)["claimed"], ["notes/note[1].txt"])
+
     def test_codex_apply_patch_paths_are_judged_and_claimed(self):
         # core/src/tools/handlers/apply_patch.rs:370-374: the raw patch is tool_input.command.
         patch_text = (

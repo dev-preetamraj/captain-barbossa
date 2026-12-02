@@ -25,6 +25,8 @@ captain check Gibbs edit docs/parser.md
 
 `check` validates an action; it executes nothing and does not claim a file. With an edit grant, the native edit tool can claim an unowned, unprotected checkout path on first edit. Another live crew's paths and protected paths remain refused. Shell writes do not gain that automatic claim behavior. Other mutation actions require ownership covering their paths.
 
+Native edit tools take literal filenames, so an edit to `note[1].txt` checks and claims that exact path.
+
 Protocol verbs validate themselves; checks are for filesystem and work actions. Missing grants, revoked managed lifetimes, and paths outside a grant return explicit refusal codes.
 
 ## Preserve shared work

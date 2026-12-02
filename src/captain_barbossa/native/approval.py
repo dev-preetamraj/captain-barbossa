@@ -1281,7 +1281,7 @@ def _escape(request, path):
 def _refusal(request, cwd, writes):
     """outside-grant, or flagged-boundary when a refused target crosses the boundary."""
     for value in writes:
-        for match in _expand(cwd, value):
+        for match in _path_targets(request, cwd, value):
             if match is None:
                 continue
             path = _resolve(cwd, match)
@@ -1331,7 +1331,7 @@ def _judge_deletes(request, cwd, deletes, overwrites=()):
     claimed = [_resolve(project, item) for item in request.claimed]
     waiting = []
     for value, whole in (*((v, False) for v in deletes), *((v, True) for v in overwrites)):
-        for match in _expand(cwd, value):
+        for match in _path_targets(request, cwd, value):
             if match is None:
                 return "flagged-loss", ()
             path = _resolve(cwd, match)
@@ -1426,7 +1426,12 @@ def _copy_writes(cwd, use):
 
 
 def _owns(request, cwd, writes, recursive_copy=False):
-    targets = [match for path in writes if path != NULL_DEVICE for match in _expand(cwd, path)]
+    targets = [
+        match
+        for path in writes
+        if path != NULL_DEVICE
+        for match in _path_targets(request, cwd, path)
+    ]
     if None in targets:
         return False
     # Existing trees can contain writable symlink descendants we cannot bound.
@@ -1512,6 +1517,10 @@ def _make_recipes(cwd, args):
         # Prerequisites and recursive $(MAKE) targets run too.
         queue += prerequisites + [word for line in recipe for word in line.split() if word in rules]
     return "\n".join(recipes), certain
+
+
+def _path_targets(request, cwd, value):
+    return _expand(cwd, value) if request.tool in SHELL_TOOLS else (value,)
 
 
 def _expand(cwd, value):
