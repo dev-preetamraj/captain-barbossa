@@ -44,6 +44,8 @@ GATED_PROVIDERS = ("claude", "codex", "pi")
 # Providers whose hooks report each call's outcome; the rest settle a creation lazily.
 POST_TOOL_PROVIDERS = ("claude",)
 POST_TOOL_HOOKS = ("PostToolUse", "PostToolUseFailure")
+# Claude Code replaces additionalContext over 10,000 characters with a file path and preview.
+HOOK_CONTEXT_LIMIT = 9000
 # pi's managed extension forwards its lowercase built-in tool names (pi docs, extensions.md
 # "tool_call"; dist/core/tools/*.d.ts schemas: bash{command}, read/edit/write{path}; the
 # optional powershell{command} is a shell too, dist/core/tools/index.d.ts ToolName).
@@ -141,16 +143,22 @@ def crew_for_events(events_path):
     return directory, crew_id, assignment
 
 
-def mail_context(events_path):
+def mail_context(events_path, limit=None):
     """This crew's rendered mail (or None), and the exact message IDs it contains.
 
     Flush this before stamping the receipt (`receipt_for`), or a dropped hook output
-    marks mail read that no model saw.
+    marks mail read that no model saw. With a limit, only the oldest whole messages whose
+    rendering fits are taken, the rest wait for the next delivery; one message always goes.
     """
     from .protocol import queued, render
 
     directory, crew_id, _ = crew_for_events(events_path)
     messages = queued(directory, crew_id)
+    if limit is not None:
+        count = 1
+        while count < len(messages) and len(render(directory, messages[: count + 1])) <= limit:
+            count += 1
+        messages = messages[:count]
     return render(directory, messages), [message["id"] for message in messages]
 
 
@@ -770,7 +778,7 @@ def record_event(events_path, event, reply=True):
 
 def deliver_mail(events_path, hook):
     """Hand this crew its queued mail, then stamp the receipt once the body is flushed."""
-    body, message_ids = mail_context(events_path)
+    body, message_ids = mail_context(events_path, HOOK_CONTEXT_LIMIT)
     if body is None:
         reason = stop_reason(events_path) if hook == "Stop" else None
         if reason:
