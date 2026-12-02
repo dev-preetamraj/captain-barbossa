@@ -115,8 +115,8 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 
 | Command | Purpose |
 | --- | --- |
-| `wait [NAME] [--json] [--ack DELIVERY_ID] [--timeout SECONDS]` | Read or acknowledge a crew notification |
-| `wait --all [--json] [--timeout SECONDS]` | Read fleet deliveries without acknowledging |
+| `wait NAME \| --all [--json] [--timeout SECONDS]` | Read one crew's notification or pending fleet deliveries |
+| `wait NAME --ack DELIVERY_ID [--json] [--timeout SECONDS]` | Acknowledge a crew notification |
 | `tell NAME MESSAGE --assignment ID` | Append a follow-up |
 | `inbox NAME` | Re-read queued mail and write receipts |
 | `assign NAME --task TEXT --handoff ID [--owns PATH] [--allow ACTION] [--verify TARGET]` | Start a replacement assignment after acknowledged completion |

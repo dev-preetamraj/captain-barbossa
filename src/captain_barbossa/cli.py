@@ -20,6 +20,7 @@ from .commands.agents import (
     status_crew,
     switch_model,
     tell_crew,
+    validate_wait_target,
     wait_crew,
 )
 from .commands.launch import LaunchPlanError, launch, launch_plan
@@ -602,6 +603,8 @@ def main(argv=None):
             return 0
         if args.command == "memory" and args.memory_command == "prune":
             config.in_range(args.older_than, "--older-than", below=float("inf"))
+        if args.command == "wait":
+            validate_wait_target(args)
         # Crew protocol verbs resolve identity from CAPTAIN_* env, so any cwd works, and need
         # no pane: a sandboxed crew cannot reach the Herdr socket at all.
         as_crew = os.environ.get("CAPTAIN_ROLE") == "crew"

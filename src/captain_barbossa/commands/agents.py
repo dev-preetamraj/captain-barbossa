@@ -84,12 +84,17 @@ def bind_plugins(meta, record, provider, path, directory, managed=True):
     return plugins.bind(meta["plugins"], record, provider, path, directory, managed)
 
 
+def validate_wait_target(args) -> None:
+    fleet = getattr(args, "all", False)
+    if fleet and (args.name or args.ack):
+        raise CaptainError("wait --all takes no name or ack; acknowledge with wait NAME --ack ID.")
+    if not fleet and not args.name:
+        raise CaptainError("wait requires a crew name or --all.")
+
+
 def wait_crew(args, pane, project):
+    validate_wait_target(args)
     if getattr(args, "all", False):
-        if args.name or args.ack:
-            raise CaptainError(
-                "wait --all takes no name or ack; acknowledge with wait NAME --ack ID."
-            )
         current = read_session(project, args.session, pane)
         timeout = (
             config.number("crew", "wait_timeout", kind=int)
@@ -127,8 +132,6 @@ def wait_crew(args, pane, project):
             if not response["deliveries"]:
                 print("timeout: no pending deliveries")
         return
-    if not args.name:
-        raise CaptainError("wait requires a crew name or --all.")
     _, crew = Crew.for_args(args, pane, project)
     protocol.require_current(crew)
     timeout = (
