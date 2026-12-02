@@ -29,6 +29,8 @@ Native edit tools take literal filenames, so an edit to `note[1].txt` checks and
 
 Protocol verbs validate themselves; checks are for filesystem and work actions. Missing grants, revoked managed lifetimes, and paths outside a grant return explicit refusal codes.
 
+In shell commands, quoted or escaped punctuation is a literal argument. For example, `rg -F '>' README.md` needs only read access, while `rg x > README.md` needs permission to overwrite `README.md`.
+
 ## Preserve shared work
 
 - Use your launch checkout and keep simultaneous writers on disjoint files.

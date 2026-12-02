@@ -107,7 +107,7 @@ UNWRAPPED_SHELLS = {"sh", "bash", "zsh"}
 SEPARATORS = {"&&", "||", ";", "|", "|&"}
 WRITE_REDIRECTS = {">", ">>", ">|", "&>", "&>>"}
 FD_DUPS = {">&", "<&"}
-PUNCTUATION = set("();<>|&")
+SHELL_PARTS = re.compile(r"""'(?:[^']*)'|"(?:[^"\\]|\\.)*"|\\.|([();<>|&]+|\n)""", re.S)
 GLOB = set("*?[")
 NULL_DEVICE = "/dev/null"
 
@@ -518,7 +518,7 @@ def _decide_text(request, text):
         return _unsupported(request, text)
     # Only an AND chain guarantees that a later command sees a successful cd.
     if any(words[:1] == ["cd"] for words, _ in segments) and any(
-        token in SEPARATORS - {"&&"} for token in tokens
+        isinstance(token, _Operator) and token.value in SEPARATORS - {"&&"} for token in tokens
     ):
         return _unsupported(request, text)
     uses, cwd = [], request.cwd
@@ -550,15 +550,25 @@ def _decide_text(request, text):
     return _judge(request, uses)
 
 
-def _lex(text):
-    """Shell words and operators, or None if the text does not lex. `#` is never a comment:
-    shlex would start one mid-word, where the shell does not."""
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
-    lexer.whitespace_split, lexer.commenters = True, ""
+@dataclass(frozen=True, slots=True)
+class _Operator:
+    value: str
+
+
+def _lex(text: str) -> list[str | _Operator] | None:
+    """Identify unquoted operators before shlex removes quotes and escapes from words."""
+    tokens = []
+    start = 0
     try:
-        return list(lexer)
+        for part in SHELL_PARTS.finditer(text):
+            if part[1] is not None:
+                tokens.extend(shlex.split(text[start : part.start()]))
+                tokens.append(_Operator(part[1]))
+                start = part.end()
+        tokens.extend(shlex.split(text[start:]))
     except ValueError:
         return None
+    return tokens
 
 
 TRUNCATING = {">", ">|", "&>", ">&"}
@@ -593,28 +603,29 @@ def _unsupported(request, text):
 def _unlexed_writes(text):
     """Write destinations named in text the full lexer refused (plus "cd" when the directory
     may change), or None when even this loose split fails."""
-    lexer = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
-    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
-    try:
-        tokens = list(lexer)
-    except ValueError:
+    tokens = _lex(text)
+    if tokens is None:
         return None
     targets, command = [], []
-    for index, token in enumerate([*tokens, ";"]):
-        if token and set(token) <= PUNCTUATION | {"\n"}:
+    redirect_target = False
+    for index, token in enumerate([*tokens, _Operator(";")]):
+        if isinstance(token, _Operator):
+            token = token.value
+            redirect_target = token in WRITE_REDIRECTS | FD_DUPS | {"<"}
             following = tokens[index + 1] if index + 1 < len(tokens) else ""
+            following = following if isinstance(following, str) else ""
             if command and command[-1].isdigit() and token in WRITE_REDIRECTS | FD_DUPS:
                 command.pop()  # the fd of `2>`, not an operand
             if token in WRITE_REDIRECTS or (token == ">&" and not following.isdigit()):
-                if following and following != "-" and not set(following) <= PUNCTUATION:
+                if following and following != "-":
                     targets.append(following)
             if token not in WRITE_REDIRECTS | FD_DUPS | {"<"}:
                 targets.extend(_command_writes(command))
                 command = []
             continue
-        if index and tokens[index - 1] in WRITE_REDIRECTS | FD_DUPS | {"<"}:
-            continue
-        command.append(token)
+        if not redirect_target:
+            command.append(token)
+        redirect_target = False
     return targets
 
 
@@ -661,9 +672,10 @@ def _segments(tokens):
     while index < len(tokens):
         token = tokens[index]
         index += 1
-        if not token or not set(token) <= PUNCTUATION:  # '' is an empty word
+        if isinstance(token, str):
             words.append(token)
             continue
+        token = token.value
         if token in SEPARATORS:
             if not words and not redirects:
                 return None
@@ -674,7 +686,7 @@ def _segments(tokens):
             return None
         target = tokens[index]
         index += 1
-        if set(target) <= PUNCTUATION:
+        if isinstance(target, _Operator) or not target:
             return None
         # shlex splits `2>&1` into 2, >&, 1, so a bare fd number before an operator is its fd.
         if words and words[-1].isdigit():

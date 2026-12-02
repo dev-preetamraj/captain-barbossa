@@ -187,6 +187,15 @@ class EffectClassTests(unittest.TestCase):
         self.assertEqual(shell(heredoc).code, "unsupported-syntax")
         self.assertEqual(shell("echo $X > /dev/null", actions=()).code, "unsupported-syntax")
 
+    def test_quoted_shell_operators_are_arguments_in_both_lexers(self):
+        for literal in ("'>'", '"<"', r"\>", "'|'"):
+            with self.subTest(literal=literal):
+                self.assertEqual(shell(f"rg -F {literal} README.md", actions=()).code, "granted")
+                self.assertEqual(shell(f"rg -F {literal} README.md $X").code, "unsupported-syntax")
+        for command in ("rg x > README.md", "rg -F '>' README.md $X > README.md", "rg x > '>'"):
+            with self.subTest(command=command):
+                self.assertEqual(shell(command).code, "outside-grant")
+
     def test_unlexable_shell_mid_word_hash_hides_no_write_target(self):
         self.assertEqual(shell("echo $X x#; echo y > other.py").code, "outside-grant")
 
