@@ -101,13 +101,10 @@ class CodexTransportTests(unittest.TestCase):
         for method in (
             "item/commandExecution/requestApproval",
             "item/fileChange/requestApproval",
-            "unknown",
         ):
             events, _ = self.adapter.feed({"id": first["id"], "method": method, "params": {}})
             answer = self.adapter.respond_permission(events[0], True, "allowed")
-            self.assertEqual(
-                answer[0]["result"]["decision"], "decline" if method == "unknown" else "accept"
-            )
+            self.assertEqual(answer[0]["result"]["decision"], "accept")
 
     def approval(self, method, request=0, **params):
         events, frames = self.adapter.feed(
@@ -147,7 +144,33 @@ class CodexTransportTests(unittest.TestCase):
                         with self.assertRaises(ProtocolError):
                             self.adapter.respond_permission(event, allow, "duplicate")
 
-    def test_unknown_approval_kind_always_declines(self):
+    def test_unsupported_requests_return_method_specific_denials(self):
+        reason = "captain declined"
+        for method, expected in (
+            ("mcpServer/elicitation/request", {"action": "decline"}),
+            ("item/tool/requestUserInput", {"answers": {}}),
+            ("item/permissions/requestApproval", {"permissions": {}}),
+            ("item/tool/call", {"contentItems": [], "success": False}),
+            ("execCommandApproval", {"decision": {"denied": {"rejection": reason}}}),
+            ("applyPatchApproval", {"decision": {"denied": {"rejection": reason}}}),
+        ):
+            with self.subTest(method=method):
+                event = self.approval(method)
+                self.assertEqual(
+                    self.adapter.respond_permission(event, True, reason),
+                    [{"id": 0, "result": expected}],
+                )
+
+    def test_token_requests_return_rpc_errors(self):
+        for method in ("account/chatgptAuthTokens/refresh", "attestation/generate"):
+            with self.subTest(method=method):
+                event = self.approval(method)
+                (reply,) = self.adapter.respond_permission(event, True, "unsupported")
+                self.assertEqual(
+                    reply, {"id": 0, "error": {"code": -32000, "message": "unsupported"}}
+                )
+
+    def test_unknown_approval_kind_returns_method_not_found(self):
         for allow in (False, True):
             with self.subTest(allow=allow):
                 event = self.approval(
@@ -157,7 +180,7 @@ class CodexTransportTests(unittest.TestCase):
                 self.assertEqual(event.data["tool"], "unknown")
                 self.assertEqual(
                     self.adapter.respond_permission(event, allow, "policy verdict"),
-                    [{"id": 0, "result": {"decision": "decline"}}],
+                    [{"id": 0, "error": {"code": -32601, "message": "Method not found"}}],
                 )
 
     def test_available_decisions_never_supply_policy_verdict(self):
