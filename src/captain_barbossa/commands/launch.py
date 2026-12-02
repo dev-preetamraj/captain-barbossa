@@ -74,35 +74,35 @@ def close_session_panes(session_id, project):
             for crew in Crew.members(current._replace(meta=meta))
             if not crew.is_dismissed and (crew.record.get("pane") or crew.is_protocol)
         ]
-        with protocol.checkpoint(current.directory) as state:
-            for crew in live:
-                try:
-                    assignment = protocol.active(state, crew)
-                    if crew.record.get("worktree_id"):
-                        results.collect(
-                            current,
-                            crew.record["worktree_id"],
-                            assignment["paths"],
-                            assignment.get("report") or "",
-                        )
-                        reasons = []
-                    else:
-                        reasons = protocol.unlanded(project, assignment)
-                except CaptainError as exc:
-                    # A crew never assigned owns nothing; any other failure is unverified.
-                    unassigned = state["active"].get(crew.crew_id) is None
-                    reasons = [] if unassigned else [str(exc)]
-                if reasons:
-                    try:
-                        print(
-                            f"captain: kept {crew.display_name}'s pane open; its owned work "
-                            f"has not landed: {'; '.join(reasons)}. {protocol.UNSAVED_CAVEAT}",
-                            file=sys.stderr,
-                        )
-                    except OSError:  # the terminal went with the captain; keep closing
-                        pass
+        for crew in live:
+            try:
+                # A snapshot, so Git never runs under the lock every crew's hooks wait on.
+                assignment = protocol.snapshot(crew)
+                if crew.record.get("worktree_id"):
+                    results.collect(
+                        current,
+                        crew.record["worktree_id"],
+                        assignment["paths"],
+                        assignment.get("report") or "",
+                    )
+                    reasons = []
                 else:
-                    closing.append((crew.record.get("pane"), crew.record))
+                    reasons = protocol.unlanded(project, assignment)
+            except CaptainError as exc:
+                # A crew never assigned owns nothing; any other failure is unverified.
+                unassigned = protocol.active_assignment(crew) is None
+                reasons = [] if unassigned else [str(exc)]
+            if reasons:
+                try:
+                    print(
+                        f"captain: kept {crew.display_name}'s pane open; its owned work "
+                        f"has not landed: {'; '.join(reasons)}. {protocol.UNSAVED_CAVEAT}",
+                        file=sys.stderr,
+                    )
+                except OSError:  # the terminal went with the captain; keep closing
+                    pass
+            else:
+                closing.append((crew.record.get("pane"), crew.record))
         board = dashboard_pane(current)
         if board:
             closing.append((board, None))

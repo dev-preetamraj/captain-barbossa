@@ -356,6 +356,13 @@ def begin(
     return assignment
 
 
+def snapshot(crew):
+    """A copy of the crew's validated live assignment, for slow Git or Herdr reads that must
+    not hold the session lock every crew's hooks wait on."""
+    with checkpoint(crew.session.directory) as state:
+        return copy.deepcopy(active(state, crew))
+
+
 def notice(assignment, status, summary):
     assignment["notices"].append({"status": status, "summary": summary})
 
