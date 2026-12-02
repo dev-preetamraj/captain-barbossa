@@ -77,6 +77,7 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 | `--agent claude\|codex\|pi\|grok` | Override crew provider |
 | `--model MODEL` | Tier, model ID, or alias; default crew tier `cheap` |
 | `--profile NAME` | Apply an explicit settings preset |
+| `--dry-run [--json]` | Print the agent, model, checkout and placement a recruit would use, then exit; a real recruit resolves again |
 | `--checkout auto\|shared\|worktree` | Choose checkout mode; isolation ships disabled |
 | `--owns PATH` | Repeatable ownership declaration |
 | `--allow ACTION` | Repeatable work grant |

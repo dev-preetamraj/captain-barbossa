@@ -176,6 +176,13 @@ def parser(*, plan=False):
         "([crew] model when omitted, so routine work never silently lands on an expensive "
         "default)",
     )
+    crew.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the agent, model, checkout and placement this recruit would use, and exit; "
+        "a real recruit resolves again, because slots and ownership can change",
+    )
+    crew.add_argument("--json", action="store_true", help="print the --dry-run result as JSON")
     wait = commands.add_parser("wait", help="wait for a crew notification")
     wait.add_argument("name", nargs="?", help="crew name or ID (case-insensitive)")
     wait.add_argument(

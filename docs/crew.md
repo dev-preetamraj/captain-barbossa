@@ -89,6 +89,28 @@ grants. Explicit flags win; omitted profile keys keep normal defaults. There is
 no implicit default profile. `--foreground` overrides background execution.
 Recruitment saves effective choices and their sources in the crew record.
 
+### Previewing a recruit
+
+`captain crew --task TEXT --dry-run [--json] [other flags]` resolves the agent,
+model, execution, checkout and placement from flags, profile and settings, prints
+each with its source, and exits. It reserves no name, writes no roster or assignment
+and opens no pane; it only reads the session and the Herdr layout.
+A real recruit resolves again, because slots and ownership can change in between.
+
+```text
+Dry run: nothing reserved, written or opened. A real recruit resolves again.
+  agent       codex         (--agent)
+  model       gpt-5.6-luna  ([crew] model = 'cheap' from defaults.toml)
+  execution   foreground    (existing foreground default)
+  checkout    shared        ([crew] checkout: isolation disabled)
+  placement   pane          ([crew] placement from defaults.toml)
+  direction   vertical      (automatic placement)
+  split_pane  w1:p1         (automatic placement)
+```
+
+With `--json` the same data is one object: `{"dry_run": true, "effective": {...},
+"sources": {...}}`. `--json` is refused without `--dry-run`.
+
 ## Foreground transport
 
 `[crew] transport = "protocol"` is the shipped default for Codex and pi. Codex
@@ -528,6 +550,7 @@ native sandbox enabled; these commands are not broad native allow rules.
 | `--owns PATH`, `--allow ACTION` | Repeatable ownership and grants |
 | `--agent`, `--model` | Override provider and tier or model |
 | `--profile NAME` | Apply an explicit recruitment preset |
+| `--dry-run [--json]` | Print the resolved choices and their sources, then exit without recruiting |
 | `--background`, `--foreground` | Mutually exclusive execution choices |
 | `--checkout auto\|shared\|worktree` | Checkout choice; default `auto` |
 | `--placement`, `--p` | `pane`, `tab`, or `auto` |
