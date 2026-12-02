@@ -1183,8 +1183,11 @@ def create_crew(args, pane, project):
                 raise
             # No native task was delivered, so release ownership but retain the failure record.
             with protocol.checkpoint(current.directory) as state:
-                failed = protocol.active(state, crew)
-                failed.update(state="done", report=f"Recruitment failed before launch: {exc}")
+                protocol.close_unreported(
+                    protocol.active(state, crew),
+                    "failed",
+                    f"[recruit-failed] Recruitment failed before launch: {exc}",
+                )
             crew.record.update(status="dismissed", startup_error=str(exc))
             write_json(current.meta_path, meta)
             raise
@@ -1288,8 +1291,11 @@ def create_crew(args, pane, project):
             write_json(current.meta_path, meta)
             if not record.get("pane"):
                 with protocol.checkpoint(current.directory) as state:
-                    failed = protocol.active(state, crew)
-                    failed.update(state="done", report=f"Recruitment failed before launch: {exc}")
+                    protocol.close_unreported(
+                        protocol.active(state, crew),
+                        "failed",
+                        f"[recruit-failed] Recruitment failed before launch: {exc}",
+                    )
                 record.update(status="dismissed", startup_error=str(exc))
                 write_json(current.meta_path, meta)
                 raise

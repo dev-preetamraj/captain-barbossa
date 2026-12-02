@@ -216,7 +216,7 @@ pane went.
 
 The captain's own pane is the user's terminal, so it stays. The exit watcher attempts to retire the session's crew and close its dashboard. Crew with unlanded owned work are retained rather than silently closed; managed writers whose shutdown is unconfirmed remain `cleanup_pending`.
 
-Once a crew is confirmed stopped, unread mail is marked `bounced`, unfinished work is closed with the report `Crew stopped at captain exit.`, and the crew is marked `dismissed`. Isolated checkout results are collected before retirement. This cleanup is not a successful task report.
+Once a crew is confirmed stopped, unread mail is marked `bounced`, unfinished work is closed with an error notice and the outcome `cancelled` (report `[captain-exit] Crew stopped at captain exit before reporting.`), and the crew is marked `dismissed`. Isolated checkout results are collected before retirement. This cleanup is not a successful task report.
 
 `captain` execs the native CLI over itself, so there is no exit hook to hang this on. It
 forks a watcher first (`launch.close_panes_on_exit`), which polls `getppid()` once a

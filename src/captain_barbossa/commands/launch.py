@@ -133,7 +133,11 @@ def close_session_panes(session_id, project):
                 with protocol.checkpoint(current.directory) as state:
                     assignment = state["assignments"].get(state["active"].get(crew.crew_id))
                     if assignment and assignment["state"] != "done":
-                        assignment.update(state="done", report="Crew stopped at captain exit.")
+                        protocol.close_unreported(
+                            assignment,
+                            "cancelled",
+                            "[captain-exit] Crew stopped at captain exit before reporting.",
+                        )
                 # Recorded as the pane goes: a resumed --session must not find ghost crew
                 # holding slots no pane backs any more.
                 record["status"] = "dismissed"

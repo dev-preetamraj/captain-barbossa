@@ -64,7 +64,7 @@ Acknowledging final `done` returns `idle` with the text equivalent “done ackno
 
 Pane transport can emit `needs_attention` with a sampled screen when Herdr reports a blocked agent or landed mail has not started a turn within 60 seconds. Repeated evidence of the same block does not produce repeated notices. Inspect the pane rather than typing approval keys into it.
 
-A pane confirmed gone after work started produces `[crew-gone]`; an unreadable status is not proof it is gone. Protocol transport uses owner and native protocol evidence instead of treating the viewer pane as the writer. Background failures, timeouts, cancellation, and lost owners produce error outcomes, not successful reports.
+A pane confirmed gone after work started produces `[crew-gone]`; an unreadable status is not proof it is gone. Protocol transport uses owner and native protocol evidence instead of treating the viewer pane as the writer. Background failures, timeouts, cancellation, and lost owners produce error outcomes, not successful reports; so do a recruitment that fails before launch (`failed`) and a crew stopped at captain exit (`cancelled`), and `recover` lists each with its outcome.
 
 ### Automatic watches in a pi captain
 
