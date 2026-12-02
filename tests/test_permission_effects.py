@@ -581,6 +581,51 @@ class ProviderPayloadTests(SessionCase):
         self.send({"hook_event_name": "Stop", "session_id": "s"})
         self.assertEqual(created(), (str(self.project / "src" / "lazy.py"),))
 
+    def test_a_created_file_edited_in_place_is_no_longer_trusted_as_created(self):
+        self.provider("claude")
+        (self.project / "src").mkdir()
+        new = self.project / "src" / "new.py"
+
+        def claude(hook, call, tool, inputs):
+            event = {"hook_event_name": hook, "session_id": "s", "tool_use_id": call}
+            return self.send(
+                {**event, "cwd": str(self.project), "tool_name": tool, "tool_input": inputs}
+            )
+
+        def created():
+            return events.trusted_created(protocol.active_assignment(self.crew))
+
+        write = {"file_path": "src/new.py", "content": "x"}
+        claude("PreToolUse", "t1", "Write", write)
+        new.write_text("x\n")
+        claude("PostToolUse", "t1", "Write", write)
+        self.assertEqual(created(), (str(new),))
+        inode = new.stat().st_ino
+        with new.open("a") as handle:
+            handle.write("the user's edit\n")
+        self.assertEqual(new.stat().st_ino, inode)
+        self.assertEqual(created(), ())
+        _, event = claude("PreToolUse", "t2", "Bash", {"command": "rm src/new.py"})
+        self.assertEqual(event["approval"]["code"], "flagged-loss")
+        claude("PreToolUse", "t3", "Write", write)
+        claude("PostToolUse", "t3", "Write", write)
+        self.assertEqual(created(), ())
+        new.unlink()
+        claude("PreToolUse", "t4", "Write", write)
+        new.write_text("x\n")
+        claude("PostToolUse", "t4", "Write", write)
+        self.assertEqual(created(), (str(new),))
+        status = new.stat()
+        os.utime(new, ns=(status.st_atime_ns, status.st_mtime_ns + 10**9))
+        self.assertEqual(created(), ())
+
+    def test_a_created_receipt_without_size_and_mtime_is_not_trusted(self):
+        path = self.project / "old.py"
+        path.write_text("x\n")
+        status = path.stat()
+        legacy = {"created": {str(path): [status.st_dev, status.st_ino]}}
+        self.assertEqual(events.trusted_created(legacy), ())
+
     def test_an_edit_only_writer_builds_and_tests_with_no_prompt(self):
         captain = shlex.join([sys.executable, "-m", "captain_barbossa", "memory", "add"])
         (self.project / "Makefile").write_text("test:\n\t@echo ok\n")

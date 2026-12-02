@@ -361,12 +361,15 @@ def consume_grant(directory, assignment_id, request):
 
 
 def file_identity(path):
-    """[device, inode] of a regular file, or None: a replaced file gets a new identity."""
+    """[device, inode, size, mtime_ns] of a regular file, or None: a replaced or edited file
+    gets a new identity, so a receipt never vouches for content the crew did not write."""
     try:
         status = os.lstat(path)
     except OSError:
         return None
-    return [status.st_dev, status.st_ino] if stat.S_ISREG(status.st_mode) else None
+    if not stat.S_ISREG(status.st_mode):
+        return None
+    return [status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns]
 
 
 def trusted_created(assignment):
