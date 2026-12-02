@@ -30,6 +30,7 @@ from ..native.approval import (
     Decision,
     Request,
     Verdict,
+    assigned,
     command_text,
     decide,
     denied,
@@ -471,6 +472,7 @@ def claim_decision(events_path, current, record, assignment_id, request):
             paths = owned_paths(root, request.paths)
         except CaptainError:
             return Decision("flagged-boundary")
+        paths = [path for path in paths if not assigned(request, str(root.resolve() / path))]
         # A claimed path is not assigned: replacing its uncommitted work is flagged (decide).
         proposed = replace(
             request,

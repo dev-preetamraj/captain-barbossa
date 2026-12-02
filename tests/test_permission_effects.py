@@ -425,6 +425,23 @@ class ProviderPayloadTests(SessionCase):
         _, event = self.codex("PreToolUse", "apply_patch", {"command": "not a patch"})
         self.assertEqual(event["approval"]["code"], "unparsed")
 
+    def test_a_mixed_patch_does_not_demote_an_assigned_file_to_a_claim(self):
+        state = store.read_json(self.current.directory / "protocol.json")
+        state["assignments"][state["active"]["jack"]]["actions"].append("delete")
+        store.write_json(self.current.directory / "protocol.json", state)
+        (self.project / "src").mkdir()
+        (self.project / "src" / "a.py").write_text("x\n")
+        mixed = (
+            "*** Begin Patch\n*** Update File: src/a.py\n@@\n-x\n+y\n"
+            "*** Add File: notes.md\n+n\n*** End Patch\n"
+        )
+        _, event = self.codex("PreToolUse", "apply_patch", {"command": mixed})
+        self.assertEqual(event["approval"]["code"], "granted")
+        self.assertEqual(protocol.active_assignment(self.crew)["claimed"], ["notes.md"])
+        delete = "*** Begin Patch\n*** Delete File: src/a.py\n*** End Patch\n"
+        _, event = self.codex("PreToolUse", "apply_patch", {"command": delete})
+        self.assertEqual(event["approval"]["code"], "granted")
+
     def test_codex_session_start_and_stop_keep_their_own_handling(self):
         with patch.object(events, "permission_decision") as permission:
             output, _ = self.send({"hook_event_name": "Stop", "session_id": "s"})
