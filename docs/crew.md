@@ -478,6 +478,7 @@ unlanded work is still refused unless `--confirm-unlanded` is given.
 `captain dismiss NAME --force` dismisses a crew with no done report, unacknowledged notifications or unlanded work.
 The captain uses it only when the user explicitly says to dismiss without a report.
 Unread mail is still bounced, the assignment closes as "Dismissed without a report (--force).", and worktree retirement and result safety are unchanged.
+Revoking a launch during guard startup prevents the native crew command from starting.
 A managed writer is released once its exit receipt confirms shutdown, or once its owner is confirmed dead with its managed process group gone (e.g. after a Herdr restart).
 On Linux, an unreadable process record leaves descendant evidence unverified and retains the isolated worktree.
 Until then the crew stays `cleanup_pending` and `dismiss` can be retried.

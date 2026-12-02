@@ -149,6 +149,25 @@ class InteractiveLifetimeTests(SessionCase):
         self.assertEqual(native[3:], [True, True, True, "hello", "will"])
         self.assertEqual(lifetime.read(self.session, ref)["state"], "exited")
 
+    def test_revocation_while_guard_starts_prevents_native_launch(self):
+        ref = self.prepare([sys.executable, "-c", "open('started', 'w').close()"])
+        with lifetime.claim(self.session, ref) as job:
+            drain = job._drain
+
+            def revoke_when_ready():
+                drain()
+                if job._ready:
+                    lifetime.revoke(self.session, ref)
+
+            with (
+                patch.object(job, "_drain", revoke_when_ready),
+                self.assertRaisesRegex(CaptainError, "revoked"),
+            ):
+                job.start(detached=True)
+            self.assertIsNone(lifetime.read(self.session, ref)["group"])
+        self.assertTrue(job._reaped)
+        self.assertFalse((self.project / "started").exists())
+
     def test_failed_spawn_retains_unknown(self):
         ref = self.prepare()
         with patch.object(lifetime.subprocess, "Popen", side_effect=OSError("spawn failed")):
@@ -296,6 +315,7 @@ class InteractiveLifetimeTests(SessionCase):
         with lifetime.claim(self.session, ref) as job:
             job._guard = Mock(pid=987654)
             job._guard.wait.return_value = -signal.SIGKILL
+            job._started = True
             job.native_returncode = 0
             events = []
 
