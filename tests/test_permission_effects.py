@@ -77,6 +77,85 @@ class EffectClassTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(shell(command, actions=("edit", "commit")).code, code)
 
+    def test_git_apply_check_accepts_patch_options_without_enabling_writes(self):
+        for options in (
+            "--no-pager apply --check",
+            "apply --check -p1",
+            "apply -p1 --check",
+            "apply -C12 --check --recount",
+            "apply --whitespace=error -w --check",
+            "apply --check --ignore-whitespace",
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(shell(f"git {options} fix.patch", actions=()).code, "granted")
+        for option in ("--apply", "--3way", "--index", "-p1x", "-C"):
+            with self.subTest(option=option):
+                self.assertEqual(
+                    shell(f"git --no-pager apply --stat {option} fix.patch").code, "flagged-loss"
+                )
+
+    def test_git_add_scopes_update_and_all_to_explicit_paths(self):
+        for args, expected in (
+            ("-u -- src/a.py", "granted"),
+            ("-u src/a.py", "granted"),
+            ("-A -- src/a.py", "granted"),
+            ("--update src/a.py other.py", "outside-grant"),
+            ("--all", "outside-grant"),
+            ("-u", "outside-grant"),
+            ("-A --patch src/a.py", "unknown-command"),
+            ("-u -- -A", "outside-grant"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    shell(f"git add {args}", owned=("src/a.py",), actions=("commit",)).code,
+                    expected,
+                )
+
+    def test_git_clean_requires_an_unconsumed_dry_run_flag(self):
+        for args in ("-n", "-nd", "-qdnX", "--dry-run -- src", "-e cache -n"):
+            with self.subTest(args=args):
+                self.assertEqual(shell(f"git clean {args}", actions=()).code, "granted")
+        for args in (
+            "-d",
+            "-ndf",
+            "-fin",
+            "--dry-run --interactive",
+            "-n --force",
+            "-e -n",
+            "-en",
+            "-- -n",
+            "-n --no-dry-run",
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(shell(f"git clean {args}").code, "flagged-loss")
+
+    def test_git_ref_queries_accept_only_their_own_arguments(self):
+        for sub in ("branch", "tag"):
+            for args in (
+                "--contains HEAD",
+                "--no-contains=HEAD",
+                "--merged",
+                "--no-merged HEAD",
+                "--points-at HEAD",
+                "--sort refname --format='%(refname)' --color=never",
+                "--contains --merged --color",
+            ):
+                with self.subTest(sub=sub, args=args):
+                    self.assertEqual(shell(f"git {sub} {args}", actions=()).code, "granted")
+            for args in (
+                "--contains HEAD extra",
+                "--merged -d old",
+                "--no-merged -D old",
+                "--points-at HEAD -m old new",
+                "--format=x -f old",
+                "--color newref",
+                "--sort",
+                "--sort=refname newref",
+                "--points-at",
+            ):
+                with self.subTest(sub=sub, args=args):
+                    self.assertEqual(shell(f"git {sub} {args}").code, "flagged-history")
+
     def test_risky_git_stays_flagged_alone_or_after_cd(self):
         for command, code in (
             ("git checkout -- f", "flagged-loss"),
@@ -186,6 +265,15 @@ class EffectClassTests(unittest.TestCase):
         heredoc = "python3 - <<'EOF'\nif a > b: print(a)\nEOF"
         self.assertEqual(shell(heredoc).code, "unsupported-syntax")
         self.assertEqual(shell("echo $X > /dev/null", actions=()).code, "unsupported-syntax")
+
+    def test_quoted_shell_operators_are_arguments_in_both_lexers(self):
+        for literal in ("'>'", '"<"', r"\>", "'|'"):
+            with self.subTest(literal=literal):
+                self.assertEqual(shell(f"rg -F {literal} README.md", actions=()).code, "granted")
+                self.assertEqual(shell(f"rg -F {literal} README.md $X").code, "unsupported-syntax")
+        for command in ("rg x > README.md", "rg -F '>' README.md $X > README.md", "rg x > '>'"):
+            with self.subTest(command=command):
+                self.assertEqual(shell(command).code, "outside-grant")
 
     def test_unlexable_shell_mid_word_hash_hides_no_write_target(self):
         self.assertEqual(shell("echo $X x#; echo y > other.py").code, "outside-grant")
@@ -400,6 +488,27 @@ class ProviderPayloadTests(SessionCase):
         _, event = self.codex("PreToolUse", "Bash", {"command": ["git", "status"]})
         self.assertEqual(event["approval"]["code"], "granted")
 
+    def test_native_edits_judge_and_claim_literal_paths(self):
+        self.provider("claude")
+        for folder in ("src", "notes"):
+            (self.project / folder).mkdir()
+            for name in ("note1.txt", "note[1].txt"):
+                (self.project / folder / name).touch()
+        with protocol.checkpoint(self.current.directory) as state:
+            state["assignments"][state["active"]["jack"]]["paths"] = ["src/note[1].txt"]
+        for tool, path in (("Write", "src/note[1].txt"), ("Edit", "notes/note[1].txt")):
+            with self.subTest(tool=tool):
+                _, event = self.send(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "cwd": str(self.project),
+                        "tool_name": tool,
+                        "tool_input": {"file_path": path},
+                    }
+                )
+                self.assertEqual(event["approval"]["code"], "granted")
+        self.assertEqual(protocol.active_assignment(self.crew)["claimed"], ["notes/note[1].txt"])
+
     def test_codex_apply_patch_paths_are_judged_and_claimed(self):
         # core/src/tools/handlers/apply_patch.rs:370-374: the raw patch is tool_input.command.
         patch_text = (
@@ -459,6 +568,28 @@ class ProviderPayloadTests(SessionCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             events.append_event([str(path), json.dumps(event)])
         self.assertEqual(output.getvalue(), "")
+
+    def test_claude_gates_monitor_commands_and_denies_powershell(self):
+        self.provider("claude")
+        event = {"hook_event_name": "PreToolUse", "cwd": str(self.project)}
+        for tool, inputs, expected in (
+            ("Monitor", {"command": "git status"}, "granted"),
+            ("Monitor", {"command": "git push --force origin main"}, "flagged-history"),
+            ("Monitor", {"id": "task"}, None),
+            ("PowerShell", {"command": "Get-Location"}, "unsupported-powershell"),
+        ):
+            with self.subTest(tool=tool, inputs=inputs):
+                output, logged = self.send({**event, "tool_name": tool, "tool_input": inputs})
+                self.assertEqual(logged.get("approval", {}).get("code"), expected)
+                if expected is None:
+                    self.assertEqual(output, {})
+                else:
+                    decision = output["hookSpecificOutput"]
+                    self.assertEqual(
+                        decision["permissionDecision"], "allow" if expected == "granted" else "deny"
+                    )
+                    if tool == "PowerShell":
+                        self.assertIn("use Bash", decision["permissionDecisionReason"])
 
     def test_a_claude_captain_keeps_its_native_permission_prompt(self):
         self.current.meta["captain_provider"] = "claude"
