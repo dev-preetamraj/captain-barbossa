@@ -302,10 +302,11 @@ def claude_settings(hook, crew, add_dirs=()):
     return settings
 
 
-def codex_hook(event, hook):
+def codex_hook(event, hook, version=None):
     """One Codex hook declaration; trust hashes this literal text, so it is the same for
     every launch of one Codex version."""
-    block = ',onFailure="block"' if event in GATE_EVENTS and codex_blocks_on_hook_failure() else ""
+    gated = event in GATE_EVENTS and codex_blocks_on_hook_failure(version)
+    block = ',onFailure="block"' if gated else ""
     return [
         "-c",
         f'hooks.{event}=[{{hooks=[{{type="command",command='
@@ -335,9 +336,9 @@ def protocol_options(provider, instructions, events, add_dirs=(), extra=(), *, v
     args = ["-c", codex_instruction_arg(instructions)]
     args += ["-c", "features.hooks=true"]
     for event in ("SessionStart", "Stop", "PreToolUse"):
-        args += codex_hook(event, hook)
+        args += codex_hook(event, hook, version)
     if codex_post_tool_hooks(version):
-        args += codex_hook("PostToolUse", hook)
+        args += codex_hook("PostToolUse", hook, version)
     if add_dirs:
         args += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps(list(add_dirs))]
     return {"args": [*args, *extra], "approval": "on-request", "sandbox": "workspace-write"}
@@ -372,7 +373,7 @@ def native_args(provider, instructions, model=None, events=None, add_dirs=(), *,
             # Codex hashes the literal command for trust; bind identity from launch env.
             hook = [*hook[:-1], "--environment"]
             flags.extend(["-c", "notify=" + json.dumps(hook)])
-            flags.extend(codex_hook("SessionStart", hook))
+            flags.extend(codex_hook("SessionStart", hook, version))
         if crew:
             # The update screen is no composer: it would hold the crew's first prompt.
             flags.extend(["-c", "check_for_update_on_startup=false"])
@@ -380,9 +381,9 @@ def native_args(provider, instructions, model=None, events=None, add_dirs=(), *,
             # Invoke Python directly: a nested login shell can pollute the JSON stdout.
             flags.extend(["-c", "features.hooks=true"])
             for event in ("Stop", "PreToolUse", "PermissionRequest"):
-                flags.extend(codex_hook(event, hook))
+                flags.extend(codex_hook(event, hook, version))
             if codex_post_tool_hooks(version):
-                flags.extend(codex_hook("PostToolUse", hook))
+                flags.extend(codex_hook("PostToolUse", hook, version))
         # No approvals_reviewer: the hooks deny flagged effects and the sandbox holds the
         # rest. --add-dir makes owned outside directories writable; .git stays read-only.
         # (Below the hook floor these flags are all there is.)

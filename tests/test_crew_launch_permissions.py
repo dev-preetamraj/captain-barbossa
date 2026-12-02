@@ -115,6 +115,20 @@ class CrewLaunchPermissionTests(SessionCase):
                             "block" if gate and supported else None,
                         )
 
+    def test_protocol_codex_gate_hooks_follow_the_launch_version(self):
+        for banner, expected in (("codex-cli 0.172.0", None), ("codex-cli 0.173.0", "block")):
+            with (
+                self.subTest(banner=banner),
+                patch("captain_barbossa.native.models._codex_version", side_effect=AssertionError),
+            ):
+                args = instructions.protocol_options("codex", "x", "/tmp/j.jsonl", version=banner)
+                hooks = {}
+                for arg in args["args"]:
+                    if arg.startswith("hooks."):
+                        hooks.update(tomllib.loads(arg)["hooks"])
+                self.assertEqual(hooks["PreToolUse"][0]["hooks"][0].get("onFailure"), expected)
+                self.assertNotIn("onFailure", hooks["Stop"][0]["hooks"][0])
+
     def test_hook_failure_policy_floors_are_read_from_the_cli_version(self):
         for probe, banner, floor, expected in (
             (models.claude_blocks_on_hook_failure, "2.1.294 (Claude Code)\n", None, False),
@@ -123,7 +137,8 @@ class CrewLaunchPermissionTests(SessionCase):
             (models.codex_blocks_on_hook_failure, "codex-cli 0.173.0\n", None, True),
             (models.codex_blocks_on_hook_failure, "unknown", None, False),
         ):
-            probe.cache_clear()
+            models._codex_version.cache_clear()
+            models._claude_version.cache_clear()
             with (
                 self.subTest(probe=probe.__name__, banner=banner),
                 patch("captain_barbossa.native.models.runtime.executable", return_value="cli"),
@@ -132,7 +147,8 @@ class CrewLaunchPermissionTests(SessionCase):
                 run.return_value.stdout = banner
                 run.return_value.returncode = 0
                 self.assertEqual(probe(), expected)
-            probe.cache_clear()
+        models._codex_version.cache_clear()
+        models._claude_version.cache_clear()
 
     def test_python_command_pins_the_python3_sibling_spelling(self):
         with tempfile.TemporaryDirectory() as root:
