@@ -1,5 +1,6 @@
 """Native lifetime uses inherited terminal descriptors and direct-child waits."""
 
+import errno
 import json
 import os
 import select
@@ -10,6 +11,7 @@ import time
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from home_isolation import SessionCase
@@ -488,6 +490,32 @@ class InteractiveLifetimeTests(SessionCase):
         self.assertEqual(
             (receipt["escape_evidence"], receipt["escape_state"]), ("subreaper", "survived")
         )
+
+    def test_linux_unreadable_process_keeps_descendant_evidence_unverified(self):
+        proc = self.root / "proc"
+        stat = proc / "123" / "stat"
+        stat.parent.mkdir(parents=True)
+        ref = self.prepare()
+        with (
+            patch.object(lifetime, "_PROC", proc),
+            patch.object(lifetime, "_LINUX", True),
+            lifetime.claim(self.session, ref) as job,
+        ):
+            job._baseline = set()
+            for error, expected in (
+                (errno.ENOENT, "none-surviving"),
+                (errno.ESRCH, "none-surviving"),
+                (errno.EACCES, "unverified"),
+            ):
+                with (
+                    self.subTest(error=error),
+                    patch.object(Path, "read_text", side_effect=OSError(error, "stat unavailable")),
+                ):
+                    job._count_survivors()
+                    self.assertEqual(job._escape_state(), ("subreaper", expected))
+            stat.write_text("malformed")
+            job._count_survivors()
+            self.assertEqual(job._escape_state(), ("subreaper", "unverified"))
 
     def test_linux_receipt_reports_subreaped_survivors_or_unverified(self):
         for baseline, after, expected in (

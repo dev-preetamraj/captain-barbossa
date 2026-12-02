@@ -231,11 +231,13 @@ def _children(pid):
     children = {}
     for entry in _pids():
         try:
-            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
-        except (OSError, IndexError):
-            continue  # exited during the scan
-        if int(fields[1]) == pid:
-            children[int(entry.name)] = (fields[0], int(fields[2]))
+            stat = (entry / "stat").read_text()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        _, fields = stat.rsplit(")", 1)
+        state, parent, group, *_ = fields.split()
+        if int(parent) == pid:
+            children[int(entry.name)] = (state, int(group))
     return children
 
 
