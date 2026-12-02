@@ -5,6 +5,8 @@ import hashlib
 import io
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -92,6 +94,35 @@ class MemoryRootTests(unittest.TestCase):
             text = migrated.read_text()
         self.assertIn("unittest", text)
         self.assertNotIn("Rust", text)
+
+    def test_interrupted_project_graph_migration_retries_from_legacy_bytes(self):
+        with self.clean_env(
+            CAPTAIN_TEMP_ROOT=str(self.root / "temp"), CAPTAIN_STATE_ROOT=str(self.root / "state")
+        ):
+            legacy = store.storage(self.project) / "graph.json"
+            durable = store.state_storage(self.project) / "graph.json"
+            store.write_json(legacy, {"fact": "長" * 4096})
+            script = """
+import errno, resource, signal, sys
+from pathlib import Path
+from captain_barbossa.foundation.sessions import migrate_project_graph
+
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (512, 512))
+try:
+    migrate_project_graph(Path(sys.argv[1]))
+except OSError as error:
+    if error.errno != errno.EFBIG:
+        raise
+else:
+    raise AssertionError("migration did not hit the file size limit")
+"""
+            subprocess.run([sys.executable, "-c", script, str(self.project)], check=True, timeout=5)
+            self.assertFalse(durable.exists())
+            self.assertEqual(list(durable.parent.iterdir()), [durable.parent / "graph.lock"])
+            sessions.migrate_project_graph(self.project)
+            self.assertEqual(durable.read_bytes(), legacy.read_bytes())
+            self.assertEqual(durable.stat().st_mode & 0o777, 0o600)
 
     def test_new_sessions_are_durable_and_legacy_temp_sessions_open_in_place(self):
         env = {
