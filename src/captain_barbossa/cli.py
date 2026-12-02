@@ -41,7 +41,7 @@ from .lifecycle import recovery
 from .lifecycle.retention import PRUNE_DAYS
 from .lifecycle.retirement import artifact_command
 from .memory import REPO_RELATIONS, RULEBOOK_FILES, memory
-from .native.models import PROVIDERS, TIER_NAMES, models_for, tiers_for
+from .native.models import PROVIDERS, TIER_NAMES, models_for, resolve_model
 from .workspace import dashboard
 from .workspace.layout import HERDR_DIRECTIONS
 from .workspace.onboarding import bootstrap
@@ -444,7 +444,6 @@ def print_models(args):
         print(f"{provider}:")
         try:
             entries = models_for(provider)
-            tiers = tiers_for(provider)
         except CaptainError as exc:
             print(f"  {exc}")
             continue
@@ -452,7 +451,16 @@ def print_models(args):
             f"{model} ({', '.join(aliases)})" if aliases else model for model, aliases in entries
         )
         print(f"  models: {listed}")
-        print(f"  tiers: {' '.join(f'{name}={tiers[name]}' for name in TIER_NAMES)}")
+        tiers, unresolved = {}, {}
+        for name in TIER_NAMES:
+            try:
+                tiers[name] = resolve_model(provider, name)
+            except CaptainError as exc:
+                tiers[name] = "unresolved"
+                unresolved[name] = str(exc)
+        print(f"  tiers: {' '.join(f'{name}={model}' for name, model in tiers.items())}")
+        for name, reason in unresolved.items():
+            print(f"  {name}: {reason}")
 
 
 def pump_mail(args, pane, project):

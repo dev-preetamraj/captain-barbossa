@@ -46,7 +46,8 @@ model = "strong"
 
 ## Reference
 
-`captain models [--agent claude|codex|pi|grok]` prints Captain's catalog and configured tiers. For pi it discovers the authenticated models on this machine.
+`captain models [--agent claude|codex|pi|grok]` prints Captain's catalog first, then each tier's model or an explanation if that tier is unresolved.
+For pi it discovers the authenticated models on this machine.
 
 ### Claude Code
 
@@ -108,6 +109,7 @@ not ranked from it. Instead, in order:
 A local model (`ollama/...`) therefore never becomes a tier unless you pin it. Run
 `captain models --agent pi` for the live list. A `[models.pi]` table in settings
 overrides any tier, using pi's `provider/model` IDs or an unambiguous short name.
+Each pinned tier can resolve independently, even when pi's catalog gives Captain too little information to infer the other tiers.
 
 ## See also
 

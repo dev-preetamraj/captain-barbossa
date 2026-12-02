@@ -135,7 +135,7 @@ class PiModelDiscoveryTests(unittest.TestCase):
         )
         which, run = fake_pi(local)
         with which, run:
-            with self.assertRaisesRegex(CaptainError, r"cheap, mid, strong under \[models\.pi\]"):
+            with self.assertRaisesRegex(CaptainError, r"Set cheap under \[models\.pi\]"):
                 models.resolve_model("pi", "cheap")
             self.assertEqual(models.resolve_model("pi", "ollama/qwen3:4b"), "ollama/qwen3:4b")
             with patch.object(
@@ -162,6 +162,20 @@ class PiModelDiscoveryTests(unittest.TestCase):
                     "strong": "xai/grok-4.7",
                 },
             )
+
+    def test_one_pinned_pi_tier_resolves_with_only_local_models(self):
+        which, run = fake_pi("acme  foo-1  128K  16K  no  no\n")
+        with (
+            which,
+            run,
+            patch.object(
+                config, "text", side_effect=lambda *names: "foo-1" if names[-1] == "cheap" else None
+            ) as setting,
+        ):
+            self.assertEqual(models.resolve_model("pi", "cheap"), "acme/foo-1")
+            setting.assert_called_once_with("models", "pi", "cheap")
+            with self.assertRaisesRegex(CaptainError, r"Set mid under \[models\.pi\]"):
+                models.resolve_model("pi", "mid")
 
     def test_unique_short_names_resolve_but_shared_ones_stay_ambiguous(self):
         which, run = fake_pi()
