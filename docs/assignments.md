@@ -80,6 +80,7 @@ A pi captain uses nonblocking shell polls rather than blocking shell waits. Othe
 
 - Protocol crew receive mail through their managed owner's native bridge and delivery journal.
   The pi bridge counts UTF-8 bytes and rejects an individual command over 64 KiB, including framing, while keeping the crew connected.
+  Commands that arrive together each have their own 64 KiB allowance.
 - Pane-mode Claude receives bodies through native hooks. Its terminal doorbell carries a fixed wake line, not the message.
 - Other pane-mode providers receive the body on the first ring. A landed retry is content-free. `inbox` remains a manual re-read and receipt writer.
 

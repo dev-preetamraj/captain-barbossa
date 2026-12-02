@@ -102,6 +102,38 @@ class PiProtocolTransportTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_coalesced_mail_and_partial_frame_use_per_frame_limit(self):
+        probe = (
+            extension("/unused/socket", "x" * 64)
+            .replace(
+                "import { createConnection } from 'node:net';",
+                "const createConnection = () => socket;",
+            )
+            .replace("export default function(pi)", "function install(pi)")
+        )
+        probe += r"""
+const handlers = {}, listeners = {}, accepted = [];
+let closed = false;
+const socket = {
+  on: (name, fn) => { listeners[name] = fn; },
+  write: () => {}, destroy: () => { closed = true; },
+};
+install({on: (name, fn) => { handlers[name] = fn; }, sendUserMessage: s => accepted.push(s)});
+handlers.session_start({}, {sessionManager: {getSessionId: () => 'id'}, abort: () => {}});
+const frame = id => JSON.stringify({op:'send', id, data:{text:'x'.repeat(35000)}}) + '\n';
+listeners.data(Buffer.from('{"authenticated":true}\n' + frame('first') + frame('second').slice(0,-1)));
+listeners.data(Buffer.from('\n'));
+if (closed || accepted.length !== 2) throw new Error('coalesced mail lost');
+listeners.data(Buffer.alloc(65537, 32));
+if (!closed) throw new Error('oversize tail accepted');
+handlers.session_shutdown();
+"""
+        result = subprocess.run(
+            ["node", "--input-type=module"], input=probe, text=True, capture_output=True, timeout=5
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
     def test_abort_requires_confirmed_settlement(self):
         source = extension("/unused/socket", "x" * 64)
         probe = source.replace(
