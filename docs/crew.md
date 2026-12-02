@@ -313,8 +313,9 @@ writes Codex's trust store. Below the floor, or with untrusted hooks, Codex fall
 to its native prompts and sandbox flags. pi's managed extension pipes a Claude-shaped
 PreToolUse to the same hook command and blocks the call on a deny, staying
 prompt-free; it fails closed, so a missing hook, timeout, non-zero exit or invalid
-output blocks the call with a reason. pi extension tools outside the tool map pass
-(a known gap). Grok has no hooks: its auto mode is the only gate, a documented gap.
+output blocks the call with a reason. Foreground pi crew launch with `--no-mcp` and
+`--exclude-tools 'mcp__*'`, so the user's MCP servers never connect; pi extension tools
+outside the tool map pass (a known gap). Grok has no hooks: its auto mode is the only gate, a documented gap.
 Owned paths authorize overwrite, since the captain assigned them. Temp is shared
 scratch across crew (a known ceiling). Hook and captain commands are written with the
 `python3` sibling of the interpreter, since Codex trust hashes the literal command.

@@ -42,6 +42,8 @@ MODELS = {
 # pi is absent above on purpose: it is provider-agnostic, so its catalog is whatever
 # the user has authenticated locally and is discovered by pi_models() instead.
 PROVIDERS = ("claude", "codex", "pi", "grok")
+# pi connects the user's MCP servers by default; their tools are outside any gate.
+PI_NO_MCP = ("--no-mcp", "--exclude-tools", "mcp__*")
 # The stop reasons pi reports for a turn the model actually finished.
 PI_SETTLED = ("stop", "end_turn")
 # No hook or notify mechanism, so crew state comes from Herdr's own agent status and the
@@ -326,9 +328,7 @@ def headless_argv(
     # pi 1.1 docs/cli.md: --tools keeps MCP tools, and extensions bring their own tools.
     isolation = [
         "--no-extensions",
-        "--no-mcp",
-        "--exclude-tools",
-        "mcp__*",
+        *PI_NO_MCP,
         "--no-skills",
         "--no-prompt-templates",
         "--no-approve",

@@ -9,6 +9,7 @@ from ..foundation.sessions import session_name
 from .eventlog import DELIVERY_HOOKS
 from .models import (
     HOOK_DELIVERED,
+    PI_NO_MCP,
     claude_blocks_on_hook_failure,
     codex_blocks_on_hook_failure,
     codex_stop_hooks,
@@ -369,6 +370,7 @@ def native_args(provider, instructions, model=None, events=None, add_dirs=()):
     elif provider == "pi":
         # Pi has no native hook flag; its managed extension handles crew hooks.
         flags = ["--append-system-prompt", instructions]
+        flags += PI_NO_MCP if crew else []
     elif provider == "grok":
         # Grok uses Claude-compatible hooks but no --settings flag and we avoid
         # writing user config; pane-fallback wait like pi.
