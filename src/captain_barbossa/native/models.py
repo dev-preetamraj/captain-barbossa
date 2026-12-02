@@ -67,8 +67,12 @@ GEMINI_TIERS = {"flash-lite": "cheap", "flash": "mid", "pro": "strong"}
 GEMINI_ID = re.compile(r"gemini-(\d+(?:\.\d+)*)-(.+)")
 
 
-def _cli_at_least(binary, pattern, floor):
-    """True when `binary --version` matches `pattern` (three groups) at or above `floor`."""
+CODEX_VERSION = r"codex-cli (\d+)\.(\d+)\.(\d+)\s*"
+CLAUDE_VERSION = r"(\d+)\.(\d+)\.(\d+) \(Claude Code\)\s*"
+
+
+def _cli_version(binary, pattern) -> tuple[int, ...]:
+    """`binary --version` parsed by `pattern` (three groups); empty when unknown."""
     try:
         result = runtime.subprocess.run(
             [runtime.executable(binary), "--version"],
@@ -77,31 +81,49 @@ def _cli_at_least(binary, pattern, floor):
             timeout=5,
         )
     except (CaptainError, *runtime.HERDR_ERRORS):
-        return False
-    match = re.fullmatch(pattern, result.stdout)
-    return bool(result.returncode == 0 and match and tuple(map(int, match.groups())) >= floor)
+        return ()
+    return _parse_version(pattern, result.stdout) if result.returncode == 0 else ()
 
 
-CODEX_VERSION = r"codex-cli (\d+)\.(\d+)\.(\d+)\s*"
-CLAUDE_VERSION = r"(\d+)\.(\d+)\.(\d+) \(Claude Code\)\s*"
+def _parse_version(pattern, banner: str) -> tuple[int, ...]:
+    match = re.fullmatch(pattern, banner)
+    return tuple(map(int, match.groups())) if match else ()
 
 
 @lru_cache(maxsize=1)
-def codex_stop_hooks():
+def _codex_version() -> tuple[int, ...]:
+    return _cli_version("codex", CODEX_VERSION)
+
+
+@lru_cache(maxsize=1)
+def _claude_version() -> tuple[int, ...]:
+    return _cli_version("claude", CLAUDE_VERSION)
+
+
+def _codex_at_least(floor, version: str | None) -> bool:
+    return (
+        _codex_version() if version is None else _parse_version(CODEX_VERSION, version)
+    ) >= floor
+
+
+def codex_stop_hooks(version: str | None = None) -> bool:
     """Conservative floor verified against rust-v0.164.0 hooks/src/schema.rs."""
-    return _cli_at_least("codex", CODEX_VERSION, (0, 164, 0))
+    return _codex_at_least((0, 164, 0), version)
 
 
-@lru_cache(maxsize=1)
-def codex_blocks_on_hook_failure():
+def codex_post_tool_hooks(version: str | None = None) -> bool:
+    """Conservative floor verified for apply_patch's PostToolUse payload."""
+    return _codex_at_least((0, 172, 0), version)
+
+
+def codex_blocks_on_hook_failure(version: str | None = None) -> bool:
     """Codex supports a hook's `onFailure` from rust-v0.173.0."""
-    return _cli_at_least("codex", CODEX_VERSION, (0, 173, 0))
+    return _codex_at_least((0, 173, 0), version)
 
 
-@lru_cache(maxsize=1)
-def claude_blocks_on_hook_failure():
+def claude_blocks_on_hook_failure() -> bool:
     """Claude Code supports a hook's `onFailure` from 2.1.295."""
-    return _cli_at_least("claude", CLAUDE_VERSION, (2, 1, 295))
+    return _claude_version() >= (2, 1, 295)
 
 
 @lru_cache(maxsize=1)

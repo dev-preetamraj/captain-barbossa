@@ -10,6 +10,7 @@ APPROVAL_TOOLS = {
     "item/commandExecution/requestApproval": "Bash",
     "item/fileChange/requestApproval": "Edit",
 }
+CLIENT_MESSAGE_ID_VERSION = (0, 172, 0)
 UNREAD = "[mail-unread] the turn ended before the steered mail was read"
 
 
@@ -17,6 +18,9 @@ class Adapter:
     def __init__(self, launch):
         self.launch = launch
         self.options = launch.get("options") or {}
+        found = re.search(r"\d+\.\d+\.\d+", str(launch.get("version") or ""))
+        self.version = tuple(map(int, found.group().split("."))) if found else ()
+        self.client_message_ids = self.version >= CLIENT_MESSAGE_ID_VERSION
         if launch.get("endpoint"):
             self.connect = lambda deadline: Transport(launch["endpoint"], deadline)
         self.thread = None
@@ -34,8 +38,7 @@ class Adapter:
         self.cancellation = None
 
     def argv(self):
-        found = re.search(r"\d+\.\d+\.\d+", str(self.launch.get("version") or ""))
-        if not found or tuple(map(int, found.group().split("."))) < MIN_VERSION:
+        if self.version < MIN_VERSION:
             raise ProtocolError(
                 f"codex {self.launch.get('version')!r} is unsupported; protocol crew need "
                 f"{'.'.join(map(str, MIN_VERSION))} or newer."
@@ -65,7 +68,9 @@ class Adapter:
     def submit(self, command):
         if not self.thread or command.id in self.mail:
             raise ProtocolError("invalid submission state")
-        text = command.data["text"] + "\n[captain-mail:" + command.id + "]"
+        text = command.data["text"]
+        if not self.client_message_ids:
+            text += f"\n[captain-mail:{command.id}]"
         self.mail[command.id] = {
             "text": text,
             "turn": self.turn,
@@ -81,6 +86,8 @@ class Adapter:
     def _send(self, command):
         text = self.mail[command]["text"]
         params = {"threadId": self.thread, "input": [{"type": "text", "text": text}]}
+        if self.client_message_ids:
+            params["clientUserMessageId"] = command
         method = "turn/start"
         if self.turn:
             method = "turn/steer"
@@ -263,10 +270,17 @@ class Adapter:
         if method == "item/completed":
             item = params["item"]
             if item["type"] == "userMessage":
-                text = "".join(part["text"] for part in item["content"] if part["type"] == "text")
-                for mail in self.mail.values():
-                    if text == mail["text"]:
+                client_id = item.get("clientId")
+                if client_id is not None:
+                    if mail := self.mail.get(client_id):
                         mail["seen"].add(params["turnId"])
+                elif not self.client_message_ids:
+                    text = "".join(
+                        part["text"] for part in item["content"] if part["type"] == "text"
+                    )
+                    for mail in self.mail.values():
+                        if text == mail["text"]:
+                            mail["seen"].add(params["turnId"])
                 events.extend(self._receipts())
             elif item["type"] == "agentMessage" and isinstance(item.get("text"), str):
                 events.append(Event("text", data={"text": item["text"]}))

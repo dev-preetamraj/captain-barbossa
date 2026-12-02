@@ -47,18 +47,26 @@ class CrewLaunchPermissionTests(SessionCase):
                 captain = instructions.native_args("codex", "x", events="/tmp/captain.jsonl")
                 self.assertNotIn("check_for_update_on_startup=false", captain)
 
-    def test_codex_registers_four_identical_hooks_only_above_the_floor(self):
-        with patch("captain_barbossa.native.instructions.codex_stop_hooks", return_value=True):
-            hooks = codex_hooks(
-                instructions.native_args("codex", "x", events="/tmp/jack-first.jsonl")
-            )
-        self.assertEqual(set(hooks), {"SessionStart", "Stop", "PreToolUse", "PermissionRequest"})
-        self.assertEqual(len(set(hooks.values())), 1)
-        with patch("captain_barbossa.native.instructions.codex_stop_hooks", return_value=False):
-            hooks = codex_hooks(
-                instructions.native_args("codex", "x", events="/tmp/jack-first.jsonl")
-            )
-        self.assertEqual(set(hooks), {"SessionStart"})
+    def test_codex_crew_hooks_share_the_same_command_at_each_version_floor(self):
+        gate = {"SessionStart", "Stop", "PreToolUse", "PermissionRequest"}
+        for version, expected in (
+            ((0, 163, 9), {"SessionStart"}),
+            ((0, 171, 9), gate),
+            ((0, 172, 0), gate | {"PostToolUse"}),
+        ):
+            with (
+                self.subTest(version=version),
+                patch("captain_barbossa.native.models._codex_version", return_value=version),
+            ):
+                hooks = codex_hooks(
+                    instructions.native_args("codex", "x", events="/tmp/jack-first.jsonl")
+                )
+                self.assertEqual(set(hooks), expected)
+                self.assertEqual(len(set(hooks.values())), 1)
+                captain = codex_hooks(
+                    instructions.native_args("codex", "x", events="/tmp/captain.jsonl")
+                )
+                self.assertEqual(captain, {"SessionStart": hooks["SessionStart"]})
 
     def test_claude_crew_gate_hooks_block_on_failure_only_at_or_above_the_floor(self):
         for supported in (False, True):
@@ -152,6 +160,42 @@ class CrewLaunchPermissionTests(SessionCase):
 class PiHookTests(unittest.TestCase):
     def test_extension_without_a_hook_pipes_nothing(self):
         self.assertNotIn("spawnSync(HOOK", pi_history.extension("/r", "/e", "i1"))
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_pi_forwards_successful_and_failed_tool_results_with_their_call_ids(self):
+        with tempfile.TemporaryDirectory() as root:
+            events = Path(root) / "events.jsonl"
+            hook = [
+                sys.executable,
+                "-c",
+                f"import sys; open({str(events)!r}, 'a').write(sys.stdin.read() + '\\n')",
+            ]
+            source = pi_history.extension("/tmp/r", "/tmp/e.jsonl", "i1", hook=hook)
+            harness = (
+                source.replace("export default function", "const main = function")
+                + """
+const handlers = {};
+main({ on: (name, fn) => { handlers[name] = fn; } });
+const ctx = { cwd: '/w', sessionManager: { getSessionId: () => 's1' } };
+for (const [toolCallId, isError] of [['t1', false], ['t2', true]]) {
+  await handlers.tool_result({ toolName: 'write', toolCallId, isError }, ctx);
+}
+"""
+            )
+            subprocess.run(["node", "--input-type=module", "-e", harness], check=True, timeout=30)
+            self.assertEqual(
+                [json.loads(line) for line in events.read_text().splitlines()],
+                [
+                    {
+                        "hook_event_name": hook,
+                        "tool_use_id": call,
+                        "tool_name": "write",
+                        "session_id": "s1",
+                        "cwd": "/w",
+                    }
+                    for hook, call in (("PostToolUse", "t1"), ("PostToolUseFailure", "t2"))
+                ],
+            )
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_pi_blocks_only_on_a_deny_from_the_hook(self):

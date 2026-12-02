@@ -126,9 +126,10 @@ Key facts:
   checkout paths under the allocation and protocol locks. Crew reach the captain CLI
   through the gate, limited to the protocol verbs and the exact interpreter in their
   instructions. Codex crew (above the version floor in `native/models.py`) get
-  `check_for_update_on_startup=false` and four identical hooks (SessionStart, Stop,
-  PreToolUse, PermissionRequest), no `approvals_reviewer`. pi's managed extension pipes a
-  Claude-shaped PreToolUse to the same hook command and blocks on a deny. Grok has no hook:
+  `check_for_update_on_startup=false` and identical hook commands for SessionStart, Stop,
+  PreToolUse, PermissionRequest, and on 0.172.0+ PostToolUse, no `approvals_reviewer`.
+  pi's managed extension forwards the tool call and its result to the same hook command and blocks on a deny.
+  Grok has no hook:
   its auto mode is the whole gate, a documented gap.
   The pi extension fails closed (missing hook, timeout, non-zero exit or invalid output
   blocks); pi extension tools outside the tool map pass (known gap). Codex below the

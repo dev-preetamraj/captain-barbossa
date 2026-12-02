@@ -440,8 +440,8 @@ class ProviderPayloadTests(SessionCase):
         protocol.begin(self.crew, self.project, "edit src", ["src"], ["edit"])
         self.crew.events.parent.mkdir(parents=True, exist_ok=True)
 
-    def provider(self, name):
-        self.crew.record["provider"] = name
+    def provider(self, name, *, post_tool_hooks=False):
+        self.crew.record.update(provider=name, post_tool_hooks=post_tool_hooks)
         store.write_json(self.current.meta_path, self.current.meta)
 
     def send(self, event):
@@ -718,8 +718,10 @@ class ProviderPayloadTests(SessionCase):
         self.assertEqual(created(), ())
         _, event = claude("PreToolUse", "t4", {"command": "rm src/new.py"})
         self.assertEqual(event["approval"]["code"], "flagged-loss")
-        # Codex has no post-tool hook: its next event settles, and a missing file is dropped.
+
+    def test_legacy_codex_settles_creations_on_its_next_hook(self):
         self.provider("codex")
+        (self.project / "src").mkdir()
         add = {"command": "*** Begin Patch\n*** Add File: src/lazy.py\n+x\n*** End Patch\n"}
         self.codex("PreToolUse", "apply_patch", add)
         self.send({"hook_event_name": "Stop", "session_id": "s"})
@@ -727,7 +729,54 @@ class ProviderPayloadTests(SessionCase):
         self.codex("PreToolUse", "apply_patch", add)
         (self.project / "src" / "lazy.py").write_text("x\n")
         self.send({"hook_event_name": "Stop", "session_id": "s"})
-        self.assertEqual(created(), (str(self.project / "src" / "lazy.py"),))
+        self.assertEqual(
+            events.trusted_created(protocol.active_assignment(self.crew)),
+            (str(self.project / "src" / "lazy.py"),),
+        )
+
+    def test_codex_and_pi_credit_creations_only_on_matching_successful_tool_results(self):
+        (self.project / "src").mkdir()
+
+        def created():
+            return events.trusted_created(protocol.active_assignment(self.crew))
+
+        for provider in ("codex", "pi"):
+            with self.subTest(provider=provider):
+                self.provider(provider, post_tool_hooks=True)
+                path = self.project / "src" / f"{provider}.py"
+                relative = path.relative_to(self.project)
+                tool, inputs = (
+                    (
+                        "apply_patch",
+                        {
+                            "command": f"*** Begin Patch\n*** Add File: {relative}\n+x\n*** End Patch\n"
+                        },
+                    )
+                    if provider == "codex"
+                    else ("write", {"path": str(relative), "content": "x\n"})
+                )
+
+                def hook(kind, call):
+                    return self.codex(kind, tool, inputs, tool_use_id=f"{provider}-{call}")
+
+                hook("PreToolUse", "failed")
+                path.write_text("someone else's work\n")
+                self.send({"hook_event_name": "Stop", "session_id": "s"})
+                hook("PostToolUse", "unrelated")
+                self.assertEqual(created(), ())
+                pending = {"path": str(path), "call": f"{provider}-failed"}
+                self.assertIn(pending, protocol.active_assignment(self.crew)["creating"])
+                if provider == "pi":
+                    hook("PostToolUseFailure", "failed")
+                    self.assertNotIn(pending, protocol.active_assignment(self.crew)["creating"])
+                self.assertEqual(created(), ())
+                path.unlink()
+
+                hook("PreToolUse", "successful")
+                path.write_text("x\n")
+                hook("PostToolUse", "successful")
+                self.assertEqual(created(), (str(path),))
+                path.unlink()
 
     def test_a_created_file_edited_in_place_is_no_longer_trusted_as_created(self):
         self.provider("claude")

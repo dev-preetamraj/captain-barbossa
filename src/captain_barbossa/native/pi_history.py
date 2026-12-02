@@ -72,6 +72,12 @@ HOOK_BLOCK = """  const runHook = (event, ctx) => spawnSync(HOOK[0], HOOK.slice(
     }
     if (decision !== 'allow') return stop('invalid output');
   });
+  pi.on('tool_result', (event, ctx) => {
+    runHook({
+      hook_event_name: event.isError ? 'PostToolUseFailure' : 'PostToolUse',
+      tool_name: event.toolName, tool_use_id: event.toolCallId
+    }, ctx);
+  });
   pi.on('agent_before_settle', async (event, ctx) => {
     const run = runHook({ hook_event_name: 'Stop', stop_hook_active: stopHookActive }, ctx);
     if (run.error || run.status !== 0 || !run.stdout.trim()) return;
