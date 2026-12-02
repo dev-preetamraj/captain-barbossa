@@ -1530,7 +1530,9 @@ def recruit_stopped(crew):
     )
 
 
-def poll(crew, ack=None, modal=True):
+def poll(crew, ack=None, modal=True, fleet=False):
+    """One look at a crew. fleet: a failed pane read is an ackable error delivery, reported
+    again only after a successful read, since `wait --all` cannot report a raise just once."""
     drain(crew)
     # A protocol crew's pane is only a viewer: its evidence is the owner's, never Herdr's.
     paneless = crew.is_background or crew.is_protocol
@@ -1694,9 +1696,14 @@ def poll(crew, ack=None, modal=True):
                     status = None if held else "error"
                     summary = looked[1]
                 elif read_pane and looked[2] is not None:
-                    if isinstance(looked[2], Exception):
+                    # A raise here would also drop this poll's ack, so an acking wait reports it.
+                    if isinstance(looked[2], Exception) and not (fleet or acked):
                         raise looked[2]
-                    status, summary = "awaiting_approval", looked[2]
+                    status, summary = (
+                        ("error", str(looked[2]))
+                        if isinstance(looked[2], Exception)
+                        else ("awaiting_approval", looked[2])
+                    )
                 else:
                     status = None
                 if not attention and (status is None or status == native_status):
@@ -1760,7 +1767,7 @@ def wait_all(current, timeout):
             ):
                 continue
             try:
-                response = poll(crew, modal=modal)
+                response = poll(crew, modal=modal, fleet=True)
             except CaptainError as exc:
                 deliveries.append(result(crew, assignment, "error", str(exc)))
                 continue

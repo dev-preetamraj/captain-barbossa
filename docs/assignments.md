@@ -58,7 +58,7 @@ Notifications carry `status`, `delivery_id`, `crew`, `assignment_id`, and a summ
 
 Acknowledging final `done` returns `idle` with the text equivalent “done acknowledged; dismiss or hand off”. Waiting again on a fully acknowledged completed assignment fails. A timeout has no delivery ID and says nothing about completion.
 
-`wait --all` scans the fleet and returns a `deliveries` array in JSON. It never acknowledges; use a named wait for each ID. A fleet timeout returns an empty array. `--timeout 0` polls once.
+`wait --all` scans the fleet and returns a `deliveries` array in JSON. It never acknowledges; use a named wait for each ID. A crew whose pane cannot be read is an `error` delivery with an ID like any other; once acknowledged it is not reported again until a pane read succeeds. A fleet timeout returns an empty array. `--timeout 0` polls once.
 
 ### Blocked and dead crew
 
