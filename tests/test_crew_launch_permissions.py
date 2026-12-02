@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa.native import instructions, pi_history
+from captain_barbossa.native import instructions, models, pi_history
 from tests.home_isolation import SessionCase
 
 
@@ -59,6 +59,72 @@ class CrewLaunchPermissionTests(SessionCase):
                 instructions.native_args("codex", "x", events="/tmp/jack-first.jsonl")
             )
         self.assertEqual(set(hooks), {"SessionStart"})
+
+    def test_claude_crew_gate_hooks_block_on_failure_only_at_or_above_the_floor(self):
+        for supported in (False, True):
+            with (
+                self.subTest(supported=supported),
+                patch(
+                    "captain_barbossa.native.instructions.claude_blocks_on_hook_failure",
+                    return_value=supported,
+                ),
+            ):
+                args = instructions.native_args("claude", "x", events="/tmp/jack-first.jsonl")
+                hooks = json.loads(args[args.index("--settings") + 1])["hooks"]
+                commands = {e: h[0]["hooks"][0]["command"] for e, h in hooks.items()}
+                self.assertEqual(len(set(commands.values())), 1)
+                for event, entry in hooks.items():
+                    gate = event in ("PreToolUse", "PermissionRequest")
+                    self.assertEqual(
+                        entry[0]["hooks"][0].get("onFailure"),
+                        "block" if gate and supported else None,
+                    )
+                captain = instructions.native_args("claude", "x", events="/tmp/captain.jsonl")
+                hooks = json.loads(captain[captain.index("--settings") + 1])["hooks"]
+                self.assertNotIn("onFailure", json.dumps(hooks))
+
+    def test_codex_crew_gate_hooks_block_on_failure_only_at_or_above_the_floor(self):
+        for supported in (False, True):
+            with (
+                self.subTest(supported=supported),
+                patch("captain_barbossa.native.instructions.codex_stop_hooks", return_value=True),
+                patch(
+                    "captain_barbossa.native.instructions.codex_blocks_on_hook_failure",
+                    return_value=supported,
+                ),
+            ):
+                for args in (
+                    instructions.native_args("codex", "x", events="/tmp/jack-first.jsonl"),
+                    instructions.protocol_options("codex", "x", "/tmp/jack-first.jsonl")["args"],
+                ):
+                    for arg in args:
+                        if not arg.startswith("hooks."):
+                            continue
+                        ((event, entry),) = tomllib.loads(arg)["hooks"].items()
+                        gate = event in ("PreToolUse", "PermissionRequest")
+                        self.assertEqual(
+                            entry[0]["hooks"][0].get("onFailure"),
+                            "block" if gate and supported else None,
+                        )
+
+    def test_hook_failure_policy_floors_are_read_from_the_cli_version(self):
+        for probe, banner, floor, expected in (
+            (models.claude_blocks_on_hook_failure, "2.1.294 (Claude Code)\n", None, False),
+            (models.claude_blocks_on_hook_failure, "2.1.295 (Claude Code)\n", None, True),
+            (models.codex_blocks_on_hook_failure, "codex-cli 0.172.0\n", None, False),
+            (models.codex_blocks_on_hook_failure, "codex-cli 0.173.0\n", None, True),
+            (models.codex_blocks_on_hook_failure, "unknown", None, False),
+        ):
+            probe.cache_clear()
+            with (
+                self.subTest(probe=probe.__name__, banner=banner),
+                patch("captain_barbossa.native.models.runtime.executable", return_value="cli"),
+                patch("captain_barbossa.native.models.runtime.subprocess.run") as run,
+            ):
+                run.return_value.stdout = banner
+                run.return_value.returncode = 0
+                self.assertEqual(probe(), expected)
+            probe.cache_clear()
 
     def test_python_command_pins_the_python3_sibling_spelling(self):
         with tempfile.TemporaryDirectory() as root:

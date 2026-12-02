@@ -714,7 +714,13 @@ class InstructionTests(SessionCase):
         args = instruction_prompts.native_args("pi", "instructions", "opus", events="/tmp/events")
         self.assertEqual(args[:2], ["--append-system-prompt", "instructions"])
         self.assertNotIn("append_event", " ".join(args))
-        self.assertEqual(args[2:], models.native_model_args("pi", "opus"))
+        self.assertEqual(args[2:], [*models.PI_NO_MCP, *models.native_model_args("pi", "opus")])
+
+    def test_only_pi_crew_launch_without_mcp(self):
+        crew = instruction_prompts.native_args("pi", "x", events="/tmp/events/jack-first.jsonl")
+        self.assertEqual(crew[2:5], ["--no-mcp", "--exclude-tools", "mcp__*"])
+        captain = instruction_prompts.native_args("pi", "x", events="/tmp/events/captain.jsonl")
+        self.assertNotIn("--no-mcp", captain)
 
     def test_native_args_for_grok_append_instructions_and_ban_subagents(self):
         args = instruction_prompts.native_args(

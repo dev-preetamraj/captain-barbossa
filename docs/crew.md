@@ -300,6 +300,10 @@ captain grant Jack --command 'git push origin feature' --assignment <id>
 The grant is consumed on first exact match and never inherited by handoff.
 PermissionRequest is total for Claude and Codex: allow when granted, otherwise deny.
 Recruit-time `--allow` is unchanged. Reads pass wherever they point.
+Crew PreToolUse and PermissionRequest hooks are registered with `onFailure: block`
+on Claude Code 2.1.295+ and Codex 0.173.0+, so a hook that cannot start, crashes or
+times out blocks the tool. Older versions treat a hook failure as non-blocking and run
+the tool; Stop, SessionStart and mail-delivery hooks always fail open.
 
 With pane transport, Codex crew above the version floor (`native/models.py`) launch with
 `check_for_update_on_startup=false` and no `approvals_reviewer`, and register four
@@ -309,8 +313,9 @@ writes Codex's trust store. Below the floor, or with untrusted hooks, Codex fall
 to its native prompts and sandbox flags. pi's managed extension pipes a Claude-shaped
 PreToolUse to the same hook command and blocks the call on a deny, staying
 prompt-free; it fails closed, so a missing hook, timeout, non-zero exit or invalid
-output blocks the call with a reason. pi extension tools outside the tool map pass
-(a known gap). Grok has no hooks: its auto mode is the only gate, a documented gap.
+output blocks the call with a reason. Foreground pi crew launch with `--no-mcp` and
+`--exclude-tools 'mcp__*'`, so the user's MCP servers never connect; pi extension tools
+outside the tool map pass (a known gap). Grok has no hooks: its auto mode is the only gate, a documented gap.
 Owned paths authorize overwrite, since the captain assigned them. Temp is shared
 scratch across crew (a known ceiling). Hook and captain commands are written with the
 `python3` sibling of the interpreter, since Codex trust hashes the literal command.

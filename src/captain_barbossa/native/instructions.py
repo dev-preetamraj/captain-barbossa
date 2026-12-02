@@ -7,7 +7,14 @@ from pathlib import Path
 
 from ..foundation.sessions import session_name
 from .eventlog import DELIVERY_HOOKS
-from .models import HOOK_DELIVERED, codex_stop_hooks, native_model_args
+from .models import (
+    HOOK_DELIVERED,
+    PI_NO_MCP,
+    claude_blocks_on_hook_failure,
+    codex_blocks_on_hook_failure,
+    codex_stop_hooks,
+    native_model_args,
+)
 
 QUIET_PROMPT = (
     "You are a one-shot agent for Captain Barbossa: do the task and finish. Nobody is "
@@ -279,7 +286,12 @@ the work in the working tree and report the diff.
 CLAUDE_NO_ATTRIBUTION = json.dumps({"attribution": {"commit": "", "pr": "", "sessionUrl": False}})
 
 
+GATE_EVENTS = ("PreToolUse", "PermissionRequest")
+BLOCK = {"onFailure": "block"}
+
+
 def claude_settings(hook, crew, add_dirs=()):
+    """A crew's gate hooks block the tool when the hook cannot run, where supported."""
     settings = json.loads(CLAUDE_NO_ATTRIBUTION)
     if hook:
         settings["hooks"] = {
@@ -294,6 +306,9 @@ def claude_settings(hook, crew, add_dirs=()):
             settings["hooks"]["PreToolUse"] = settings["hooks"]["Stop"]
             settings["hooks"]["PostToolUse"] = settings["hooks"]["Stop"]
             settings["hooks"]["PostToolUseFailure"] = settings["hooks"]["Stop"]
+            if claude_blocks_on_hook_failure():
+                gated = [{"hooks": [{**settings["hooks"]["Stop"][0]["hooks"][0], **BLOCK}]}]
+                settings["hooks"].update(dict.fromkeys(GATE_EVENTS, gated))
     if add_dirs:
         # PreToolUse still gates every call; this only lifts the working-directory check.
         settings["permissions"] = {"additionalDirectories": list(add_dirs)}
@@ -301,11 +316,14 @@ def claude_settings(hook, crew, add_dirs=()):
 
 
 def codex_hook(event, hook):
-    """One Codex hook declaration; trust hashes this literal text, so it never varies."""
+    """One Codex hook declaration; trust hashes this literal text, so it is the same for
+    every launch of one Codex version."""
+    block = ',onFailure="block"' if event in GATE_EVENTS and codex_blocks_on_hook_failure() else ""
     return [
         "-c",
         f'hooks.{event}=[{{hooks=[{{type="command",command='
         + json.dumps(shlex.join(hook))
+        + block
         + "}]}]",
     ]
 
@@ -352,6 +370,7 @@ def native_args(provider, instructions, model=None, events=None, add_dirs=()):
     elif provider == "pi":
         # Pi has no native hook flag; its managed extension handles crew hooks.
         flags = ["--append-system-prompt", instructions]
+        flags += PI_NO_MCP if crew else []
     elif provider == "grok":
         # Grok uses Claude-compatible hooks but no --settings flag and we avoid
         # writing user config; pane-fallback wait like pi.

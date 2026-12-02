@@ -1316,7 +1316,7 @@ def _writable(request, cwd, value):
     return any(_inside(path, item) for item in owned) or _scratch(request, path)
 
 
-def _assigned(request, path):
+def assigned(request, path):
     """Inside a path the captain assigned, not one the crew auto-claimed."""
     project = posixpath.normpath(request.project)
     return any(
@@ -1409,7 +1409,7 @@ def _judge_deletes(request, cwd, deletes, overwrites=()):
             if match is None:
                 return "flagged-loss", ()
             path = _resolve(cwd, match)
-            if whole and (not os.path.isfile(path) or _assigned(request, path)):
+            if whole and (not os.path.isfile(path) or assigned(request, path)):
                 continue
             if not path or path == project or not _writable(request, cwd, match):
                 return ("flagged-boundary" if _escape(request, path) else "flagged-loss"), ()
