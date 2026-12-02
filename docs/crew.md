@@ -243,7 +243,9 @@ exact handoff ID. Stale assignment, incarnation, and question IDs are refused.
 
 `assign`, `tell`, and `answer` reach a crew as mail.
 Each writes the message to a durable file. Protocol transport relays it through
-its managed owner. With pane transport, Claude hooks deliver and receipt the body.
+its managed owner.
+Codex 0.172.0 and later receipt protocol mail by client message ID, so the model and TUI see the mail body without a tracking marker.
+With pane transport, Claude hooks deliver and receipt the body.
 For other pane-transport providers, the first ring carries the body plus a
 line to run `captain inbox NAME`; once that body lands, it counts as delivered even
 without an inbox read. Dismissal therefore keeps the report check.
