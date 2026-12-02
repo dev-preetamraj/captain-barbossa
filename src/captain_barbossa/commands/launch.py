@@ -271,7 +271,6 @@ def launch_plan(args, project):
 def launch(args, pane, project):
     if not sys.stdin.isatty():
         raise CaptainError("Launch captain from an interactive Herdr terminal.")
-    check_for_update()
     wanted = args.agent or config.text("captain", "agent")
     if wanted and wanted not in PROVIDERS:
         where = config.source("captain", "agent") or config.SETTINGS_PATH
@@ -314,4 +313,6 @@ def launch(args, pane, project):
         close_panes_on_exit(meta["id"], project)
     except OSError as exc:  # teardown must never cost the captain its launch
         print(f"captain: no exit teardown: {exc}", file=sys.stderr)
+    # On macOS the update check can start native threads during proxy discovery.
+    check_for_update()
     os.execvpe(binary, command, env)

@@ -318,6 +318,23 @@ class LaunchTeardownTests(SessionCase):
         self.enterContext(contextlib.chdir(self.project))
         self.current = sessions.session(self.project, self.pane, create=True)
 
+    def test_exit_watcher_starts_before_the_update_check(self):
+        args = SimpleNamespace(
+            agent="claude", session=self.current.meta["id"], prompt=None, no_dashboard=True
+        )
+        with (
+            patch.object(agents.runtime, "herdr", return_value={}),
+            patch.object(launch, "executable", return_value="/bin/claude"),
+            patch.object(launch, "close_panes_on_exit") as watcher,
+            patch.object(
+                launch, "check_for_update", side_effect=lambda: watcher.assert_called_once()
+            ) as check,
+            patch.object(agents.sys.stdin, "isatty", return_value=True),
+            patch.object(os, "execvpe"),
+        ):
+            launch.launch(args, self.pane, self.project)
+        check.assert_called_once()
+
     def test_a_watcher_that_cannot_fork_does_not_cost_the_launch(self):
         args = SimpleNamespace(
             agent="claude", session=self.current.meta["id"], prompt=None, no_dashboard=True
