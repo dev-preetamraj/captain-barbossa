@@ -15,7 +15,8 @@ MODELS = {
         ("claude-haiku-5-5", ("haiku",)),
         ("claude-sonnet-5-5", ("sonnet",)),
         ("claude-opus-5-5", ("opus",)),
-        ("claude-fable-5-1", ("fable",)),
+        ("claude-fable-5-1", ("fable-5.1",)),
+        ("claude-fable-5-2", ("fable", "fable-5.2")),
     ),
     # Keep explicit IDs for older builds; bare aliases follow the newest picker entries.
     "codex": (

@@ -58,7 +58,8 @@ Captain's known IDs and aliases:
 | `cheap` | `claude-haiku-5-5` | `haiku` |
 | `mid` | `claude-sonnet-5-5` | `sonnet` |
 | `strong` | `claude-opus-5-5` | `opus` |
-| (none) | `claude-fable-5-1` | `fable` |
+| (none) | `claude-fable-5-1` | `fable 5.1` |
+| (none) | `claude-fable-5-2` | `fable`, `fable 5.2` |
 
 ### Codex
 
