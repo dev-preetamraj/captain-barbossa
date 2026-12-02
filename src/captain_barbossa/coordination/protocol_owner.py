@@ -132,15 +132,22 @@ def decide(session, launch, event):
 def stop(session, base, timeout):
     """Revoke the launch, which a live owner obeys even before its handshake, and wait for
     it to shut its group down and let go of its lock; True once no holder remains."""
-    launch = read_launch(base)
-    if launch.get("pane_native"):
-        update_launch(base, owner_stop=True)
-    else:
-        lifetime.revoke(session, launch["lifetime_id"])
     deadline = time.monotonic() + timeout
-    while alive(base) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    return not alive(base)
+    launch = read_launch(base)
+    remaining = max(0, deadline - time.monotonic())
+    try:
+        if launch.get("pane_native"):
+            update_launch(base, owner_stop=True, timeout=remaining)
+        else:
+            lifetime.revoke(session, launch["lifetime_id"], timeout=remaining)
+    except store.LockTimeout:
+        return False
+    while alive(base):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.1, remaining))
+    return True
 
 
 def prepare(session, crew_record, launch, env):

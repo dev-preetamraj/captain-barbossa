@@ -123,8 +123,8 @@ def write_launch(base, record):
     return record
 
 
-def update_launch(base, **changes):
-    with store.lock(paths(base)["launch_update_lock"]):
+def update_launch(base, *, timeout=None, **changes):
+    with store.lock(paths(base)["launch_update_lock"], timeout=timeout):
         return write_launch(base, {**read_launch(base), **changes})
 
 

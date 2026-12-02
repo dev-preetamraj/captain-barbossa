@@ -844,10 +844,10 @@ def run(session_directory, ref):
                 signal.signal(signum, handler)
 
 
-def revoke(session, ref):
+def revoke(session, ref, *, timeout=None):
     """Irreversible, including when launch or terminal closure failed."""
     session = _session(session)
-    with store.lock(_path(session, ref, ".lock")):
+    with store.lock(_path(session, ref, ".lock"), timeout=timeout):
         record = read(session, ref)
         record["revoked"] = True
         _write(session, ref, record)

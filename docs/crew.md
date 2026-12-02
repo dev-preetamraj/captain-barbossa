@@ -483,6 +483,7 @@ Revoking a launch during guard startup prevents the native crew command from sta
 A managed writer is released once its exit receipt confirms shutdown, or once its owner is confirmed dead with its managed process group gone (e.g. after a Herdr restart).
 On Linux, an unreadable process record leaves descendant evidence unverified and retains the isolated worktree.
 Until then the crew stays `cleanup_pending` and `dismiss` can be retried.
+The protocol owner stop timeout includes time spent waiting for the launch or revocation lock.
 A real done report is kept; otherwise the assignment closes as "Dismissed after Herdr workspace disappeared."
 
 ## Editing guardrails

@@ -63,6 +63,18 @@ class OwnerLifetimeTests(SessionCase):
     def ref(self, base):
         return protocol_state.read_launch(base)["lifetime_id"]
 
+    def test_stop_budget_includes_revocation_and_launch_update_locks(self):
+        base = fake_protocol.prepare(self.session, self.crew)
+        lifetime_lock = lifetime._path(self.session, self.ref(base), ".lock")
+        launch_lock = protocol_state.paths(base)["launch_update_lock"]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for pane_native, lock in ((False, lifetime_lock), (True, launch_lock)):
+                with self.subTest(pane_native=pane_native):
+                    protocol_state.update_launch(base, pane_native=pane_native)
+                    with store.lock(lock):
+                        stopped = pool.submit(protocol_owner.stop, self.session, base, 0.05)
+                        self.assertFalse(stopped.result(timeout=0.5))
+
     def test_concurrent_launch_updates_preserve_stop_and_owner_fields(self):
         base = fake_protocol.prepare(self.session, self.crew)
         owner_read = threading.Event()

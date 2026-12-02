@@ -192,6 +192,10 @@ def write_json(path, data):
     write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
+class LockTimeout(CaptainError):
+    pass
+
+
 OWNER_LOCK_TIMEOUT = 0.5
 
 
@@ -209,7 +213,8 @@ def lock(path, timeout=None):
                 fcntl.flock(file, fcntl.LOCK_EX | (0 if deadline is None else fcntl.LOCK_NB))
                 break
             except BlockingIOError as exc:
-                if time.monotonic() >= deadline:
-                    raise CaptainError(f"[lock-timeout] {path} stayed locked.") from exc
-                time.sleep(0.05)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise LockTimeout(f"[lock-timeout] {path} stayed locked.") from exc
+                time.sleep(min(0.05, remaining))
         yield
