@@ -591,6 +591,9 @@ def main(argv=None):
         if args.command == "status":
             status_crew(args, None, active_project())
             return 0
+        if args.command == "dashboard" and args.once:
+            print(dashboard.render(read_session(active_project(), args.session)))
+            return 0
         if args.command == "memory" and args.memory_command in ("show", "path"):
             memory(args, None, active_project())
             return 0
@@ -630,10 +633,7 @@ def main(argv=None):
             current = read_session(project, args.session, pane)
             do.run(args, current.directory, project, current.meta)
         elif args.command == "dashboard":
-            if args.once:
-                print(dashboard.render(read_session(project, args.session, pane)))
-            else:
-                dashboard.run_dashboard(args, pane, project)
+            dashboard.run_dashboard(args, pane, project)
         elif args.command == "dismiss":
             dismiss_crew(args, pane, project)
         elif args.command == "relayout":

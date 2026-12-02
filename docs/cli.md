@@ -134,7 +134,7 @@ Actions are `read`, `search`, `edit`, `test`, `build`, `format`, `commit`, `vers
 | --- | --- |
 | `dashboard [--interval SECONDS] [--once] [--refresh-prices]` | Print or refresh the usage table |
 | `--interval SECONDS` | Override `[dashboard] interval`, shipped as `2.0` |
-| `--once` | Print one frame and exit |
+| `--once` | Print one frame and exit, including outside Herdr |
 | `--refresh-prices` | Explicitly refresh the price cache in the background |
 
 ### Plugins
