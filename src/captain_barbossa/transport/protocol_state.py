@@ -234,7 +234,7 @@ def command_states(base):
 def alive(base):
     """Whether a recruiter or the owner holds this launch: flocks, never PIDs or clocks."""
     files = paths(base)
-    for name in ("owner_lock", "launch_lock"):
+    for name in ("launch_lock", "owner_lock"):
         if files[name].exists():
             try:
                 with store.lock(files[name], timeout=0):

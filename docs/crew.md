@@ -145,6 +145,7 @@ Lifecycle:
    20 seconds after the intent, or for an assignment already closed, withdraws too.
    That clock only expires stale intent; whether a recruiter or owner is alive is
    always decided by its lock, never by time or a PID.
+   Even with an unreadable run record, a held recruiter or owner lock keeps the assignment active.
 3. The owner runs the provider's read-only headless argv (quiet's gate plus pi's
    isolation flags in the README) under a guard process that leads its own process
    group, with stdout capped at 8 MiB and stderr at 64 KiB, until the CLI exits,

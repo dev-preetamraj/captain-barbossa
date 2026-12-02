@@ -3,6 +3,7 @@ journal, refuse unknown schemas and read liveness from flocks alone."""
 
 import errno
 import os
+from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
 
 from home_isolation import SessionCase
@@ -124,6 +125,26 @@ class CommandRecordTests(SessionCase):
         self.assertLessEqual(len(path.read_bytes()), 200)
         self.assertEqual(lines[-1], "line 099")
         self.assertTrue(all(line.startswith("line ") and len(line) == 8 for line in lines))
+
+    def test_status_stays_live_during_recruiter_to_owner_handoff(self):
+        lock = store.lock
+        owner = self.files["owner_lock"]
+        owner.touch()
+        with ExitStack() as recruiter, ExitStack() as successor:
+            recruiter.enter_context(lock(self.files["launch_lock"]))
+
+            @contextmanager
+            def handoff_after_probe(path, timeout):
+                try:
+                    with lock(path, timeout):
+                        yield
+                finally:
+                    if path == owner:
+                        successor.enter_context(lock(owner))
+                        recruiter.close()
+
+            with patch.object(store, "lock", handoff_after_probe):
+                self.assertEqual(protocol_state.status(self.base), "ready")
 
     def test_liveness_comes_from_held_flocks(self):
         self.assertEqual(protocol_state.status(self.base), "lost")

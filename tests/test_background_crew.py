@@ -143,6 +143,18 @@ class BackgroundCrewTests(SessionCase):
         self.assertEqual(protocol.wait(crew, 0)["summary"], "slow path is X")
         self.herdr.assert_not_called()
 
+    def test_unreadable_run_record_preserves_held_owner_assignment(self):
+        self.native(SAY)
+        with patch.object(background, "start"):
+            self.recruit()
+        crew = self.crew()
+        files = background_state.paths(background_state.stem(crew))
+        files["record"].write_text("{")
+        with store.lock(files["lock"]):
+            self.assertIsNone(protocol.wait(crew, 0)["delivery_id"])
+            self.assertEqual(self.assignment(crew)["state"], "working")
+        self.assertIn("[background-lost]", protocol.wait(crew, 0)["summary"])
+
     def test_poll_immediately_after_begin_keeps_the_live_recruiter(self):
         self.native(SAY)
         begin = protocol.begin

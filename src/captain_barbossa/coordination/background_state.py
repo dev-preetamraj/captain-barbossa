@@ -63,14 +63,14 @@ def alive(crew):
     try:
         record = read_json(files["record"])
     except CaptainError:
-        # Preparation publishes the assignment before writing the run record.
-        if files["launch"].exists():
-            with held(files["launch"]) as free:
-                return not free
-        return False
-    if record["state"] not in ("launching", "running"):
-        return False
-    for name in ("launch", "lock") if record["state"] == "launching" else ("lock",):
+        names = ("launch", "lock")
+    else:
+        if record["state"] not in ("launching", "running"):
+            return False
+        names = ("launch", "lock") if record["state"] == "launching" else ("lock",)
+    for name in names:
+        if not files[name].exists():
+            continue
         with held(files[name]) as free:
             if not free:
                 return True
