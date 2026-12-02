@@ -642,7 +642,7 @@ Read the affected pane before retrying or approving anything.
 | `captain recover` | JSON recovery digest (user preferences, title, reports, memory, assignments) with explicit omission counts; no acknowledgements. Launch, `--resume` and `--session` already inject it; use after compaction |
 | `captain model NAME cheap\|mid\|strong\|<model>` | Switch a running crew's model |
 | `captain models [--agent claude\|codex\|pi\|grok]` | List model IDs, aliases, and tier resolutions |
-| `captain tell NAME MESSAGE [--assignment ID]` | Append a follow-up to an active assignment |
+| `captain tell NAME MESSAGE --assignment ID` | Append a follow-up to an active assignment |
 | `captain inbox NAME` | Print a crew's queued mail oldest first and write the read receipt |
 | `captain assign NAME --task TEXT --handoff ID [--owns PATH] [--allow ACTION] [--verify TARGET]` | Start the next assignment after acknowledged completion |
 | `captain ask NAME QUESTION [--assignment ID]` | Record one pending question; ID may default for newly launched crew |

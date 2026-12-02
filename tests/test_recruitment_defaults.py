@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from captain_barbossa import cli
 from captain_barbossa.foundation import config, runtime
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.foundation.sessions import Session
@@ -60,6 +61,15 @@ class RecruitmentDefaultsTests(unittest.TestCase):
         self.assertEqual(config.defaults()["crew"]["agent"], "")
         self.assertEqual(config.defaults()["crew"]["placement"], "auto")
         self.assertIn('# placement = "auto"', config.template())
+
+    def test_crew_help_describes_agent_and_split_defaults(self):
+        with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):
+            cli.main(["crew", "--help"])
+        help_text = " ".join(output.getvalue().split())
+        self.assertIn("defaults to [crew] agent, then the captain's CLI", help_text)
+        self.assertIn("Prompts in a terminal if neither is set", help_text)
+        self.assertIn("pane split direction (automatic when omitted", help_text)
+        self.assertIn("defaults to auto for the next layout slot", help_text)
 
     def test_settings_beat_captain_json_and_flags_beat_settings(self):
         self.settings = {"crew": {"agent": "claude", "model": "mid", "placement": "tab"}}

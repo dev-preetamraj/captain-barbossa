@@ -77,7 +77,7 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 | Command or option | Purpose |
 | --- | --- |
 | `crew [NAME] --task TEXT` | Recruit a named or automatically named crew |
-| `--agent claude\|codex\|pi\|grok` | Override crew provider |
+| `--agent claude\|codex\|pi\|grok` | Override `[crew] agent` or the captain's CLI |
 | `--model MODEL` | Tier, model ID, or alias; default crew tier `cheap` |
 | `--profile NAME` | Apply an explicit settings preset |
 | `--checkout auto\|shared\|worktree` | Choose checkout mode; isolation ships disabled |
@@ -88,8 +88,10 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 | `--background` | One read-only turn without a pane; Codex or pi |
 | `--foreground` | Override background profile execution; exclusive with `--background` |
 | `--placement pane\|tab\|auto`, `--p pane\|tab\|auto` | Override automatic placement |
-| `--direction vertical\|horizontal\|auto` | Split direction |
-| `--split-pane ID_OR_AUTO` | Select the split target |
+| `--direction vertical\|horizontal\|auto` | Split direction, automatic by default |
+| `--split-pane ID_OR_AUTO` | Split target, automatic by default |
+
+When neither `[crew] agent` nor the captain's CLI provides an agent, a terminal prompt asks for one.
 
 ### Crew controls and results
 

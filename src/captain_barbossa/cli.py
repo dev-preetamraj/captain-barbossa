@@ -135,7 +135,8 @@ def parser(*, plan=False):
         "--agent",
         dest="crew_agent",
         choices=PROVIDERS,
-        help="crew CLI (asks when omitted)",
+        help="crew CLI (defaults to [crew] agent, then the captain's CLI). "
+        "Prompts in a terminal if neither is set.",
     )
     crew.add_argument("--task", required=True)
     crew.add_argument("--profile", help="recruitment preset from [profiles.NAME] settings")
@@ -164,12 +165,11 @@ def parser(*, plan=False):
     crew.add_argument(
         "--direction",
         choices=(*HERDR_DIRECTIONS, "auto"),
-        help="pane split direction chosen by the user, or auto (asks when omitted)",
+        help="pane split direction (automatic when omitted or set to auto)",
     )
     crew.add_argument(
         "--split-pane",
-        help="pane ID anywhere in the workspace to split, or auto to pick pane and direction "
-        "from the current tab's layout (asks when omitted)",
+        help="pane ID anywhere in the workspace to split (defaults to auto for the next layout slot)",
     )
     crew.add_argument(
         "--model",
