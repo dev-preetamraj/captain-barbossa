@@ -36,6 +36,11 @@ SAY = "printf '%s\\n' " + " ".join(f"'{json.dumps(event)}'" for event in REPORT)
 class BackgroundCrewTests(SessionCase):
     def setUp(self):
         super().setUp()
+        (self.project / ".captain").mkdir()
+        store.write_text(
+            self.project / ".captain" / "settings.toml",
+            "[lifetime]\nterminate_timeout = 0.2\npoll_interval = 0.02\n",
+        )
         self.enterContext(patch.dict(os.environ, HERDR))
         self.directory, self.meta = sessions.session(self.project, self.pane, create=True)
         self.herdr = self.enterContext(patch.object(runtime, "herdr"))

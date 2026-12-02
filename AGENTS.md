@@ -28,7 +28,7 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     sessions.py     session dirs, Session, crew naming
     store.py        state and temp roots, storage and socket dirs, atomic JSON read/write, locks
   transport/      layer 1
-    claude_protocol.py Claude stream-json adapter (retained, unused)
+    claude_protocol.py Claude stream-json adapter (retained; no launch path selects it)
     codex_protocol.py  Codex app-server RPC adapter, thread/turn state and approvals
     pi_protocol.py     private socket bridge and adapter for pi's native TUI
     protocol_state.py  protocol launch records, command queue, journal, snapshots and liveness
