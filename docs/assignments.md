@@ -100,7 +100,7 @@ The second check lets the turn settle, so explicit `done` remains required.
 captain tell Jack "Also document the edge case" --assignment <assignment-id>
 ```
 
-`tell` appends to the active assignment without replacing task, ownership, or grants. Repeating its last message text is refused. Use `answer` for a question, not `tell`.
+`tell` appends to the active assignment without replacing task, ownership, or grants. Repeating the text of an earlier follow-up on the same assignment is refused with `[duplicate-message]`, naming the earlier message and its state; a `tell` interrupted before its mail was written completes on retry. Use `answer` for a question, not `tell`.
 
 After a completed report and all notifications are acknowledged:
 

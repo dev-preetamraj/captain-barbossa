@@ -1304,6 +1304,7 @@ def deliver(
     with checkpoint(crew.session.directory) as state:
         assignment = active(state, crew, assignment_id)
         kind = "assignment" if initial else "answer" if question_id else "followup"
+        derived = message_id is None
         # Legacy callers have no retry token; derive one scoped to this exact request.
         message_id = (
             message_id
@@ -1318,6 +1319,12 @@ def deliver(
                 for key, value in (("text", text), ("kind", kind), ("question_id", question_id))
             ):
                 raise CaptainError("[message-id-conflict] Message ID has different content.")
+            # A follow-up has no request to retry, so the same text again is a mistake.
+            if derived and kind == "followup" and message["delivery"] != "prepared":
+                raise CaptainError(
+                    f"[duplicate-message] This text was already sent as {message_id} "
+                    f"({message['delivery']}); reword it to send it again."
+                )
         else:
             if assignment["state"] == "done" and not question_id:
                 raise CaptainError("Assignment is done; use assign with an explicit handoff.")
