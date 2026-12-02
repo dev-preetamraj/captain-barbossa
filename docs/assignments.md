@@ -58,13 +58,13 @@ Notifications carry `status`, `delivery_id`, `crew`, `assignment_id`, and a summ
 
 Acknowledging final `done` returns `idle` with the text equivalent “done acknowledged; dismiss or hand off”. Waiting again on a fully acknowledged completed assignment fails. A timeout has no delivery ID and says nothing about completion.
 
-`wait --all` scans the fleet and returns a `deliveries` array in JSON. It never acknowledges; use a named wait for each ID. A fleet timeout returns an empty array. `--timeout 0` polls once.
+`wait --all` scans the fleet and returns a `deliveries` array in JSON. It never acknowledges; use a named wait for each ID. A crew whose pane cannot be read is an `error` delivery with an ID like any other; once acknowledged it is not reported again until a pane read succeeds. A fleet timeout returns an empty array. `--timeout 0` polls once.
 
 ### Blocked and dead crew
 
 Pane transport can emit `needs_attention` with a sampled screen when Herdr reports a blocked agent or landed mail has not started a turn within 60 seconds. Repeated evidence of the same block does not produce repeated notices. Inspect the pane rather than typing approval keys into it.
 
-A pane confirmed gone after work started produces `[crew-gone]`; an unreadable status is not proof it is gone. Protocol transport uses owner and native protocol evidence instead of treating the viewer pane as the writer. Background failures, timeouts, cancellation, and lost owners produce error outcomes, not successful reports.
+A pane confirmed gone after work started produces `[crew-gone]`; an unreadable status is not proof it is gone. Protocol transport uses owner and native protocol evidence instead of treating the viewer pane as the writer. Background failures, timeouts, cancellation, and lost owners produce error outcomes, not successful reports; so do a recruitment that fails before launch (`failed`) and a crew stopped at captain exit (`cancelled`), and `recover` lists each with its outcome.
 
 ### Automatic watches in a pi captain
 
@@ -91,7 +91,8 @@ A pi captain uses nonblocking shell polls rather than blocking shell waits. Othe
 captain inbox Jack
 ```
 
-Busy panes hold mail until a turn boundary. Pane doorbells respect startup grace, approval prompts, drafts, and unreadable composers. A hold does not authorize typing over a human draft, however old it becomes. Held or bounced delivery is surfaced rather than treated as successful work.
+Claude crew receive mail through their own hooks; one hook delivery carries the oldest whole messages that fit under Claude Code's context limit (about 9,000 rendered characters), and the rest arrive with the next hook.
+Busy panes hold mail until a turn boundary. Pane doorbells respect startup grace, approval prompts, drafts, and unreadable composers. A hold does not authorize typing over a human draft, however old it becomes. Held or bounced delivery is surfaced rather than treated as successful work. Only unread mail bounces: a failed doorbell retry for mail the crew already read keeps its receipt and is reported once as `[crew-gone]`.
 
 Claude Stop hooks, and trusted supported pane-mode Codex hooks, block unfinished assignments with no pending question and unread mail.
 Recursive Stop calls and hook errors fail open.
@@ -104,7 +105,7 @@ The second check lets the turn settle, so explicit `done` remains required.
 captain tell Jack "Also document the edge case" --assignment <assignment-id>
 ```
 
-`tell` appends to the active assignment without replacing task, ownership, or grants. Repeating its last message text is refused. Use `answer` for a question, not `tell`.
+`tell` appends to the active assignment without replacing task, ownership, or grants. Repeating the text of an earlier follow-up on the same assignment is refused with `[duplicate-message]`, naming the earlier message and its state; a `tell` interrupted before its mail was written completes on retry. Use `answer` for a question, not `tell`.
 
 After a completed report and all notifications are acknowledged:
 
@@ -113,7 +114,7 @@ captain assign Jack --task "Document the parser" --handoff <old-assignment-id> \
   --owns docs/parser.md --allow edit
 ```
 
-Omitted ownership or action lists inherit from the prior assignment. One-shot exact-command grants do not. Isolated worktrees require a fresh recruit rather than handoff. Background crew cannot receive follow-up mail or another assignment. Legacy records without incarnations must be dismissed and replaced.
+Omitted ownership or action lists inherit from the prior assignment. One-shot exact-command grants do not. Rerunning the identical handoff while its successor is unfinished resumes delivery to that successor instead of starting another; a different request is refused with `[handoff-started]` and the live assignment ID. Isolated worktrees require a fresh recruit rather than handoff. Background crew cannot receive follow-up mail or another assignment. Legacy records without incarnations must be dismissed and replaced.
 
 ## Reference
 

@@ -396,7 +396,21 @@ def never_read(crew, assignment):
     )
 
 
-def dismiss_blocker(crew, assignment, project, confirmed=False, *, allow_unreported=False):
+def unacked(assignment):
+    count = len(assignment["notices"]) - assignment["ack_seq"]
+    # A notification returned but never acked; a native one has no notice behind it to count.
+    return max(count, 1) if assignment["pending"] else count
+
+
+def unlanded_reasons(crew, assignment, project, confirmed):
+    """Git's reasons the owned work has not landed; a slow read, so taken outside the lock."""
+    if confirmed or crew.record.get("worktree_id"):
+        return []
+    reported = assignment["state"] == "done" and not unacked(assignment)
+    return protocol.unlanded(project, assignment, ignore_uncommitted=reported)
+
+
+def dismiss_blocker(crew, assignment, reasons, *, allow_unreported=False):
     """Name the one thing that actually holds the dismissal, not both at once."""
     if never_read(crew, assignment) and (not crew.is_protocol or allow_unreported):
         # A failed launch can have nothing to report; unread protocol mail alone
@@ -406,19 +420,12 @@ def dismiss_blocker(crew, assignment, project, confirmed=False, *, allow_unrepor
         raise CaptainError(
             f"{crew.display_name} has no done report; finish with a report before dismissal."
         )
-    unacked = len(assignment["notices"]) - assignment["ack_seq"]
-    if assignment["pending"]:
-        # A notification returned but never acked; a native one has no notice behind it to count.
-        unacked = max(unacked, 1)
-    if unacked and not allow_unreported:
+    count = unacked(assignment)
+    if count and not allow_unreported:
         raise CaptainError(
-            f"{crew.display_name} has {unacked} unacknowledged notification(s); "
+            f"{crew.display_name} has {count} unacknowledged notification(s); "
             "acknowledge them with wait --ack before dismissal."
         )
-    reported = assignment["state"] == "done" and not unacked
-    if confirmed or crew.record.get("worktree_id"):
-        return
-    reasons = protocol.unlanded(project, assignment, ignore_uncommitted=reported)
     if reasons:
         raise CaptainError(
             f"{crew.display_name}'s owned work has not landed: {'; '.join(reasons)}. "
@@ -475,29 +482,32 @@ def dismiss_crew(args, pane, project):
         if crew.record.get("incarnation_id") and not unreserved(crew):
             if crew.is_protocol:
                 protocol.relay(crew)  # receipt what the native consumed before judging reads
-            with protocol.checkpoint(current.directory) as state:
-                assignment = protocol.active(state, crew)
-                # Same question the blocker asks: an assignment nothing reached must not keep
-                # its paths reserved by lingering in "working" after the crew is gone.
-                undelivered = never_read(crew, assignment)
-                if (
-                    assignment["state"] != "done"
-                    and (crew.is_protocol or not undelivered)
-                    and not dead_workspace
-                ):
-                    gone = dismiss_gone(crew)
-                dismiss_blocker(
-                    crew,
-                    assignment,
-                    project,
-                    getattr(args, "confirm_unlanded", False) or forced or gone,
-                    allow_unreported=dead_workspace or retrying or forced or gone,
-                )
-                untracked = [path for path in assignment["paths"] if Path(path).is_absolute()]
-                if untracked:
-                    print(
-                        f"Owned paths outside the checkout, not Git-tracked: {', '.join(untracked)}"
+            confirmed = getattr(args, "confirm_unlanded", False) or forced
+            judged = ("id", "state", "report", "paths", "notices", "ack_seq", "pending")
+            while True:
+                # Herdr and Git reads take seconds, so they run on a snapshot outside the lock
+                # and count only if the assignment they judged is unchanged under it.
+                seen = protocol.snapshot(crew)
+                alive = seen["state"] == "done" or dead_workspace or not dismiss_gone(crew)
+                reasons = unlanded_reasons(crew, seen, project, confirmed or not alive)
+                with protocol.checkpoint(current.directory) as state:
+                    assignment = protocol.active(state, crew)
+                    if any(assignment[key] != seen[key] for key in judged):
+                        continue
+                    # Same question the blocker asks: an assignment nothing reached must not
+                    # keep its paths reserved by lingering in "working" after the crew is gone.
+                    undelivered = never_read(crew, assignment)
+                    gone = not alive and (crew.is_protocol or not undelivered)
+                    dismiss_blocker(
+                        crew,
+                        assignment,
+                        reasons,
+                        allow_unreported=dead_workspace or retrying or forced or gone,
                     )
+                break
+            untracked = [path for path in seen["paths"] if Path(path).is_absolute()]
+            if untracked:
+                print(f"Owned paths outside the checkout, not Git-tracked: {', '.join(untracked)}")
         if not crew.record.get("pane") and not crew.record.get("incarnation_id"):
             raise CaptainError(f"{crew.display_name} has no recorded pane to close.")
         try:
@@ -1186,8 +1196,11 @@ def create_crew(args, pane, project):
                 raise
             # No native task was delivered, so release ownership but retain the failure record.
             with protocol.checkpoint(current.directory) as state:
-                failed = protocol.active(state, crew)
-                failed.update(state="done", report=f"Recruitment failed before launch: {exc}")
+                protocol.close_unreported(
+                    protocol.active(state, crew),
+                    "failed",
+                    f"[recruit-failed] Recruitment failed before launch: {exc}",
+                )
             crew.record.update(status="dismissed", startup_error=str(exc))
             write_json(current.meta_path, meta)
             raise
@@ -1291,8 +1304,11 @@ def create_crew(args, pane, project):
             write_json(current.meta_path, meta)
             if not record.get("pane"):
                 with protocol.checkpoint(current.directory) as state:
-                    failed = protocol.active(state, crew)
-                    failed.update(state="done", report=f"Recruitment failed before launch: {exc}")
+                    protocol.close_unreported(
+                        protocol.active(state, crew),
+                        "failed",
+                        f"[recruit-failed] Recruitment failed before launch: {exc}",
+                    )
                 record.update(status="dismissed", startup_error=str(exc))
                 write_json(current.meta_path, meta)
                 raise

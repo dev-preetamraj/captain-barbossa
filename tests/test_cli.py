@@ -169,6 +169,26 @@ class CliCommandTests(SessionCase):
                 self.assertEqual(self.run_cli("check", "Jack", "edit", "AGENTS.md")[0], 1)
         self.assertEqual(self.saved()["original_task"], "original")
 
+    def test_a_handoff_killed_before_delivery_resumes_on_an_identical_retry(self):
+        self.finish()
+        handoff = ("assign", "Jack", "--task", "replacement", "--handoff", self.assignment["id"])
+        with (
+            patch.object(protocol, "deliver", side_effect=SystemExit("assign killed")),
+            self.assertRaises(SystemExit),
+        ):
+            self.run_cli(*handoff)
+        successor = store.read_json(self.directory / "protocol.json")["active"][self.crew.crew_id]
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(self.run_cli(*handoff[:3], "different", *handoff[4:])[0], 1)
+        self.assertIn(successor, error.getvalue())
+        code, output = self.run_cli(*handoff)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output)["assignment_id"], successor)
+        state = store.read_json(self.directory / "protocol.json")
+        [message] = state["assignments"][successor]["messages"]
+        self.assertEqual((message["kind"], message["text"]), ("assignment", "replacement"))
+        self.assertEqual(json.loads(self.run_cli(*handoff)[1])["message_id"], message["id"])
+
     def test_handoff_named_owns_and_allow_replace_inherited_ones(self):
         self.finish()
         self.assertEqual(

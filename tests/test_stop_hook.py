@@ -126,6 +126,24 @@ class StopHookTests(SessionCase):
         self.assertIn("first", body)
         self.assertIn("second", body)
 
+    def test_a_batch_over_claudes_context_limit_waits_for_the_next_hook(self):
+        """Claude Code swaps additionalContext over 10,000 characters for a file path."""
+        self.mail("a" * 6000)
+        second = self.mail("b" * 6000)
+        body = self.decision({"hook_event_name": "UserPromptSubmit"})["hookSpecificOutput"][
+            "additionalContext"
+        ]
+        self.assertLessEqual(len(body), events.HOOK_CONTEXT_LIMIT)
+        self.assertIn("a" * 6000, body)
+        self.assertNotIn("b" * 6000, body)
+        self.assertEqual(self.still_queued(), [second])
+        body = self.decision({"hook_event_name": "UserPromptSubmit"})["hookSpecificOutput"][
+            "additionalContext"
+        ]
+        self.assertIn("b" * 6000, body)
+        self.assertNotIn("a" * 6000, body)
+        self.assertEqual(self.still_queued(), [])
+
     def test_a_receipt_that_fails_leaves_the_mail_queued(self):
         """Stamped only after the flush, so a lost hook re-delivers rather than loses."""
         self.mail()

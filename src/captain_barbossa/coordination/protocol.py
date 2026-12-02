@@ -268,16 +268,20 @@ def begin(
         lock(state_storage(project) / "allocation.lock"),
         checkpoint(crew.session.directory) as state,
     ):
-        previous = state["active"].get(crew.crew_id)
+        previous, resumed = state["active"].get(crew.crew_id), None
         if previous:
             old = state["assignments"][previous]
             if not handoff and old["incarnation_id"] != crew.record["incarnation_id"]:
                 # The name was reused after its former incarnation was dismissed; that
                 # incarnation released the name, so a plain recruit starts fresh.
                 previous = None
+            elif handoff and old.get("handoff") == handoff and old["state"] != "done":
+                # A retried handoff whose first run died before delivery; judged below.
+                resumed = old
             elif old["state"] != "done" or handoff != previous:
                 raise CaptainError(
-                    "Reassignment requires done with report and --handoff ASSIGNMENT_ID."
+                    "Reassignment requires done with report and --handoff ASSIGNMENT_ID; "
+                    f"this crew's live assignment is {previous}."
                 )
             elif old["pending"] or old["ack_seq"] != len(old["notices"]):
                 raise CaptainError(
@@ -291,6 +295,16 @@ def begin(
                 paths = inherited["paths"]
             if inherit_actions:
                 actions = inherited["actions"]
+        if resumed:
+            request = (task, paths, actions, verify)
+            if request != tuple(
+                resumed[key] for key in ("original_task", "paths", "actions", "verify")
+            ):
+                raise CaptainError(
+                    f"[handoff-started] Handoff from {handoff} already started live assignment "
+                    f"{previous} with a different request; retry it unchanged to resume delivery."
+                )
+            return resumed
         launched_dirs = crew.record.get("outside_dirs")
         if launched_dirs is not None and outside_dirs(execution_root, paths) != launched_dirs:
             raise CaptainError(
@@ -335,10 +349,18 @@ def begin(
             "last_ack": None,
             "native_status": None,
             "verify": verify,
+            "handoff": handoff,
         }
         state["assignments"][assignment["id"]] = assignment
         state["active"][crew.crew_id] = assignment["id"]
     return assignment
+
+
+def snapshot(crew):
+    """A copy of the crew's validated live assignment, for slow Git or Herdr reads that must
+    not hold the session lock every crew's hooks wait on."""
+    with checkpoint(crew.session.directory) as state:
+        return copy.deepcopy(active(state, crew))
 
 
 def notice(assignment, status, summary):
@@ -822,21 +844,38 @@ def identity(assignment):
 
 
 def bounce(crew, message_id, reason):
-    """Undeliverable mail is reported, never parked; the next wait names it."""
+    """Undeliverable queued mail is reported, never parked; the next wait names it.
+
+    Mail the crew already read keeps its receipt: a failed retry of it means the crew or its
+    pane is gone, reported once per assignment alongside the crew-gone notice.
+    """
     directory = crew.session.directory
     with lock(directory / "protocol.lock"):
         path = mail_dir(directory, crew.crew_id) / f"{message_id}.json"
         message = read_json(path)
-        message["state"] = "bounced"
-        message["reason"] = reason
-        write_json(path, message)
+        bounced = message["state"] == "queued"
+        if bounced:
+            message["state"] = "bounced"
+            message["reason"] = reason
+            write_json(path, message)
     with checkpoint(directory) as state:
         assignment = state["assignments"].get(state["active"].get(crew.crew_id))
-        if assignment:
+        if not assignment:
+            return
+        if bounced:
             notice(
                 assignment,
                 "bounced",
                 f"Mail to {crew.display_name} bounced ({message_id}): {reason}",
+            )
+        elif message["state"] == "read" and not assignment.get("gone"):
+            assignment["gone"] = reason
+            notice(
+                assignment,
+                "error",
+                f"[crew-gone] {crew.display_name} is unreachable ({reason}) after it read "
+                f"mail {message_id}. Check its owned paths, then dismiss it and recruit a "
+                "replacement.",
             )
 
 
@@ -891,6 +930,13 @@ def ring(crew, message_id):
     if crew.is_protocol:
         relay(crew)
         return
+    # Serialized per crew, so each ring reads the stamp the last one wrote and no landing
+    # is lost; the session lock stays free during the Herdr I/O.
+    with lock(mail_dir(crew.session.directory, crew.crew_id) / ".ring.lock"):
+        ring_pane(crew, message_id)
+
+
+def ring_pane(crew, message_id):
     prior = last_ring(crew)
     provider = crew.record.get("provider")
     landed, unreachable, gate, draft, held = False, None, None, None, None
@@ -1113,18 +1159,21 @@ def last_ring(crew):
 
 
 def landed_bodies(crew):
-    """The messages whose body a ring landed in the pane.
+    """The messages whose body a ring landed in the pane, from the ring stamp and the
+    assignment's per-message landings, so neither one's lost write hides a landing.
 
     Only a provider outside HOOK_DELIVERED is rung with the body, and a ring repeated after
     landing goes content-free only because an earlier one carried it.
     """
     if crew.record.get("provider") in HOOK_DELIVERED:
         return set()
+    assignment = active_assignment(crew) or {"messages": []}
+    landed = {message["id"] for message in assignment["messages"] if message.get("landed")}
     record = last_ring(crew)
     if not record:
-        return set()
+        return landed
     # A stamp written before bodies were carried names only its own landing.
-    return set(record.get("bodies", ())) | ({record["id"]} if record["landed"] else set())
+    return landed | set(record.get("bodies", ())) | ({record["id"]} if record["landed"] else set())
 
 
 def drain(crew):
@@ -1262,6 +1311,7 @@ def deliver(
     with checkpoint(crew.session.directory) as state:
         assignment = active(state, crew, assignment_id)
         kind = "assignment" if initial else "answer" if question_id else "followup"
+        derived = message_id is None
         # Legacy callers have no retry token; derive one scoped to this exact request.
         message_id = (
             message_id
@@ -1276,6 +1326,12 @@ def deliver(
                 for key, value in (("text", text), ("kind", kind), ("question_id", question_id))
             ):
                 raise CaptainError("[message-id-conflict] Message ID has different content.")
+            # A follow-up has no request to retry, so the same text again is a mistake.
+            if derived and kind == "followup" and message["delivery"] != "prepared":
+                raise CaptainError(
+                    f"[duplicate-message] This text was already sent as {message_id} "
+                    f"({message['delivery']}); reword it to send it again."
+                )
         else:
             if assignment["state"] == "done" and not question_id:
                 raise CaptainError("Assignment is done; use assign with an explicit handoff.")
@@ -1530,7 +1586,9 @@ def recruit_stopped(crew):
     )
 
 
-def poll(crew, ack=None, modal=True):
+def poll(crew, ack=None, modal=True, fleet=False):
+    """One look at a crew. fleet: a failed pane read is an ackable error delivery, reported
+    again only after a successful read, since `wait --all` cannot report a raise just once."""
     drain(crew)
     # A protocol crew's pane is only a viewer: its evidence is the owner's, never Herdr's.
     paneless = crew.is_background or crew.is_protocol
@@ -1694,9 +1752,14 @@ def poll(crew, ack=None, modal=True):
                     status = None if held else "error"
                     summary = looked[1]
                 elif read_pane and looked[2] is not None:
-                    if isinstance(looked[2], Exception):
+                    # A raise here would also drop this poll's ack, so an acking wait reports it.
+                    if isinstance(looked[2], Exception) and not (fleet or acked):
                         raise looked[2]
-                    status, summary = "awaiting_approval", looked[2]
+                    status, summary = (
+                        ("error", str(looked[2]))
+                        if isinstance(looked[2], Exception)
+                        else ("awaiting_approval", looked[2])
+                    )
                 else:
                     status = None
                 if not attention and (status is None or status == native_status):
@@ -1760,7 +1823,7 @@ def wait_all(current, timeout):
             ):
                 continue
             try:
-                response = poll(crew, modal=modal)
+                response = poll(crew, modal=modal, fleet=True)
             except CaptainError as exc:
                 deliveries.append(result(crew, assignment, "error", str(exc)))
                 continue

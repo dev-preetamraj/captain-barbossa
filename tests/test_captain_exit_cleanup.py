@@ -19,6 +19,7 @@ from captain_barbossa.coordination import protocol
 from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import sessions, store
 from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.lifecycle import recovery
 from tests.home_isolation import SessionCase
 
 
@@ -100,12 +101,16 @@ class CloseSessionPanesTests(SessionCase):
         message = protocol.deliver(crew, "edit", initial=True, queue_only=True)
         with patch.object(protocol, "unlanded", return_value=[]):
             self.close(lambda *args, **_: {})
-        saved = store.read_json(self.current.directory / "protocol.json")
-        self.assertEqual(saved["assignments"][assignment["id"]]["state"], "done")
+        saved = store.read_json(self.current.directory / "protocol.json")["assignments"]
+        self.assertEqual(saved[assignment["id"]]["state"], "done")
+        self.assertEqual(saved[assignment["id"]]["outcome"], "cancelled")
+        self.assertEqual(saved[assignment["id"]]["notices"][-1]["status"], "error")
         mail = store.read_json(
             protocol.mail_dir(self.current.directory, "jack") / f"{message}.json"
         )
         self.assertEqual(mail["state"], "bounced")
+        report = recovery.session_digest(self.current, self.project)["reports"][0]
+        self.assertEqual(report["outcome"], "cancelled")
         other = Crew("gibbs", self.current.meta["crew"]["gibbs"], self.current)
         protocol.begin(other, self.project, "new edit", ["src"], ["edit"])
 
