@@ -300,6 +300,10 @@ captain grant Jack --command 'git push origin feature' --assignment <id>
 The grant is consumed on first exact match and never inherited by handoff.
 PermissionRequest is total for Claude and Codex: allow when granted, otherwise deny.
 Recruit-time `--allow` is unchanged. Reads pass wherever they point.
+Crew PreToolUse and PermissionRequest hooks are registered with `onFailure: block`
+on Claude Code 2.1.295+ and Codex 0.173.0+, so a hook that cannot start, crashes or
+times out blocks the tool. Older versions treat a hook failure as non-blocking and run
+the tool; Stop, SessionStart and mail-delivery hooks always fail open.
 
 With pane transport, Codex crew above the version floor (`native/models.py`) launch with
 `check_for_update_on_startup=false` and no `approvals_reviewer`, and register four

@@ -64,20 +64,41 @@ GEMINI_TIERS = {"flash-lite": "cheap", "flash": "mid", "pro": "strong"}
 GEMINI_ID = re.compile(r"gemini-(\d+(?:\.\d+)*)-(flash-lite|flash|pro)(-preview)?")
 
 
-@lru_cache(maxsize=1)
-def codex_stop_hooks():
-    """Conservative floor verified against rust-v0.164.0 hooks/src/schema.rs."""
+def _cli_at_least(binary, pattern, floor):
+    """True when `binary --version` matches `pattern` (three groups) at or above `floor`."""
     try:
         result = runtime.subprocess.run(
-            [runtime.executable("codex"), "--version"],
+            [runtime.executable(binary), "--version"],
             capture_output=True,
             text=True,
             timeout=5,
         )
     except (CaptainError, *runtime.HERDR_ERRORS):
         return False
-    match = re.fullmatch(r"codex-cli (\d+)\.(\d+)\.(\d+)\s*", result.stdout)
-    return bool(result.returncode == 0 and match and tuple(map(int, match.groups())) >= (0, 164, 0))
+    match = re.fullmatch(pattern, result.stdout)
+    return bool(result.returncode == 0 and match and tuple(map(int, match.groups())) >= floor)
+
+
+CODEX_VERSION = r"codex-cli (\d+)\.(\d+)\.(\d+)\s*"
+CLAUDE_VERSION = r"(\d+)\.(\d+)\.(\d+) \(Claude Code\)\s*"
+
+
+@lru_cache(maxsize=1)
+def codex_stop_hooks():
+    """Conservative floor verified against rust-v0.164.0 hooks/src/schema.rs."""
+    return _cli_at_least("codex", CODEX_VERSION, (0, 164, 0))
+
+
+@lru_cache(maxsize=1)
+def codex_blocks_on_hook_failure():
+    """Codex supports a hook's `onFailure` from rust-v0.173.0."""
+    return _cli_at_least("codex", CODEX_VERSION, (0, 173, 0))
+
+
+@lru_cache(maxsize=1)
+def claude_blocks_on_hook_failure():
+    """Claude Code supports a hook's `onFailure` from 2.1.295."""
+    return _cli_at_least("claude", CLAUDE_VERSION, (2, 1, 295))
 
 
 @lru_cache(maxsize=1)
