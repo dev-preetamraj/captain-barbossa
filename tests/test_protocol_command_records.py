@@ -1,6 +1,8 @@
 """Protocol commands publish atomically in order and bound to their launch; readers fold the
 journal, refuse unknown schemas and read liveness from flocks alone."""
 
+import errno
+import os
 from unittest.mock import patch
 
 from home_isolation import SessionCase
@@ -84,6 +86,35 @@ class CommandRecordTests(SessionCase):
         self.assertEqual(protocol_state.journal(self.base, offset), ([], offset))
         with self.assertRaises(protocol_state.ProtocolError):
             protocol_state.append(self.files["journal"], b"x" * 4096, 4096)
+
+    def test_short_journal_writes_finish_or_restore_the_original_file(self):
+        path = self.files["journal"]
+        line = b'{"kind":"accepted","command":"first"}'
+        write = os.write
+        with patch.object(os, "write", side_effect=lambda fd, data: write(fd, data[:3])):
+            protocol_state.append(path, line, 4096)
+        self.assertEqual(path.read_bytes(), line + b"\n")
+
+        def fail_after_prefix(fd, data):
+            if len(data) == len(line) + 1:
+                return write(fd, data[:3])
+            raise OSError(errno.ENOSPC, "full")
+
+        with patch.object(os, "write", side_effect=fail_after_prefix), self.assertRaises(OSError):
+            protocol_state.append(path, line, 4096)
+        self.assertEqual(path.read_bytes(), line + b"\n")
+
+    def test_damaged_journal_tail_preserves_later_receipts(self):
+        path = self.files["journal"]
+        path.write_bytes(b'{"kind":"sent","command":"first"}\n{"kind":')
+        with self.assertLogs(protocol_state.__name__, level="WARNING"):
+            self.assertEqual(protocol_state.command_states(self.base), {"first": "sent"})
+        protocol_state.append(path, b'{"kind":"consumed","command":"second"}', 4096)
+        with self.assertLogs(protocol_state.__name__, level="WARNING"):
+            self.assertEqual(protocol_state.outcome(self.base, "second", 0)["kind"], "consumed")
+            self.assertEqual(
+                protocol_state.command_states(self.base), {"first": "sent", "second": "consumed"}
+            )
 
     def test_ring_keeps_the_newest_whole_lines(self):
         path = self.files["display"]

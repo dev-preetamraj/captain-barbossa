@@ -7,7 +7,9 @@ The record types here are the adapter contract (docs/_internal/protocol-crew.md)
 adapters import nothing above this module.
 """
 
+import io
 import json
+import logging
 import os
 import re
 import time
@@ -157,13 +159,24 @@ def publish(base, kind, *, epoch, assignment=None, data=None):
 
 
 def append(path, line, limit):
-    """Durably append one record line; only the owner writes these files."""
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    """Append one durable line as the sole writer. A torn predecessor stays invalid."""
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        if os.fstat(fd).st_size + len(line) + 1 > limit:
+        size = os.fstat(fd).st_size
+        prefix = b"\x00\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b""
+        remaining = memoryview(prefix + line + b"\n")
+        if size + len(remaining) > limit:
             raise ProtocolError(f"[protocol-journal] {path.name} reached its {limit}-byte bound.")
-        os.write(fd, line + b"\n")
-        os.fsync(fd)
+        try:
+            while remaining:
+                count = os.write(fd, remaining)
+                if not count:
+                    raise OSError("Protocol journal write made no progress.")
+                remaining = remaining[count:]
+            os.fsync(fd)
+        except OSError:
+            os.ftruncate(fd, size)
+            raise
     finally:
         os.close(fd)
 
@@ -189,8 +202,24 @@ def journal(base, offset=0):
             data = file.read(JOURNAL_LIMIT)
     except FileNotFoundError:
         return [], offset
-    end = data.rfind(b"\n") + 1
-    return [json.loads(line) for line in data[:end].splitlines()], offset + end
+    records = []
+    logger = logging.getLogger(__name__)
+    for line in io.BytesIO(data):
+        if not line.endswith(b"\n"):
+            logger.warning("Incomplete protocol journal line at byte %d in %s", offset, base)
+            break
+        try:
+            record = json.loads(line)
+            if not isinstance(record, dict):
+                raise ValueError("expected an object")
+        except ValueError:
+            logger.warning(
+                "Skipping malformed protocol journal line at byte %d in %s", offset, base
+            )
+        else:
+            records.append(record)
+        offset += len(line)
+    return records, offset
 
 
 def command_states(base):

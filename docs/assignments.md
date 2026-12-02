@@ -82,6 +82,8 @@ A pi captain uses nonblocking shell polls rather than blocking shell waits. Othe
   The 64 KiB record limit includes command metadata and uses the compact UTF-8 JSON stored on disk.
   The pi bridge counts UTF-8 bytes and rejects an individual command over 64 KiB, including framing, while keeping the crew connected.
   Commands that arrive together each have their own 64 KiB allowance.
+  A journal warning identifies an incomplete or malformed line by byte offset.
+  Delivery tracking uses the remaining complete records.
 - Pane-mode Claude receives bodies through native hooks. Its terminal doorbell carries a fixed wake line, not the message.
 - Other pane-mode providers receive the body on the first ring. A landed retry is content-free. `inbox` remains a manual re-read and receipt writer.
 
