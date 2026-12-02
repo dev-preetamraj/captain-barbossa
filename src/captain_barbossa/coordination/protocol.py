@@ -908,6 +908,13 @@ def ring(crew, message_id):
     if crew.is_protocol:
         relay(crew)
         return
+    # Serialized per crew, so each ring reads the stamp the last one wrote and no landing
+    # is lost; the session lock stays free during the Herdr I/O.
+    with lock(mail_dir(crew.session.directory, crew.crew_id) / ".ring.lock"):
+        ring_pane(crew, message_id)
+
+
+def ring_pane(crew, message_id):
     prior = last_ring(crew)
     provider = crew.record.get("provider")
     landed, unreachable, gate, draft, held = False, None, None, None, None
@@ -1130,18 +1137,21 @@ def last_ring(crew):
 
 
 def landed_bodies(crew):
-    """The messages whose body a ring landed in the pane.
+    """The messages whose body a ring landed in the pane, from the ring stamp and the
+    assignment's per-message landings, so neither one's lost write hides a landing.
 
     Only a provider outside HOOK_DELIVERED is rung with the body, and a ring repeated after
     landing goes content-free only because an earlier one carried it.
     """
     if crew.record.get("provider") in HOOK_DELIVERED:
         return set()
+    assignment = active_assignment(crew) or {"messages": []}
+    landed = {message["id"] for message in assignment["messages"] if message.get("landed")}
     record = last_ring(crew)
     if not record:
-        return set()
+        return landed
     # A stamp written before bodies were carried names only its own landing.
-    return set(record.get("bodies", ())) | ({record["id"]} if record["landed"] else set())
+    return landed | set(record.get("bodies", ())) | ({record["id"]} if record["landed"] else set())
 
 
 def drain(crew):

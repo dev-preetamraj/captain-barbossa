@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -67,6 +68,37 @@ class LandedRingDeliveryTests(SessionCase):
         )
         self.assertEqual(protocol.change(self.crew, args, self.project)["status"], "done")
         self.assertEqual(protocol.unread(self.crew), [])
+
+    def done(self):
+        args = SimpleNamespace(
+            command="done",
+            assignment=self.assignment["id"],
+            incarnation="first",
+            report="src/a.py changed; tests pass; nothing left",
+        )
+        return protocol.change(self.crew, args, self.project)["status"]
+
+    def test_a_ring_racing_another_keeps_both_landings(self):
+        """A held retry and a new tell rang together: each read the stamp before the other
+        wrote it, so one landing was lost and done served that body again."""
+        with patch.object(Pane, "nudge_block", return_value="agent not idle"):
+            held = protocol.deliver(self.crew, "follow-up", message_id="held")
+        rival = threading.Thread(target=protocol.deliver, args=(self.crew, "another"))
+
+        def nudge(crew, text):
+            if not rival.is_alive() and not rival.ident:
+                rival.start()
+                rival.join(0.5)  # without serialization the rival lands inside this ring
+
+        with patch.object(Pane, "nudge", side_effect=nudge):
+            protocol.ring(self.crew, held)
+            rival.join()
+        self.assertEqual(len(protocol.last_ring(self.crew)["bodies"]), 3)
+        self.assertEqual(self.done(), "done")
+
+    def test_done_trusts_the_assignment_landing_over_a_stale_stamp(self):
+        protocol.drain_stamp(self.crew).unlink()
+        self.assertEqual(self.done(), "done")
 
 
 if __name__ == "__main__":
