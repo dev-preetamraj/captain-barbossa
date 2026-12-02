@@ -87,7 +87,7 @@ captain inbox Jack
 ```
 
 Claude crew receive mail through their own hooks; one hook delivery carries the oldest whole messages that fit under Claude Code's context limit (about 9,000 rendered characters), and the rest arrive with the next hook.
-Busy panes hold mail until a turn boundary. Pane doorbells respect startup grace, approval prompts, drafts, and unreadable composers. A hold does not authorize typing over a human draft, however old it becomes. Held or bounced delivery is surfaced rather than treated as successful work.
+Busy panes hold mail until a turn boundary. Pane doorbells respect startup grace, approval prompts, drafts, and unreadable composers. A hold does not authorize typing over a human draft, however old it becomes. Held or bounced delivery is surfaced rather than treated as successful work. Only unread mail bounces: a failed doorbell retry for mail the crew already read keeps its receipt and is reported once as `[crew-gone]`.
 
 Claude Stop hooks, and trusted supported pane-mode Codex hooks, block unfinished assignments with no pending question and unread mail.
 Recursive Stop calls and hook errors fail open.

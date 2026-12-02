@@ -822,21 +822,38 @@ def identity(assignment):
 
 
 def bounce(crew, message_id, reason):
-    """Undeliverable mail is reported, never parked; the next wait names it."""
+    """Undeliverable queued mail is reported, never parked; the next wait names it.
+
+    Mail the crew already read keeps its receipt: a failed retry of it means the crew or its
+    pane is gone, reported once per assignment alongside the crew-gone notice.
+    """
     directory = crew.session.directory
     with lock(directory / "protocol.lock"):
         path = mail_dir(directory, crew.crew_id) / f"{message_id}.json"
         message = read_json(path)
-        message["state"] = "bounced"
-        message["reason"] = reason
-        write_json(path, message)
+        bounced = message["state"] == "queued"
+        if bounced:
+            message["state"] = "bounced"
+            message["reason"] = reason
+            write_json(path, message)
     with checkpoint(directory) as state:
         assignment = state["assignments"].get(state["active"].get(crew.crew_id))
-        if assignment:
+        if not assignment:
+            return
+        if bounced:
             notice(
                 assignment,
                 "bounced",
                 f"Mail to {crew.display_name} bounced ({message_id}): {reason}",
+            )
+        elif message["state"] == "read" and not assignment.get("gone"):
+            assignment["gone"] = reason
+            notice(
+                assignment,
+                "error",
+                f"[crew-gone] {crew.display_name} is unreachable ({reason}) after it read "
+                f"mail {message_id}. Check its owned paths, then dismiss it and recruit a "
+                "replacement.",
             )
 
 
