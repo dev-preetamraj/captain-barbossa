@@ -55,6 +55,18 @@ class PlanParser(argparse.ArgumentParser):
         raise LaunchPlanError("invalid-arguments", message)
 
 
+def add_label_argument(command):
+    def task_label(text):
+        words = text.split()
+        if not 2 <= len(words) <= 4:
+            raise argparse.ArgumentTypeError("expected 2–4 words")
+        return " ".join(words)
+
+    command.add_argument(
+        "--label", metavar="TEXT", type=task_label, help="side panel task label (2–4 words)"
+    )
+
+
 def parser(*, plan=False):
     root = (PlanParser if plan else argparse.ArgumentParser)(
         prog="captain", description="Native captain and crew for Herdr workspaces."
@@ -137,6 +149,7 @@ def parser(*, plan=False):
         help="crew CLI (asks when omitted)",
     )
     crew.add_argument("--task", required=True)
+    add_label_argument(crew)
     crew.add_argument("--profile", help="recruitment preset from [profiles.NAME] settings")
     crew.add_argument(
         "--checkout", choices=("auto", "shared", "worktree"), help="crew checkout isolation"
@@ -202,6 +215,7 @@ def parser(*, plan=False):
         command.add_argument("name")
         if verb == "assign":
             command.add_argument("--task", required=True)
+            add_label_argument(command)
             command.add_argument("--owns", action="append", default=[], metavar="PATH")
             command.add_argument("--allow", action="append", default=[], choices=protocol.ACTIONS)
             command.add_argument("--handoff", required=True, metavar="ASSIGNMENT_ID")
@@ -279,6 +293,12 @@ def parser(*, plan=False):
         action="store_true",
         help="print one frame and exit, for a token and cost reading with no pane",
     )
+    panel = commands.add_parser("panel", help="open the captain side panel in this pane")
+    panel_commands = panel.add_subparsers(dest="panel_command")
+    panel_return = panel_commands.add_parser(
+        "return", help="return an active panel view to its list"
+    )
+    panel_return.add_argument("pane", help="Herdr panel pane ID")
     commands.add_parser("relayout", help="repack auto-placed crew into the declared tab shapes")
     dismiss = commands.add_parser("dismiss", help="close an existing crew's pane and retire it")
     dismiss.add_argument("name", help="crew name or ID (case-insensitive)")
@@ -583,6 +603,15 @@ def main(argv=None):
         if args.command == "status":
             status_crew(args, None, active_project())
             return 0
+        if args.command == "panel":
+            if args.panel_command == "return":
+                from .workspace.panel_binding import return_to_list
+
+                return_to_list(args.pane)
+                return 0
+            from .workspace import panel
+
+            return panel.main(read_session(active_project(), args.session, current_pane()))
         if args.command == "memory" and args.memory_command in ("show", "path"):
             memory(args, None, active_project())
             return 0

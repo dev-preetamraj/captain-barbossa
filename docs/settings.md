@@ -138,6 +138,8 @@ and is exactly what `captain init` writes. The tables cover:
   more so the 32000-character launch digest cut never reaches them). See
   [memory](memory.md#user-scope).
 - `[lifetime]`: managed-writer startup, termination and shutdown timeouts, plus polling interval.
+- `[panel]`: `enabled = false` by default. Set `true` to open the
+  [captain side panel](captain.md#side-panel) instead of an automatic dashboard.
 - `[dashboard]`: automatic launch, refresh interval, pane ratio, context limit,
   and price-file override. See
   [dashboard](dashboard.md).

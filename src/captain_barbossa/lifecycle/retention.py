@@ -5,6 +5,7 @@ import time
 
 from .. import lifetime
 from ..checkout import results, worktrees
+from ..foundation import crew_server
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, herdr
 from ..foundation.sessions import Session, crew_prefix, newest_mtime, session_directories
 from ..foundation.store import lock, read_json
@@ -53,6 +54,11 @@ def unresolved(directory):
         meta = read_json(path) if path.exists() else {}
         roster = meta.get("crew", {})
         current = Session(directory, meta)
+        if any(
+            record.get("herdr") and record.get("status") != "dismissed"
+            for record in roster.values()
+        ):
+            return True
         lifetimes = directory / "lifetimes"
         if (
             (lifetimes.exists() or lifetimes.is_symlink()) and lifetime.pending(directory)
@@ -120,6 +126,13 @@ def prune_sessions(project, days=PRUNE_DAYS, current=None):
                     name.startswith(prefix) for name in names
                 ):
                     continue
+            try:
+                if crew_server.record(directory):
+                    crew_server.finish(
+                        Session(directory, read_json(directory / "session.json")), exiting=True
+                    )
+            except HERDR_ERRORS:
+                continue
             shutil.rmtree(directory, ignore_errors=True)
             if not directory.exists():
                 removed.append(directory)

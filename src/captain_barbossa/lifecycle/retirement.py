@@ -6,7 +6,7 @@ from .. import lifetime
 from ..checkout import results, worktrees
 from ..coordination import background, background_state, protocol, protocol_owner
 from ..coordination.crew import Crew
-from ..foundation import config, store
+from ..foundation import config, crew_server, store
 from ..foundation.runtime import CaptainError
 from ..foundation.store import read_json
 from ..native import native_history
@@ -115,6 +115,8 @@ def retire(crew):
                     state["worktree"] = f"retained: {verdict.reason}"
             except CaptainError as exc:
                 state["worktree"] = f"retained: {exc}"
+    if verdict.ok and crew.record.get("herdr"):
+        crew_server.finish(crew.session, retired=crew.crew_id)
     return state
 
 

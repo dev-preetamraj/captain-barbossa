@@ -35,10 +35,42 @@ def executable(name):
     return path
 
 
-def herdr(*args, timeout=15, expect_output=True, raw=False):
-    result = subprocess.run(
-        [executable("herdr"), *args], capture_output=True, text=True, timeout=timeout
-    )
+def herdr(
+    *args,
+    timeout=15,
+    expect_output=True,
+    raw=False,
+    endpoint=None,
+    background=False,
+    envelope=True,
+    interactive=False,
+):
+    route = ["--session", endpoint["name"]] if endpoint else []
+    command = [executable("herdr"), *route, *args]
+    environment = {}
+    if endpoint:
+        environment["env"] = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("HERDR_") or key == "HERDR_CONFIG_PATH"
+        }
+    if interactive:
+        if background:
+            raise CaptainError("Interactive Herdr cannot run in the background.")
+        result = subprocess.run(command, **environment)
+        if result.returncode:
+            raise CaptainError(f"Herdr attach exited with status {result.returncode}.")
+        return {}
+    if background:
+        return subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            **environment,
+        )
+    result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, **environment)
     if result.returncode:
         raise CaptainError(result.stderr.strip() or result.stdout.strip() or "Herdr failed.")
     if raw:
@@ -50,7 +82,7 @@ def herdr(*args, timeout=15, expect_output=True, raw=False):
         response = json.loads(result.stdout)
         if "error" in response:
             raise CaptainError(f"Herdr: {response['error']}")
-        payload = response["result"]
+        payload = response["result"] if envelope else response
         if not isinstance(payload, dict):
             raise ValueError("result must be an object")
         for key in ("pane", "root_pane", "agent"):

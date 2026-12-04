@@ -12,7 +12,7 @@ from pathlib import Path
 from ..checkout import results
 from ..coordination import protocol
 from ..coordination.crew import Crew
-from ..foundation import config, runtime
+from ..foundation import config, crew_server, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, executable
 from ..foundation.sessions import crew_meta, read_session, session
 from ..foundation.store import private_dir, read_json, state_root, temp_root, write_json
@@ -57,8 +57,21 @@ def _recovery_text(state: str, base: str, context: str, limit: int | None) -> st
     return render(end)
 
 
+def _close_panel(current):
+    with contextlib.suppress(*HERDR_ERRORS):
+        record = read_json(current.directory / "captain.json")
+        if not isinstance(record, dict):
+            return
+        pane, terminal = record.get("panel"), record.get("panel_terminal_id")
+        if not all(isinstance(value, str) and value for value in (pane, terminal)):
+            return
+        actual = runtime.herdr("pane", "get", pane).get("pane", {})
+        if actual.get("terminal_id") == terminal:
+            runtime.herdr("pane", "close", pane)
+
+
 def close_session_panes(session_id, project):
-    """Close this session's live crew panes and its dashboard pane, and nothing else.
+    """Close this session's live crew and auxiliary panes, and nothing else.
 
     Every pane id comes from this session's own records, so a pane the session never
     opened is never touched. One already gone is not news, and Herdr closes a tab whose
@@ -66,6 +79,7 @@ def close_session_panes(session_id, project):
     no user is present at exit to confirm leaving it behind.
     """
     current = read_session(project, session_id)
+    _close_panel(current)
     with crew_meta(current.directory) as meta:
         closing = []
         # A protocol crew's owner outlives a missing viewer, so it is retired either way.
@@ -115,9 +129,10 @@ def close_session_panes(session_id, project):
                     stopped = record["cleanup"]["lifetime"]["ok"]
                     if stopped and crew.is_protocol and pane_id:
                         with contextlib.suppress(*HERDR_ERRORS):  # a stray viewer is cosmetic
-                            runtime.herdr("pane", "close", pane_id)
+                            crew.pane.herdr("pane", "close", pane_id)
                 else:
-                    runtime.herdr("pane", "close", pane_id)
+                    route = {"endpoint": record["herdr"]} if record and record.get("herdr") else {}
+                    runtime.herdr("pane", "close", pane_id, **route)
                     stopped = True
             except HERDR_ERRORS as exc:
                 stopped = not (record and record.get("lifetime_id")) and bool(
@@ -137,6 +152,10 @@ def close_session_panes(session_id, project):
                 # Recorded as the pane goes: a resumed --session must not find ghost crew
                 # holding slots no pane backs any more.
                 record["status"] = "dismissed"
+        try:
+            crew_server.finish(current._replace(meta=meta), exiting=True)
+        except HERDR_ERRORS as exc:
+            print(f"captain: crew server cleanup pending: {exc}", file=sys.stderr)
 
 
 def close_panes_on_exit(session_id, project):
@@ -268,6 +287,41 @@ def launch_plan(args, project):
     }
 
 
+def _start_panel(pane, project, overrides):
+    environment = dict(overrides, CAPTAIN_PANEL_PYTHON=sys.executable)
+    split = [
+        "--pane",
+        pane["pane_id"],
+        "--direction",
+        "right",
+        "--ratio",
+        "0.7",
+        "--cwd",
+        str(project),
+        "--no-focus",
+    ]
+    for name, value in environment.items():
+        split.extend(["--env", f"{name}={value}"])
+    panel = runtime.herdr("pane", "split", *split).get("pane", {})
+    pane_id = panel.get("pane_id")
+    if not isinstance(pane_id, str) or not pane_id:
+        raise CaptainError("Herdr split a pane for the side panel but returned no pane ID.")
+    try:
+        runtime.herdr("pane", "rename", pane_id, "Side panel")
+        runtime.herdr(
+            "pane",
+            "run",
+            pane_id,
+            '"$CAPTAIN_PANEL_PYTHON" -m captain_barbossa panel',
+            expect_output=False,
+        )
+    except HERDR_ERRORS:
+        with contextlib.suppress(*HERDR_ERRORS):
+            runtime.herdr("pane", "close", pane_id)
+        raise
+    return {"panel": pane_id, "panel_terminal_id": panel.get("terminal_id")}
+
+
 def launch(args, pane, project):
     if not sys.stdin.isatty():
         raise CaptainError("Launch captain from an interactive Herdr terminal.")
@@ -295,8 +349,15 @@ def launch(args, pane, project):
     env = dict(os.environ, **overrides)
     if args.prompt:
         command.extend(["--", args.prompt])
+    panel = {}
+    if config.lookup("panel", "enabled", kind=bool):
+        crew_server.start(current.directory, project)
+        try:
+            panel = _start_panel(pane, project, overrides)
+        except HERDR_ERRORS as exc:
+            print(f"captain: no side panel: {exc}", file=sys.stderr)
     board = None
-    if config.flag("dashboard", "enabled") and not args.no_dashboard:
+    if not panel and config.flag("dashboard", "enabled") and not args.no_dashboard:
         try:
             board = start_dashboard(current, pane, project)
         except Exception as exc:  # a dashboard pane must never cost the captain its launch
@@ -308,6 +369,7 @@ def launch(args, pane, project):
             "pane": pane["pane_id"],
             "terminal_id": pane.get("terminal_id"),
             "dashboard": board,
+            **panel,
         },
     )
     try:

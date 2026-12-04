@@ -61,8 +61,12 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     dashboard.py    plain-text crew token-usage frame and refresh loop
     layout.py       declared tab shapes: slot order, split target, even ratios
     onboarding.py   bootstrap Herdr when captain runs outside a workspace
+    panel.py        curses side panel, fixed-width renderer and selection loop
+    panel_binding.py confirmed Herdr return binding and identity-checked panel return
+    panel_state.py  read-only side-panel snapshots of session and crew state
     placement.py    recruitment defaults/sources, workspace discovery, and crew Spot
     prompts.py      keyboard selectors for agent and placement choices
+    viewer.py       in-panel native attach and wrapped background report views
   lifecycle/      layer 4
     recovery.py     read-only memory, assignment and pending-delivery digest for `recover`
     retention.py    pruning old sessions with no live agent or unresolved work
@@ -72,14 +76,14 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     agents.py       crew recruitment, pane/protocol launch, controls, status and dismissal
     do.py           `captain do` Git writes and Makefile targets, `captain quiet` headless turns
     inspection.py   the `inspect` command: local file, state and Git reads
-    launch.py       native captain launch, launch plan, dashboard pane, exit crew cleanup
+    launch.py       native captain launch, launch plan, auxiliary panes, exit cleanup
     plugins.py      plugin registry, protocol, mirror generations, launch context and denials
     profiles.py     explicit recruitment presets and flag precedence
     update_check.py startup PyPI update check and `captain update` owner guard
   cli.py          layer 6: argparse entry point and dispatch: launch-plan, inspect, do, quiet,
                   result, plugin, worktree, crew, wait, tell, inbox, assign, ask, answer,
                   done, check, grant, model, models, focus, interrupt, session, recover,
-                  update, init, status, dashboard, relayout, dismiss, memory
+                  update, init, status, dashboard, panel, relayout, dismiss, memory
   __main__.py     layer 7: entry point for python -m captain_barbossa
 tests/            unittest suite; Herdr and model sessions are mocked, a real PTY is used
 docs/             user guides, the source for the website
@@ -90,6 +94,14 @@ Key facts:
 
 - Herdr is driven only through `herdr` subprocesses in `runtime.herdr`, which
   validates the JSON response. Never shell out to Herdr elsewhere.
+- With `[panel] enabled`, `foundation/crew_server.py` owns a short named headless
+  Herdr server in the user's registry; crew tabs stay out of the default UI.
+  `crew-server.json` records ownership; crew records persist `herdr` endpoints.
+  Pane IDs are server-local: crew operations use `crew.pane.herdr` or an explicit
+  `runtime.herdr(endpoint=...)`. Viewers verify terminal identity on that endpoint
+  before attaching from a disposable default-server tab. Exit stops/deletes only
+  an empty owned server; preserved work or failed cleanup retains it until the
+  last safe retirement. Panel-disabled placement is unchanged.
 - Memory lives outside the checkout: project-scope `graph.json` and new sessions'
   `sessions/<id>/` under `~/.local/state/captain-barbossa/<project hash>/` (or
   `$XDG_STATE_HOME`). Sessions made earlier under `<OS temp>/captain-barbossa-<uid>/`

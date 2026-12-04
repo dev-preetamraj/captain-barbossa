@@ -240,7 +240,16 @@ def active(state, crew, assignment_id=None, incarnation=None):
 
 
 def begin(
-    crew, project, task, paths=(), actions=(), handoff=None, *, assignment_id=None, verify=None
+    crew,
+    project,
+    task,
+    paths=(),
+    actions=(),
+    handoff=None,
+    *,
+    assignment_id=None,
+    verify=None,
+    label=None,
 ):
     if not isinstance(task, str) or not task.strip():
         raise CaptainError("[empty-goal] Assignment goal must not be empty.")
@@ -322,6 +331,7 @@ def begin(
             "incarnation_id": crew.record["incarnation_id"],
             "crew": crew.display_name,
             "original_task": task,
+            "label": label,
             "paths": paths,
             "actions": actions,
             "state": "working",

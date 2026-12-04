@@ -5,7 +5,7 @@ import sys
 from dataclasses import dataclass
 
 from ..coordination.crew import Crew
-from ..foundation import config, runtime
+from ..foundation import config, crew_server, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
 from ..foundation.store import read_json
 from ..native.models import PROVIDERS, chosen_model
@@ -174,7 +174,10 @@ class Placement:
     def tab_order(self):
         """The captain's tab, then this session's crew tabs in recruitment order."""
         captain_tab = self.pane["tab_id"]
-        return [captain_tab, *(tab for tab in self.crew_tabs if tab != captain_tab)]
+        crew_tabs = [tab for tab in self.crew_tabs if tab != captain_tab]
+        if config.flag("panel", "enabled"):
+            return crew_tabs
+        return [captain_tab, *crew_tabs]
 
     def column_stack(self, panes, column, captain):
         """One column's panes top to bottom. The captain is its own column's top pane,
@@ -566,6 +569,19 @@ class Placement:
         """
         agent, model, sources = launch_choices(args, directory)
         placement, placement_source = crew_placement(args)
+        server = crew_server.record(directory)
+        if server and not server.get("deleted"):
+            if args.direction or args.split_pane:
+                raise CaptainError("Panel crew use a detached server; omit split flags.")
+            return Recruitment(
+                agent,
+                "tab",
+                Spot(reason="detached panel crew"),
+                model,
+                {**sources, "placement": "side panel detached server"},
+            )
+        if config.flag("panel", "enabled"):
+            raise CaptainError("The side panel has no owned crew server; relaunch the captain.")
         if placement == "tab":
             if args.direction or args.split_pane:
                 raise CaptainError("--direction and --split-pane apply only to --placement pane.")
@@ -597,6 +613,10 @@ class Placement:
                     f"Pane {split_pane} is not in this workspace (closed or mistyped). "
                     f"Panes: {listed}. Omit --split-pane for the next free slot."
                 )
+        if config.flag("panel", "enabled") and tab_id == self.pane["tab_id"]:
+            raise CaptainError(
+                "The side panel reserves the captain tab. Omit --split-pane to park the crew."
+            )
         if free is None:
             return self.auto_split(None, split_pane, tab_id)
         return Spot(free, split_pane, tab_id)

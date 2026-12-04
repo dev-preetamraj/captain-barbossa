@@ -51,8 +51,12 @@ terminate_timeout = 5.0
 # Seconds allowed to observe complete group shutdown after escalation.
 shutdown_timeout = 5.0
 
+[panel]
+# Open the side panel to the right of the native captain at launch.
+enabled = false
+
 [dashboard]
-# Open the crew token-usage pane below the captain at launch.
+# Open the crew token-usage pane below the captain at launch when no side panel opens.
 # `captain --no-dashboard` skips it even when this is true, and
 # `captain dashboard` still runs one by hand in any pane.
 enabled = false

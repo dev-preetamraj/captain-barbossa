@@ -148,6 +148,40 @@ class CliCommandTests(SessionCase):
             )
             self.assertEqual(os.environ["CAPTAIN_ASSIGNMENT"], self.assignment["id"])
 
+    def test_task_label_word_count_for_crew_and_assign(self):
+        for command in (["crew"], ["assign", "Jack", "--handoff", self.assignment["id"]]):
+            for label in ("", "Review", "One two three four five"):
+                with (
+                    self.subTest(command=command[0], label=label),
+                    contextlib.redirect_stderr(io.StringIO()) as error,
+                    self.assertRaises(SystemExit),
+                ):
+                    cli.parser().parse_args([*command, "--task", "Full task", "--label", label])
+                self.assertIn("2–4 words", error.getvalue())
+
+    def test_assign_saves_label_separately_from_task_and_mail(self):
+        self.finish()
+        task = "Review the revised panel rendering and report findings."
+        code, output = self.run_cli(
+            "assign",
+            "Jack",
+            "--task",
+            task,
+            "--label",
+            "Review  panel rendering",
+            "--handoff",
+            self.assignment["id"],
+        )
+        self.assertEqual(code, 0)
+        response = json.loads(output)
+        stored = store.read_json(self.directory / "protocol.json")["assignments"][
+            response["assignment_id"]
+        ]
+        self.assertEqual(stored["label"], "Review panel rendering")
+        self.assertEqual(stored["original_task"], task)
+        mail = self.directory / "mail" / "jack" / (response["message_id"] + ".json")
+        self.assertEqual(store.read_json(mail)["text"], task)
+
     def test_handoff_inherits_owned_paths_and_actions_unless_named(self):
         self.finish()
         self.assertEqual(

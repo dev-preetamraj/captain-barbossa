@@ -508,6 +508,7 @@ native sandbox enabled; these commands are not broad native allow rules.
 | Option or setting | Effect or shipped default |
 | --- | --- |
 | `--task TEXT` | Required assignment |
+| `--label TEXT` | Optional 2–4 word [side panel](captain.md#side-panel) label for `crew` or `assign`; does not replace `--task` |
 | `--owns PATH`, `--allow ACTION` | Repeatable ownership and grants |
 | `--agent`, `--model` | Override provider and tier or model |
 | `--profile NAME` | Apply an explicit recruitment preset |

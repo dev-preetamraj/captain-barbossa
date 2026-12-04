@@ -7,6 +7,38 @@ order: 11
 
 Declare tab shapes to control where foreground crew appear. This guide covers automatic placement, explicit splits, and what changes after dismissal.
 
+## Side panel parking and viewers
+
+With `[panel] enabled = true`, the captain starts an owned headless named Herdr
+server using your normal Herdr configuration. Crew panes run there, outside the
+user workspace and tab bar. Each recruit gets its own detached tab; layout shapes
+and split flags do not apply (omit `--direction` and `--split-pane`). The named
+server remains discoverable through `herdr session list`. With the panel disabled,
+the usual captain-first placement is unchanged. The panel uses the
+terminal's default background and highlights only the selected row. It shows a green
+spinner while a protocol crew's owner reports an active native turn, using the same
+signal as `captain status`.
+
+Opening a crew uses the panel pane, never a viewer tab. After checking its
+terminal identity on the named server, the panel hands its entire terminal to
+`herdr --session NAME agent attach PANE`. Return with your Herdr prefix, then
+Backspace, after confirming the one-time [return binding setup](captain.md#side-panel).
+The list redraws with the same selection; the detached crew keeps running.
+Native keys, including Esc and x, go to the attached CLI. `captain focus NAME`
+requests an in-panel view and selects the panel's existing tab; click the panel
+if another pane still has keyboard focus. A request made during an open view is
+served when that view returns.
+
+Captain exit stops and deletes its owned server only when no crew must be kept.
+Unlanded work or failed cleanup preserves the server and its routing record;
+the last successful retirement, or later safe pruning, cleans it up. A server
+startup failure refuses panel launch rather than putting crew in visible tabs.
+
+Background viewers show a refreshed, read-only assignment report or outcome that
+wraps to the panel width. Arrow keys or j/k scroll; x, Esc, or the installed return
+binding restores the list without stopping the crew. The selected crew's detail
+line omits cost when unknown.
+
 ## Choose a shape
 
 Automatic slots follow the declared grid rather than a minimum pane size.
