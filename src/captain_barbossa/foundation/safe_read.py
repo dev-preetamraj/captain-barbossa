@@ -219,6 +219,20 @@ def unsupported_git_metadata(path):
     )
 
 
+def hardened_git(root, deadline):
+    """Validate the checkout's Git metadata and return the root-owned Git executable."""
+    for path in walk_files(root, Path(".git"), deadline, metadata=True):
+        if unsupported_git_metadata(path):
+            fail("unsupported-git", "linked, alternate and partial object stores are unsupported.")
+    validate_git_config(root)
+    executable = GIT.resolve(strict=True)
+    for item in (executable, *executable.parents):
+        info = item.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            fail("unsupported-git", "Git must be a root-owned system executable.")
+    return executable
+
+
 def git_environment():
     return {
         "PATH": "/usr/bin:/bin",

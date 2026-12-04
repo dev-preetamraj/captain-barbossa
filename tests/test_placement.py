@@ -845,6 +845,85 @@ class PaneSplitTests(SessionCase):
             call.args for call in calls.call_args_list if call.args[:2] == ("pane", "move")
         ]
 
+    def test_deleted_server_record_does_not_disable_relayout(self):
+        store.write_json(
+            self.directory / "crew-server.json", {"endpoint": {"name": "cb-old"}, "deleted": True}
+        )
+        records, moves = self.dismiss_with_overflow()
+        self.assertEqual([move[2] for move in moves], ["w1:p9"])
+        self.assertEqual(records["will"]["tab"], "w1:t1")
+
+    def relayout_mixed_roster(self, panel):
+        endpoint = {"name": "cb-test"}
+        store.write_json(
+            self.directory / "crew-server.json", {"endpoint": endpoint, "workspace": "hidden"}
+        )
+        store.write_json(self.directory / "captain.json", {"pane": self.pane["pane_id"]})
+        self.meta["crew"] = {
+            "will": {
+                "pane": "w1:p9",
+                "tab": "w1:t2",
+                "terminal_id": "will-terminal",
+                "column": 1,
+                "row": 1,
+                "status": "started",
+            },
+            "jack": {
+                "pane": "w1:p9",
+                "tab": "w1:t2",
+                "terminal_id": "jack-terminal",
+                "column": 1,
+                "row": 1,
+                "status": "started",
+                "herdr": endpoint,
+            },
+        }
+        store.write_json(self.directory / "session.json", self.meta)
+        original = dict(self.meta["crew"]["jack"])
+
+        def api(*call, **kwargs):
+            self.assertNotIn("endpoint", kwargs)
+            if call[:2] == ("pane", "get"):
+                return {
+                    "pane": self.pane
+                    if call[2] == self.pane["pane_id"]
+                    else {"terminal_id": "will-terminal"}
+                }
+            if call[:2] == ("pane", "list"):
+                return {
+                    "panes": [
+                        {"pane_id": self.pane["pane_id"], "tab_id": "w1:t1"},
+                        {"pane_id": "w1:p9", "tab_id": "w1:t2"},
+                    ]
+                }
+            if call[:2] == ("tab", "list"):
+                return self.tab_list()
+            return {}
+
+        with (
+            pinned(captain_tab=[1, 1]),
+            patch.object(
+                config, "flag", side_effect=lambda section, key: panel and section == "panel"
+            ),
+            patch.object(runtime, "herdr", side_effect=api) as calls,
+            patch.object(Placement, "even_new_pane"),
+        ):
+            agents.relayout_session(Session(self.directory, self.meta))
+        moves = [call.args for call in calls.call_args_list if call.args[:2] == ("pane", "move")]
+        saved = store.read_json(self.directory / "session.json")["crew"]
+        self.assertEqual(saved["jack"], original)
+        return moves, saved
+
+    def test_mixed_roster_relayouts_only_default_server_crew(self):
+        moves, saved = self.relayout_mixed_roster(panel=False)
+        self.assertEqual(len(moves), 1)
+        self.assertEqual(saved["will"]["tab"], "w1:t1")
+
+    def test_side_panel_keeps_leftover_default_crew_out_of_the_captain_tab(self):
+        moves, saved = self.relayout_mixed_roster(panel=True)
+        self.assertEqual(moves, [])
+        self.assertEqual(saved["will"]["tab"], "w1:t2")
+
     def test_manual_relayout_packed_session_moves_nothing(self):
         store.write_json(self.directory / "captain.json", {"pane": self.pane["pane_id"]})
 

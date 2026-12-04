@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from captain_barbossa.commands import agents
 from captain_barbossa.coordination.crew import Crew
-from captain_barbossa.foundation import runtime, store
+from captain_barbossa.foundation import crew_server, runtime, store
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.foundation.sessions import Session
 from captain_barbossa.workspace.placement import Placement
@@ -41,11 +41,27 @@ class SidePanelParkingTests(unittest.TestCase):
         self.assertEqual(spot.tab, "park")
         self.assertEqual(spot.pane, "p2")
 
-    def test_explicit_captain_or_panel_target_refused(self):
-        with patch.object(self.placement, "workspace_panes", return_value=self.groups):
+    def test_detached_recruitment_rejects_split_flags_before_grid_selection(self):
+        with (
+            patch.object(
+                crew_server,
+                "recruitable",
+                return_value={"endpoint": {"name": "cb-test"}, "workspace": "hidden"},
+            ),
+            patch(
+                "captain_barbossa.workspace.placement.launch_choices",
+                return_value=("pi", "model", {}),
+            ),
+            patch.object(self.placement, "fixed_split") as split,
+        ):
             for pane in ("p1", "panel"):
-                with self.subTest(pane=pane), self.assertRaises(CaptainError):
-                    self.placement.fixed_split(None, pane)
+                args = SimpleNamespace(placement=None, direction=None, split_pane=pane)
+                with (
+                    self.subTest(pane=pane),
+                    self.assertRaisesRegex(CaptainError, "omit split flags"),
+                ):
+                    self.placement.resolve(args, self.session.directory)
+            split.assert_not_called()
 
     def test_disabled_preserves_captain_first(self):
         with patch("captain_barbossa.workspace.placement.config.flag", return_value=False):
@@ -60,12 +76,13 @@ class SidePanelParkingTests(unittest.TestCase):
 
     def test_detached_recruitment_never_uses_a_default_server_tab(self):
         endpoint = {"name": "cb-test"}
-        store.write_json(
-            self.session.directory / "crew-server.json",
-            {"endpoint": endpoint, "workspace": "hidden"},
-        )
         args = SimpleNamespace(placement=None, direction=None, split_pane=None)
         with (
+            patch.object(
+                crew_server,
+                "recruitable",
+                return_value={"endpoint": endpoint, "workspace": "hidden"},
+            ),
             patch(
                 "captain_barbossa.workspace.placement.launch_choices",
                 return_value=("pi", "model", {}),
@@ -78,11 +95,41 @@ class SidePanelParkingTests(unittest.TestCase):
             rec = self.placement.resolve(args, self.session.directory)
         self.assertEqual(rec.placement, "tab")
         self.assertIsNone(rec.spot.pane)
+        self.assertEqual(rec.endpoint, endpoint)
+        self.assertEqual(rec.workspace, "hidden")
+        store.write_json(self.session.directory / "crew-server.json", {"deleted": True})
         response = {"root_pane": {"pane_id": "p1", "tab_id": "t1"}}
         with patch.object(runtime, "herdr", return_value=response) as herdr:
             agents.open_pane(self.pane, self.session, None, rec, Path(self.temp.name), "Jack", [])
         self.assertEqual(herdr.call_args.kwargs, {"endpoint": endpoint})
         self.assertEqual(herdr.call_args.args[:4], ("tab", "create", "--workspace", "hidden"))
+
+    def test_disabled_panel_ignores_existing_server_for_new_recruits(self):
+        args = SimpleNamespace(placement="tab", direction=None, split_pane=None)
+        store.write_json(
+            self.session.directory / "crew-server.json",
+            {"endpoint": {"name": "cb-test"}, "workspace": "hidden"},
+        )
+        with (
+            patch("captain_barbossa.workspace.placement.config.flag", return_value=False),
+            patch(
+                "captain_barbossa.workspace.placement.launch_choices",
+                return_value=("pi", "model", {}),
+            ),
+            patch.object(
+                crew_server,
+                "recruitable",
+                return_value={"endpoint": {"name": "cb-test"}, "workspace": "hidden"},
+            ) as recruitable,
+        ):
+            rec = self.placement.resolve(args, self.session.directory)
+        recruitable.assert_not_called()
+        self.assertIsNone(rec.endpoint)
+        self.assertEqual(rec.workspace, "w1")
+        with patch.object(runtime, "herdr", return_value={"root_pane": {"pane_id": "p2"}}) as herdr:
+            agents.open_pane(self.pane, self.session, None, rec, Path(self.temp.name), "Jack", [])
+        self.assertEqual(herdr.call_args.args[:4], ("tab", "create", "--workspace", "w1"))
+        self.assertEqual(herdr.call_args.kwargs, {})
 
     def test_crew_reads_and_doorbells_use_its_recorded_endpoint(self):
         endpoint = {"name": "cb-test"}

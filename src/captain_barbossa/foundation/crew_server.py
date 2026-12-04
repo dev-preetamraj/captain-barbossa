@@ -1,33 +1,96 @@
-"""Owned, headless Herdr sessions for panel crew."""
+"""Owned, headless Herdr sessions for panel crew and the side panel that fronts them."""
 
+import contextlib
+import re
 import time
 from uuid import uuid4
 
 from . import runtime
 from .runtime import HERDR_ERRORS, CaptainError
-from .store import read_json, write_json
+from .store import lock, read_json, write_json
+
+RECORD = "crew-server.json"
+RECORD_LIMIT = 4096
+LAUNCH_LIMIT = 65536
 
 
 def record(directory):
     if directory is None:
         return {}
-    path = directory / "crew-server.json"
-    return read_json(path) if path.exists() else {}
+    path = directory / RECORD
+    if not path.exists():
+        return {}
+    owned = read_json(path, max_bytes=RECORD_LIMIT)
+    endpoint = owned.get("endpoint") if isinstance(owned, dict) else None
+    if not (
+        isinstance(endpoint, dict)
+        and isinstance(endpoint.get("name"), str)
+        and re.fullmatch(r"cb-[0-9a-z]{1,12}", endpoint["name"])
+        and all(isinstance(owned.get(flag, False), bool) for flag in ("exited", "deleted"))
+        and ("workspace" not in owned or isinstance(owned["workspace"], str) and owned["workspace"])
+        and isinstance(owned.get("generation", ""), str | None)
+    ):
+        raise CaptainError(f"Invalid crew server record at {path}; inspect it before relaunching.")
+    return owned
 
 
-def start(directory, project):
+def launch_record(directory):
+    try:
+        launch = read_json(directory / "captain.json", max_bytes=LAUNCH_LIMIT)
+    except HERDR_ERRORS:
+        return {}
+    return launch if isinstance(launch, dict) else {}
+
+
+def close_panel(launch):
+    """Close the launch's side panel only while its pane still has the recorded terminal."""
+    pane, terminal = launch.get("panel"), launch.get("panel_terminal_id")
+    if not all(isinstance(value, str) and value for value in (pane, terminal)):
+        return
+    with contextlib.suppress(*HERDR_ERRORS):
+        actual = runtime.herdr("pane", "get", pane).get("pane", {})
+        if actual.get("terminal_id") == terminal:
+            runtime.herdr("pane", "close", pane)
+
+
+def recruitable(directory):
+    """The record only once its server is ready with a workspace; crew route nowhere else."""
+    owned = record(directory)
+    return owned if owned.get("workspace") and not owned.get("deleted") else {}
+
+
+def running(endpoint):
+    """Only Herdr's explicit not_running status counts as stopped; anything unclear raises."""
+    status = runtime.herdr("status", "server", "--json", endpoint=endpoint, envelope=False)
+    if status.get("running") is True:
+        return True
+    if status.get("running") is False and status.get("status") == "not_running":
+        return False
+    raise CaptainError(f"Herdr gave no clear status for crew server {endpoint['name']}.")
+
+
+def start(directory, project, generation=None):
+    """Stamp the launch generation under crew.lock so an older exit watcher leaves the server."""
+    with lock(directory / "crew.lock"):
+        return _start(directory, project, generation)
+
+
+def _start(directory, project, generation):
     existing = record(directory)
     if existing and not existing.get("deleted"):
-        runtime.herdr("workspace", "list", endpoint=existing["endpoint"])
-        existing["exited"] = False
-        write_json(directory / "crew-server.json", existing)
-        return existing
+        if existing.get("workspace") and running(existing["endpoint"]):
+            runtime.herdr("workspace", "list", endpoint=existing["endpoint"])
+            existing.update(exited=False, generation=generation)
+            write_json(directory / RECORD, existing)
+            return existing
+        stop(directory)
     endpoint = {"name": "cb-" + uuid4().hex[:12]}
-    owned = {"endpoint": endpoint, "exited": False}
-    write_json(directory / "crew-server.json", owned)
-    owner = runtime.herdr("server", endpoint=endpoint, background=True)
-    deadline = time.monotonic() + 15
+    owned = {"endpoint": endpoint, "exited": False, "generation": generation}
+    write_json(directory / RECORD, owned)
+    owner = None
     try:
+        owner = runtime.herdr("server", endpoint=endpoint, background=True)
+        deadline = time.monotonic() + 15
         while True:
             if owner.poll() is not None:
                 raise CaptainError("Crew Herdr server exited before readiness.")
@@ -46,11 +109,18 @@ def start(directory, project):
         if not workspace:
             raise CaptainError("Herdr created no crew workspace identity.")
         owned["workspace"] = workspace
-        write_json(directory / "crew-server.json", owned)
+        write_json(directory / RECORD, owned)
         return owned
-    except BaseException:
-        stop(directory)
-        owner.wait(timeout=15)
+    except BaseException as error:
+        try:
+            stop(directory)
+        except HERDR_ERRORS as cleanup:
+            error.add_note(f"Crew server cleanup failed; record kept: {cleanup}")
+        if owner is not None:
+            try:
+                owner.wait(timeout=15)
+            except HERDR_ERRORS as cleanup:
+                error.add_note(f"Crew server owner did not exit: {cleanup}")
         raise
 
 
@@ -58,27 +128,33 @@ def stop(directory):
     owned = record(directory)
     if not owned or owned.get("deleted"):
         return
-    name = owned["endpoint"]["name"]
-    runtime.herdr("session", "stop", name, "--json", envelope=False)
-    deadline = time.monotonic() + 15
-    while runtime.herdr(
-        "status", "server", "--json", endpoint=owned["endpoint"], envelope=False
-    ).get("running"):
-        if time.monotonic() >= deadline:
-            raise CaptainError("Owned crew server did not stop; retaining its record.")
-        time.sleep(0.1)
-    runtime.herdr("session", "delete", name, "--json", envelope=False)
+    endpoint = owned["endpoint"]
+    if running(endpoint):
+        try:
+            runtime.herdr("session", "stop", endpoint["name"], "--json", envelope=False)
+        except CaptainError:
+            if running(endpoint):
+                raise
+        deadline = time.monotonic() + 15
+        while running(endpoint):
+            if time.monotonic() >= deadline:
+                raise CaptainError("Owned crew server did not stop; retaining its record.")
+            time.sleep(0.1)
+    deleted = runtime.herdr("session", "delete", endpoint["name"], "--json", envelope=False)
+    if deleted.get("deleted") is not True:
+        raise CaptainError("Owned crew server session was not deleted; retaining its record.")
     owned["deleted"] = True
-    write_json(directory / "crew-server.json", owned)
+    write_json(directory / RECORD, owned)
 
 
 def finish(current, *, exiting=False, retired=None):
+    """Callers hold crew.lock; it is a flock, so taking it here would self-deadlock."""
     owned = record(current.directory)
     if not owned or owned.get("deleted"):
         return
     if exiting:
         owned["exited"] = True
-        write_json(current.directory / "crew-server.json", owned)
+        write_json(current.directory / RECORD, owned)
     if not owned.get("exited"):
         return
     if any(
@@ -89,3 +165,5 @@ def finish(current, *, exiting=False, retired=None):
     ):
         return
     stop(current.directory)
+    # A panel kept at captain exit only fronted this server's crew.
+    close_panel(launch_record(current.directory))

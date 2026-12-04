@@ -314,6 +314,37 @@ class WorktreeLifecycleTests(SessionCase):
                 self.assertEqual(collected, [manifest["id"]])
                 self.assertFalse(Path(record["execution_root"]).exists())
 
+    def test_server_cleanup_failure_preserves_result_and_history(self):
+        self.verified_lifetime()
+        record = worktrees.create(self.session, self.reserve()["id"])
+        crew = SimpleNamespace(
+            is_background=False,
+            is_protocol=False,
+            crew_id="Elizabeth",
+            session=self.session,
+            record={
+                "lifetime_id": record["incarnation_id"],
+                "worktree_id": record["id"],
+                "herdr": "crew-server",
+            },
+        )
+        history = {"state": "complete"}
+        with (
+            patch.object(retirement, "stop", return_value=lifetime.Verdict(True, "stopped")),
+            patch.object(retirement.native_history, "cleanup", return_value=history),
+            patch.object(retirement.protocol, "active_assignment", return_value={"paths": ["."]}),
+            patch.object(retirement.crew_server, "finish", side_effect=CaptainError("stop failed")),
+        ):
+            state = retirement.retire(crew)
+        self.assertEqual(state["lifetime"], {"ok": True, "reason": "stopped"})
+        self.assertEqual(state["history"], history)
+        self.assertEqual(state["worktree"], "removed")
+        self.assertEqual(
+            results.read(self.session, state["result_id"])["worktree_id"], record["id"]
+        )
+        self.assertEqual(state["server"], {"ok": False, "reason": "stop failed"})
+        self.assertFalse(Path(record["execution_root"]).exists())
+
     def retire(self, record):
         crew = SimpleNamespace(
             is_background=False,

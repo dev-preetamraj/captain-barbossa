@@ -8,7 +8,7 @@ from unittest.mock import Mock, call, patch
 
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.foundation.sessions import Session
-from captain_barbossa.workspace import panel, panel_state, viewer
+from captain_barbossa.workspace import panel, panel_state, text, viewer
 
 
 class SidePanelViewerTests(unittest.TestCase):
@@ -72,6 +72,35 @@ class SidePanelViewerTests(unittest.TestCase):
         viewer.curses.reset_prog_mode.assert_called_once()
         self.screen.clearok.assert_called_once_with(True)
 
+    def test_panel_refresh_and_viewer_restore_use_configured_interval(self):
+        with (
+            patch.object(panel.config, "number", side_effect=[2.5, 0.25, 60.0]) as number,
+            patch.object(
+                panel.curses,
+                "wrapper",
+                side_effect=lambda start, *args: start(self.screen, *args),
+            ),
+            patch("captain_barbossa.workspace.panel_binding.install", return_value=False),
+            patch.object(panel, "_run") as run,
+        ):
+            self.assertEqual(panel.main(self.session), 0)
+        self.assertEqual(
+            number.call_args_list,
+            [
+                call("panel", "interval"),
+                call("panel", "query_timeout"),
+                call("panel", "git_recheck"),
+            ],
+        )
+        self.assertEqual(run.call_args.args[5], 2.5)
+        with patch.object(panel_state, "snapshot") as snapshot:
+            run.call_args.args[1]()
+        snapshot.assert_called_once_with(self.session, 0.25, 60.0)
+
+        with patch.object(viewer.runtime, "herdr", side_effect=self.herdr):
+            run.call_args.args[2]("Jack")
+        self.screen.timeout.assert_called_with(2500)
+
     def test_detached_target_is_verified_and_attached_on_named_server(self):
         endpoint = {"name": "cb-test"}
         self.session.meta["crew"]["jack"]["herdr"] = endpoint
@@ -134,6 +163,52 @@ class SidePanelViewerTests(unittest.TestCase):
         )
         self.assertIsNone(viewer.requested(self.session))
 
+    def test_consuming_focus_request_does_not_unlink_concurrent_replacement(self):
+        path = self.session.directory / "panel-open.json"
+        path.write_text(json.dumps({"name": "Jack", "incarnation": "inc1"}))
+        newer = json.dumps({"name": "Jack", "incarnation": "inc1", "seq": 2})
+        original = viewer.read_json
+
+        def read_then_replace(target, **kwargs):
+            data = original(target, **kwargs)
+            path.write_text(newer)
+            return data
+
+        with patch.object(viewer, "read_json", side_effect=read_then_replace):
+            self.assertEqual(viewer.requested(self.session), "Jack")
+        self.assertEqual(path.read_text(), newer)
+        self.assertEqual(list(self.session.directory.glob("*.claim")), [])
+        self.assertEqual(viewer.requested(self.session), "Jack")
+        self.assertFalse(path.exists())
+
+    def test_invalid_or_oversized_focus_record_is_rejected(self):
+        path = self.session.directory / "panel-open.json"
+        for body in (
+            "[]",
+            json.dumps({"name": 1, "incarnation": "inc1"}),
+            json.dumps({"name": "Jack"}),
+            json.dumps({"name": "Jack", "incarnation": "inc1", "pad": "x" * 5000}),
+        ):
+            with self.subTest(body=body[:40]):
+                path.write_text(body)
+                self.assertIsNone(viewer.requested(self.session))
+                self.assertFalse(path.exists())
+        self.session.meta["crew"]["jack"] = "broken"
+        self.save()
+        path.write_text(json.dumps({"name": "Jack", "incarnation": "inc1"}))
+        self.assertIsNone(viewer.requested(self.session))
+
+    def test_invalid_captain_record_cannot_trigger_focus(self):
+        record = self.session.directory / "captain.json"
+        for body in ("[]", json.dumps({"panel": 7, "panel_terminal_id": "t"}), "x" * 70000):
+            with self.subTest(body=body[:20]):
+                record.write_text(body)
+                with patch.object(viewer.runtime, "herdr") as herdr:
+                    with self.assertRaisesRegex(CaptainError, "no side panel"):
+                        viewer.open(self.session, "Jack")
+                herdr.assert_not_called()
+                self.assertFalse((self.session.directory / "panel-open.json").exists())
+
     def test_selection_dismissed_after_list_render_stays_on_list(self):
         self.screen.getmaxyx.return_value = (20, 40)
         keys = iter((ord("x"), 10))
@@ -188,7 +263,7 @@ class SidePanelViewerTests(unittest.TestCase):
             patch.object(viewer, "show_report") as show,
         ):
             viewer.open(self.session, "Jack", self.screen)
-        show.assert_called_once_with(self.screen, self.session, "Jack")
+        show.assert_called_once_with(self.screen, self.session, "Jack", None)
         herdr.assert_not_called()
         viewer.panel_binding.installed.assert_not_called()
 
@@ -208,6 +283,10 @@ class SidePanelViewerTests(unittest.TestCase):
             ],
         )
         self.assertEqual(screen.addnstr.call_args.args[-1], 12)
+
+    def test_wrapped_reports_preserve_wide_and_combining_characters(self):
+        self.assertEqual(list(text.wrap_report("ab界 e\u0301f gh", 4)), ["ab界", "e\u0301f", "gh"])
+        self.assertEqual(list(text.wrap_report("界a\u0301", 1)), ["\ufffd", "a\u0301"])
 
     def test_report_scrolls_long_words_by_cells_and_reflows_on_resize(self):
         screen = Mock()

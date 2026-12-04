@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .foundation import config, runtime, sessions, store
+from .foundation import config, crew_server, runtime, sessions, store
 from .foundation.runtime import CaptainError
 
 
@@ -1025,8 +1025,9 @@ def close(session, ref):
                 "pane", {}
             )
         except runtime.HERDR_ERRORS as exc:
-            # Shutdown is proven already; a missing exact pane needs no close.
-            if not re.search(r"\bpane_not_found\b", str(exc)):
+            if not re.search(r"\bpane_not_found\b", str(exc)) and not (
+                expected.get("herdr") and crew_server.running(expected["herdr"]) is False
+            ):
                 raise
             _close_state(session, ref, "closed")
             return check(session, ref, **identity, scope=scope)

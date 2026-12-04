@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
-from captain_barbossa.workspace import panel, panel_binding
+from captain_barbossa.workspace import dashboard, panel, panel_binding
 from captain_barbossa.workspace.panel_state import CrewRow, Snapshot
 
 NORMAL_40 = [
@@ -113,6 +113,34 @@ class SidePanelViewTests(unittest.TestCase):
             sum(2 if unicodedata.east_asian_width(c) == "W" else 1 for c in task.text), 32
         )
 
+    def test_panel_and_dashboard_share_numeric_rounding(self):
+        for tokens, cost in ((999_999, 0.004), (9_999, 1.005), (130_000, 12.344), (7, None)):
+            with self.subTest(tokens=tokens, cost=cost):
+                snapshot = replace(self.normal, tokens=tokens, cost_usd=cost)
+                session = panel.render(snapshot, 60, None)[-3].text
+                _, _, _, _, dash_tokens, dash_cost, _ = dashboard._cells(
+                    ("TOTAL", "-", "-", None, tokens, cost, None, ("", "", "")), frozenset()
+                )
+                self.assertTrue(session.rstrip().endswith(f"{dash_cost} \u00b7 {dash_tokens} tok"))
+
+    def test_panel_missing_values_render_hyphens(self):
+        entry = replace(self.normal.crew[0], provider="", model=None, cost_usd=None)
+        snapshot = replace(
+            self.normal,
+            branch="",
+            age_s=None,
+            added=None,
+            removed=None,
+            crew=(entry,),
+            tokens=None,
+            cost_usd=None,
+        )
+        rows = [row.text for row in panel.render(snapshot, 40, None)]
+        self.assertEqual(rows[2], "  -".ljust(40))
+        self.assertIn("  - / -".ljust(40), rows)
+        self.assertIn("  Session                   $? \u00b7 - tok  ", rows)
+        self.assertFalse(any("\u2014" in row for row in rows))
+
     def test_selection_keeps_detail_and_entry_positions_fixed(self):
         will = panel.render(self.busy, 40, "Will")
         ana = panel.render(self.busy, 40, "Anamaria")
@@ -205,7 +233,7 @@ class SidePanelViewTests(unittest.TestCase):
             patch.object(panel, "_run") as run,
         ):
             run.side_effect = lambda *args: set_delay.assert_called_once_with(25)
-            panel._start(Mock(), Mock())
+            panel._start(Mock(), Mock(), 1.0, 0.5, 60.0)
         run.assert_called_once()
 
     def test_keys_mouse_and_resize_keep_selection_by_name(self):

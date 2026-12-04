@@ -19,7 +19,6 @@ from ..coordination import protocol
 from ..foundation import sessions, store
 from ..foundation.runtime import CaptainError
 from ..foundation.safe_read import (
-    GIT,
     MAX_BYTES,
     TIMEOUT,
     check_deadline,
@@ -27,10 +26,9 @@ from ..foundation.safe_read import (
     fail,
     git_command,
     git_environment,
+    hardened_git,
     read_bytes,
     relative,
-    unsupported_git_metadata,
-    validate_git_config,
     walk_files,
 )
 
@@ -146,15 +144,7 @@ def _git(root, operation, staged, deadline, text=None, registration=None):
         metadata_root = Path(registration["project"])
     elif (root / ".git").is_symlink() or not (root / ".git").is_dir():
         fail("unsupported-git", "an ordinary or registered .git directory is required.")
-    for path in walk_files(metadata_root, Path(".git"), deadline, metadata=True):
-        if unsupported_git_metadata(path):
-            fail("unsupported-git", "linked, alternate and partial object stores are unsupported.")
-    validate_git_config(metadata_root)
-    executable = GIT.resolve(strict=True)
-    for item in (executable, *executable.parents):
-        info = item.stat()
-        if info.st_uid != 0 or info.st_mode & 0o022:
-            fail("unsupported-git", "Git must be a root-owned system executable.")
+    executable = hardened_git(metadata_root, deadline)
     env = git_environment()
     commands = {
         "status": [

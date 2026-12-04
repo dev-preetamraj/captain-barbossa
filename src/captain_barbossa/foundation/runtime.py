@@ -35,6 +35,10 @@ def executable(name):
     return path
 
 
+def endpoint_args(endpoint: dict | None) -> list[str]:
+    return ["--session", endpoint["name"]] if endpoint else []
+
+
 def herdr(
     *args,
     timeout=15,
@@ -45,8 +49,7 @@ def herdr(
     envelope=True,
     interactive=False,
 ):
-    route = ["--session", endpoint["name"]] if endpoint else []
-    command = [executable("herdr"), *route, *args]
+    command = [executable("herdr"), *endpoint_args(endpoint), *args]
     environment = {}
     if endpoint:
         environment["env"] = {
@@ -111,3 +114,18 @@ def current_pane():
     if not all(pane.get(key) for key in ("workspace_id", "tab_id", "pane_id")):
         raise CaptainError("Could not identify the current Herdr workspace and pane.")
     return pane
+
+
+def created_terminal_id(pane_id, workspace_id, tab_id, endpoint=None):
+    """Read a new pane's terminal ID back when Herdr's create response omitted it."""
+    actual = herdr("pane", "get", pane_id, endpoint=endpoint).get("pane", {})
+    if (actual.get("pane_id"), actual.get("workspace_id"), actual.get("tab_id")) != (
+        pane_id,
+        workspace_id,
+        tab_id,
+    ):
+        raise CaptainError(
+            "Herdr returned an unexpected response for herdr pane get; "
+            "cannot verify the new pane's terminal identity."
+        )
+    return actual.get("terminal_id")

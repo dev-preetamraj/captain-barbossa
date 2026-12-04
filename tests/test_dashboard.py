@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from captain_barbossa.foundation import runtime, sessions, store
 from captain_barbossa.native.usage import RATE_WINDOW
-from captain_barbossa.workspace import dashboard
+from captain_barbossa.workspace import dashboard, text
 from tests.home_isolation import HERDR, SessionCase
 
 # A tall, wide pane: individual tests narrow or shorten it on purpose.
@@ -517,7 +517,7 @@ class FormattingTests(unittest.TestCase):
             None: "-",
         }
         for value, expected in cases.items():
-            self.assertEqual(dashboard._tokens(value), expected, value)
+            self.assertEqual(text.tokens(value), expected, value)
 
     def test_the_bar_uses_the_nearest_fifth_and_never_inflates_small_usage(self):
         cases = {

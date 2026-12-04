@@ -54,6 +54,14 @@ shutdown_timeout = 5.0
 [panel]
 # Open the side panel to the right of the native captain at launch.
 enabled = false
+# Share of the split the native captain keeps, so the panel gets the remainder.
+ratio = 0.7
+# Seconds between panel refreshes and viewer restoration.
+interval = 1.0
+# Seconds allowed for each Git or Herdr snapshot query.
+query_timeout = 0.5
+# Seconds before the panel repeats a repository Git safety check.
+git_recheck = 60.0
 
 [dashboard]
 # Open the crew token-usage pane below the captain at launch when no side panel opens.

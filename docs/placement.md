@@ -13,10 +13,11 @@ With `[panel] enabled = true`, the captain starts an owned headless named Herdr
 server using your normal Herdr configuration. Crew panes run there, outside the
 user workspace and tab bar. Each recruit gets its own detached tab; layout shapes
 and split flags do not apply (omit `--direction` and `--split-pane`). The named
-server remains discoverable through `herdr session list`. With the panel disabled,
-the usual captain-first placement is unchanged. The panel uses the
-terminal's default background and highlights only the selected row. It shows a green
-spinner while a protocol crew's owner reports an active native turn, using the same
+server remains discoverable through `herdr session list`.
+With the panel disabled, new crew use the usual captain-first placement on the default server, even if the session retains a crew-server record.
+Existing crew keep their recorded server.
+The panel uses the terminal's default background and highlights only the selected row. It shows green
+"working" text while a protocol crew's owner reports an active native turn, using the same
 signal as `captain status`.
 
 Opening a crew uses the panel pane, never a viewer tab. After checking its
@@ -33,6 +34,12 @@ Captain exit stops and deletes its owned server only when no crew must be kept.
 Unlanded work or failed cleanup preserves the server and its routing record;
 the last successful retirement, or later safe pruning, cleans it up. A server
 startup failure refuses panel launch rather than putting crew in visible tabs.
+Recruitment resolves the server and workspace once under the crew metadata lock, and routes to the crew server only when the panel is enabled and the server is ready.
+On resume, a server that Herdr reports as not running (after a reboot or Herdr
+restart), or one that never became ready, is cleaned up and replaced with a new
+named server. An unclear status, such as a timeout or permission error, refuses
+the launch and keeps the record. A stopped or already removed server counts as
+cleaned up, and its record is kept until Herdr confirms the deletion.
 
 Background viewers show a refreshed, read-only assignment report or outcome that
 wraps to the panel width. Arrow keys or j/k scroll; x, Esc, or the installed return
@@ -216,6 +223,9 @@ For `[1, 2, 2]` filled with crew 1 and 3 in column 2 and crew 2 and 4 in column 
 
 After any dismissal in a live workspace, the remaining auto-placed foreground crew are repacked into `captain_tab` first, then crew tabs in recruitment order using `crew_tab`.
 Run `captain relayout` to repack manually, including after changing layout settings.
+In a mixed roster, only default-server crew are repacked; crew with a recorded server endpoint stay put.
+With the side panel on, repacking skips the captain's tab and uses crew tabs only.
+Retained or deleted crew-server records do not disable repacking.
 Each gap takes the last surplus pane from the last mapped tab; already packed panes stay put.
 Herdr closes emptied trailing tabs automatically.
 
@@ -250,6 +260,17 @@ The captain's own pane is the user's terminal, so it stays. The exit watcher att
 
 Once a crew is confirmed stopped, unread mail is marked `bounced`, unfinished work is closed with the report `Crew stopped at captain exit.`, and the crew is marked `dismissed`. Isolated checkout results are collected before retirement. This cleanup is not a successful task report.
 
+The side panel closes only when no crew stay on the crew server.
+When crew are kept, the panel stays open as the way to reach them, and the exit message names them.
+Dismissing the last of them stops the crew server and closes the kept panel; a resumed launch closes it before opening its own.
+A resumed `--session` launch owns the panel and server from then on; an older exit watcher leaves both alone.
+
+A crew server that Herdr explicitly reports as not running confirms pane closure only after managed-writer shutdown is verified.
+An unreachable or unclear server status does not authorize cleanup.
+Server cleanup failures are recorded separately from lifetime, history and checkout results, so those results survive dismissal.
+Crew-server panes and viewers still close through their recorded server when the captain's workspace is gone.
+A dead crew server alone does not block session pruning; unresolved assignments, lifetimes, results and history still do.
+
 `captain` execs the native CLI over itself, so there is no exit hook to hang this on. It
 forks a watcher first (`launch.close_panes_on_exit`), which polls `getppid()` once a
 second and runs the teardown once it has been reparented away from the CLI. Polling
@@ -260,7 +281,8 @@ teardown with it, and it only ever closes pane ids this session's own records na
 pane already gone is not news, and Herdr closes a tab whose last pane goes with it.
 
 It is best effort at both ends: a watcher that cannot be forked is reported and the
-captain launches regardless, and a Herdr call that fails during teardown does not stop
+captain launches regardless (with the side panel on, the launch stops and closes the
+panel instead), and a Herdr call that fails during teardown does not stop
 the remaining panes from closing.
 
 ### Editing the shape mid-session

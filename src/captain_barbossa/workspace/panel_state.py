@@ -9,11 +9,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..coordination.crew import Crew
-from ..foundation import runtime
-from ..foundation.safe_read import git_command, git_environment, read_bytes
+from ..foundation import config, runtime
+from ..foundation.safe_read import git_command, git_environment, hardened_git, read_bytes
 from ..foundation.sessions import Session
 from ..foundation.store import read_json
 from ..native.usage import usage_for_events
+
+_GIT_CHECKS = {}
 
 
 @dataclass(frozen=True)
@@ -69,34 +71,59 @@ def _usage(path):
         return {}
 
 
-def _git(project):
+def _git(project, timeout, recheck):
+    try:
+        root = Path(project).resolve(strict=True)
+    except (OSError, ValueError):
+        return "-", None, None
+
+    now = time.monotonic()
+    checked = _GIT_CHECKS.get(root)
+    if checked is None or now - checked[0] > recheck:
+        try:
+            executable = hardened_git(root, now + timeout)
+        except (runtime.CaptainError, OSError, ValueError):
+            executable = None
+        _GIT_CHECKS[root] = now, executable
+    else:
+        executable = checked[1]
+    if executable is None:
+        return "-", None, None
+
     def run(*args):
         result = subprocess.run(
-            [*git_command("/usr/bin/git"), "-C", str(project), *args],
+            [*git_command(executable), "-C", str(root), *args],
             env=git_environment(),
             capture_output=True,
             text=True,
-            timeout=0.5,
+            timeout=timeout,
             check=True,
         )
         return result.stdout.strip()
 
     try:
         branch = run("symbolic-ref", "--short", "HEAD")
+        text = run(
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=all",
+            "--shortstat",
+            "HEAD",
+            "--",
+        )
     except (OSError, subprocess.SubprocessError, ValueError):
-        branch = "-"
-    try:
-        text = run("diff", "--no-ext-diff", "--no-textconv", "--shortstat", "HEAD", "--")
-        added = re.search(r"(\d+) insertion", text)
-        removed = re.search(r"(\d+) deletion", text)
-        return branch, int(added[1]) if added else 0, int(removed[1]) if removed else 0
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return branch, None, None
+        return "-", None, None
+    added = re.search(r"(\d+) insertion", text)
+    removed = re.search(r"(\d+) deletion", text)
+    return branch, int(added[1]) if added else 0, int(removed[1]) if removed else 0
 
 
-def _live(endpoint):
+def _live(endpoint, timeout):
     try:
-        agents = runtime.herdr("agent", "list", timeout=0.5, endpoint=endpoint).get("agents", [])
+        agents = runtime.herdr("agent", "list", timeout=timeout, endpoint=endpoint).get(
+            "agents", []
+        )
         return {
             a["name"]: a.get("agent_status")
             for a in agents
@@ -130,12 +157,11 @@ def _event_state(directory, stem, incarnation):
     return None
 
 
-def snapshot(session: Session) -> Snapshot:
-    """No writes, network pricing refresh, per-crew pane calls or quota guesses.
-
-    Git counts tracked staged plus unstaged changes against HEAD. Ages are unknown
-    unless a persisted timestamp exists; file mtimes are not assignment clocks.
-    """
+def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot:
+    query_timeout = (
+        config.number("panel", "query_timeout") if query_timeout is None else query_timeout
+    )
+    git_recheck = config.number("panel", "git_recheck") if git_recheck is None else git_recheck
     now = time.time()
     meta = _json(session.meta_path) or _mapping(session.meta)
     directory = session.directory
@@ -194,7 +220,7 @@ def snapshot(session: Session) -> Snapshot:
             route = _mapping(endpoint).get("name")
             if isinstance(route, str) or endpoint is None:
                 if route not in live:
-                    live[route] = _live(endpoint)
+                    live[route] = _live(endpoint, query_timeout)
                 native = live[route].get(str(record.get("agent")))
             else:
                 native = None
@@ -236,7 +262,7 @@ def snapshot(session: Session) -> Snapshot:
     }
     crew.sort(key=lambda row: (order[row.state], row.name))
     background.sort(key=lambda row: (order[row.state], row.name))
-    branch, added, removed = _git(project)
+    branch, added, removed = _git(project, query_timeout, git_recheck)
     return Snapshot(
         project.name,
         branch,

@@ -15,6 +15,7 @@ from ..foundation.store import read_json, state_root, temp_root
 from ..native import usage
 from ..native.models import MODELS
 from ..native.usage import RATE_WINDOW, model_for_events, usage_for_events
+from . import text as fmt
 
 # Label, base width, right-aligned. A column grows to fit its content; the base keeps
 # the frame steady when a number briefly shortens. See docs/_internal/dashboard-layout.md.
@@ -39,33 +40,10 @@ MANDATORY_ROWS = 3
 LADDER = ("meta", "alias", "trunc", "bar", "agent")
 
 _DATE = re.compile(r"-\d{8}$")
-_UNITS = ((10**9, "B"), (10**6, "M"), (10**3, "k"))
-
-
-def _tokens(value):
-    """Decimal suffix at three significant digits: 999, 1.00k, 130k, 2.70M."""
-    if value is None:
-        return "-"
-    for scale, suffix in _UNITS:
-        scaled = value / scale
-        # Rounding decides the unit, so 999,999 promotes from 1000k to 1.00M.
-        if scaled >= 0.9995:
-            decimals = 2 if scaled < 9.995 else 1 if scaled < 99.95 else 0
-            return f"{scaled:.{decimals}f}{suffix}"
-    return str(value)
-
-
-def _money(value):
-    """USD at two decimals; `$?` when pricing is unknown, never a fabricated zero."""
-    if value is None:
-        return "$?"
-    if 0 < value < 0.005:
-        return "<$0.01"
-    return f"${value:.2f}"
 
 
 def _rate(value):
-    return "-" if value is None else _money(value)
+    return "-" if value is None else fmt.money(value)
 
 
 def _ctx(pct, drops):
@@ -266,8 +244,8 @@ def _footer(retired, incomplete, width):
         tokens, tokens_gap = _agg([item[0] for item in retired])
         cost, cost_gap = _agg([item[1] for item in retired])
         spend = (
-            f"{_tokens(tokens)}{'+?' if tokens_gap else ''}"
-            f" tok/{_money(cost)}{'+?' if cost_gap else ''}"
+            f"{fmt.tokens(tokens)}{'+?' if tokens_gap else ''}"
+            f" tok/{fmt.money(cost)}{'+?' if cost_gap else ''}"
         )
         long = f"TOTAL includes retired({len(retired)}): {spend}; USD list est; {tail}"
         short = f"Incl retired({len(retired)}): {spend}; USD est; {tail}"
@@ -286,8 +264,8 @@ def _cells(row, drops):
         agent,
         str(status),
         _ctx(pct, drops),
-        _tokens(tokens) + (marks[0] if tokens is not None else ""),
-        _money(cost) + (marks[1] if cost is not None else ""),
+        fmt.tokens(tokens) + (marks[0] if tokens is not None else ""),
+        fmt.money(cost) + (marks[1] if cost is not None else ""),
         _rate(rate) + (marks[2] if rate is not None else ""),
     )
 
@@ -345,7 +323,7 @@ def _notice(rows, retired):
     if retired:
         tokens, _ = _agg([item[0] for item in retired])
         cost, _ = _agg([item[1] for item in retired])
-        lines.append(f"retired({len(retired)}): {_tokens(tokens)} tok/{_money(cost)}")
+        lines.append(f"retired({len(retired)}): {fmt.tokens(tokens)} tok/{fmt.money(cost)}")
     return "\n".join(lines)
 
 

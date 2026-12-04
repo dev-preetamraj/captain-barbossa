@@ -7,7 +7,7 @@ from ..checkout import results, worktrees
 from ..coordination import background, background_state, protocol, protocol_owner
 from ..coordination.crew import Crew
 from ..foundation import config, crew_server, store
-from ..foundation.runtime import CaptainError
+from ..foundation.runtime import HERDR_ERRORS, CaptainError
 from ..foundation.store import read_json
 from ..native import native_history
 
@@ -116,7 +116,10 @@ def retire(crew):
             except CaptainError as exc:
                 state["worktree"] = f"retained: {exc}"
     if verdict.ok and crew.record.get("herdr"):
-        crew_server.finish(crew.session, retired=crew.crew_id)
+        try:
+            crew_server.finish(crew.session, retired=crew.crew_id)
+        except HERDR_ERRORS as exc:
+            state["server"] = {"ok": False, "reason": str(exc)}
     return state
 
 

@@ -1,12 +1,14 @@
 """Side panel data is read-only, incarnation scoped, and honest about unknowns."""
 
 import json
+import shlex
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import call, patch
 
+from captain_barbossa.foundation import safe_read
 from captain_barbossa.foundation.sessions import Session
 from captain_barbossa.foundation.store import lock
 from captain_barbossa.transport import protocol_state
@@ -92,7 +94,7 @@ class SidePanelSnapshotTests(unittest.TestCase):
 
         result = self.snapshot()
 
-        self.assertEqual(self._live.call_args_list, [call(endpoint), call(None)])
+        self.assertEqual(self._live.call_args_list, [call(endpoint, 0.5), call(None, 0.5)])
         self.assertEqual(
             {row.name: row.state for row in result.crew},
             {"Will": "working", "Jack": "working", "Gibbs": "idle"},
@@ -191,19 +193,94 @@ class SidePanelGitTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def test_git_totals_and_bounded_failure(self):
-        with patch.object(panel_state.subprocess, "run") as run:
-            run.side_effect = [
-                subprocess.CompletedProcess([], 0, "main\n"),
-                subprocess.CompletedProcess(
-                    [], 0, " 2 files changed, 8 insertions(+), 3 deletions(-)\n"
-                ),
-            ]
-            self.assertEqual(panel_state._git(self.root), ("main", 8, 3))
-            command = run.call_args.args[0]
-            self.assertIn("--no-ext-diff", command)
-            self.assertIn("--no-textconv", command)
-            self.assertEqual(run.call_args.kwargs["env"]["GIT_OPTIONAL_LOCKS"], "0")
-            self.assertEqual(run.call_args.kwargs["timeout"], 0.5)
-            run.side_effect = subprocess.TimeoutExpired("git", 0.5)
-            self.assertEqual(panel_state._git(self.root), ("-", None, None))
+    def repository(self, name):
+        root = self.root / name
+        root.mkdir()
+        self.git(root, "init", "-q")
+        self.git(root, "branch", "-M", "main")
+        self.git(root, "config", "user.name", "Panel Test")
+        self.git(root, "config", "user.email", "panel@example.com")
+        (root / "tracked.txt").write_text("one\n")
+        self.git(root, "add", "tracked.txt")
+        self.git(root, "commit", "-qm", "initial")
+        return root
+
+    def git(self, root, *args):
+        subprocess.run(
+            [str(safe_read.GIT), *args],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_panel_git_read_reports_real_repository_changes(self):
+        root = self.repository("changes")
+        (root / "tracked.txt").write_text("two\nthree\n")
+
+        self.assertEqual(panel_state._git(root, 0.5, 60.0), ("main", 2, 1))
+
+    def test_panel_git_read_rejects_unsafe_repository_config(self):
+        root = self.repository("unsafe")
+        with (root / ".git/config").open("a") as config_file:
+            config_file.write("\n[include]\n\tpath = /tmp/unsafe-panel-config\n")
+
+        self.assertEqual(panel_state._git(root, 0.5, 60.0), ("-", None, None))
+
+    def test_panel_git_read_rejects_linked_common_directory(self):
+        root = self.repository("linked")
+        other = self.repository("other")
+        (root / ".git/commondir").write_text(str(other / ".git") + "\n")
+
+        self.assertEqual(panel_state._git(root, 0.5, 60.0), ("-", None, None))
+
+    def test_panel_git_read_does_not_run_filter_drivers(self):
+        root = self.repository("filter")
+        marker = self.root / "filter-ran"
+        driver = self.root / "filter-driver"
+        driver.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\ncat\n")
+        driver.chmod(0o755)
+        self.git(root, "config", "filter.panel.clean", str(driver))
+        (root / ".gitattributes").write_text("tracked.txt filter=panel\n")
+        (root / "tracked.txt").write_text("changed\n")
+
+        self.assertEqual(panel_state._git(root, 0.5, 60.0), ("-", None, None))
+        self.assertFalse(marker.exists())
+
+    def test_panel_git_failure_keeps_change_counts_unknown(self):
+        self.assertEqual(panel_state._git(self.root / "missing", 0.5, 60.0), ("-", None, None))
+
+    def test_panel_git_check_reruns_only_after_recheck_interval(self):
+        accepted = self.root / "accepted"
+        refused = self.root / "refused"
+        accepted.mkdir()
+        refused.mkdir()
+        completed = subprocess.CompletedProcess([], 0, "main\n")
+        with (
+            patch.object(panel_state.time, "monotonic", side_effect=[0, 59, 61, 100, 159]),
+            patch.object(
+                panel_state,
+                "hardened_git",
+                side_effect=[
+                    safe_read.GIT,
+                    safe_read.GIT,
+                    panel_state.runtime.CaptainError("refused"),
+                ],
+            ) as hardened_git,
+            patch.object(panel_state.subprocess, "run", return_value=completed) as run,
+        ):
+            self.assertEqual(panel_state._git(accepted, 0.5, 60.0), ("main", 0, 0))
+            self.assertEqual(panel_state._git(accepted, 0.5, 60.0), ("main", 0, 0))
+            self.assertEqual(panel_state._git(accepted, 0.5, 60.0), ("main", 0, 0))
+            self.assertEqual(panel_state._git(refused, 0.5, 60.0), ("-", None, None))
+            self.assertEqual(panel_state._git(refused, 0.5, 60.0), ("-", None, None))
+
+        self.assertEqual(
+            hardened_git.call_args_list,
+            [
+                call(accepted.resolve(), 0.5),
+                call(accepted.resolve(), 61.5),
+                call(refused.resolve(), 100.5),
+            ],
+        )
+        self.assertEqual(run.call_count, 6)

@@ -45,6 +45,8 @@ class Recruitment:
     spot: Spot
     model: str
     sources: dict
+    workspace: str
+    endpoint: dict | None = None
 
 
 def crew_agent(flag, directory):
@@ -103,7 +105,11 @@ class Placement:
     def __init__(self, pane, current, dashboard=None):
         self.pane = pane
         self.dashboard = dashboard
-        self.active = [crew.record for crew in Crew.members(current) if not crew.is_dismissed]
+        self.active = [
+            crew.record
+            for crew in Crew.members(current)
+            if not crew.is_dismissed and not crew.record.get("herdr")
+        ]
         self.crew_tabs = []
         self.verified = set()
         for crew in self.active:
@@ -563,14 +569,13 @@ class Placement:
         return spot
 
     def resolve(self, args, directory):
-        """Every recruitment input from flags, settings and captain.json; never a prompt
-        unless the agent has no answer anywhere. The model resolves before the spot, since
-        a bad model must fail before any pane is touched.
-        """
+        """Resolve under crew.lock so placement and routing share the same roster."""
         agent, model, sources = launch_choices(args, directory)
         placement, placement_source = crew_placement(args)
-        server = crew_server.record(directory)
-        if server and not server.get("deleted"):
+        if config.flag("panel", "enabled"):
+            server = crew_server.recruitable(directory)
+            if not server:
+                raise CaptainError("The side panel has no owned crew server; relaunch the captain.")
             if args.direction or args.split_pane:
                 raise CaptainError("Panel crew use a detached server; omit split flags.")
             return Recruitment(
@@ -579,9 +584,9 @@ class Placement:
                 Spot(reason="detached panel crew"),
                 model,
                 {**sources, "placement": "side panel detached server"},
+                workspace=server["workspace"],
+                endpoint=server["endpoint"],
             )
-        if config.flag("panel", "enabled"):
-            raise CaptainError("The side panel has no owned crew server; relaunch the captain.")
         if placement == "tab":
             if args.direction or args.split_pane:
                 raise CaptainError("--direction and --split-pane apply only to --placement pane.")
@@ -595,6 +600,7 @@ class Placement:
             spot,
             model,
             {**sources, "placement": placement_source},
+            workspace=self.pane["workspace_id"],
         )
 
     def fixed_split(self, direction, split_pane):
@@ -613,10 +619,6 @@ class Placement:
                     f"Pane {split_pane} is not in this workspace (closed or mistyped). "
                     f"Panes: {listed}. Omit --split-pane for the next free slot."
                 )
-        if config.flag("panel", "enabled") and tab_id == self.pane["tab_id"]:
-            raise CaptainError(
-                "The side panel reserves the captain tab. Omit --split-pane to park the crew."
-            )
         if free is None:
             return self.auto_split(None, split_pane, tab_id)
         return Spot(free, split_pane, tab_id)

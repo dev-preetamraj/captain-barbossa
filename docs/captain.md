@@ -30,6 +30,9 @@ To open a side panel when launching the terminal captain, add this to your
 enabled = true
 ```
 
+The native captain keeps 70% of the split by default, and the panel refreshes every second.
+Use `[panel] ratio` to change the split and `[panel] interval` to change the refresh and viewer restoration cadence.
+
 The native captain stays on the left and keeps keyboard focus. On the right, each
 crew entry shows the name and color-coded status above the assignment label (or
 clipped task text if no label was set) and age. Pending questions and grants appear
@@ -62,9 +65,13 @@ The binding acts only on an active, identity-checked panel view. Other native
 keys, including Esc and x, remain with the attached CLI. Attach uses the panel's
 actual terminal size; widen the panel if the native app needs more columns.
 
+If the panel or its crew server cannot start, the launch stops and closes what it
+opened; set `[panel] enabled = false` to launch without the panel.
+
 The panel is off by default and does not apply to pane-free launch plans. To run
 it manually from another pane in the same workspace and project, use
 `captain --session <session-id> panel`.
+A manually run panel shows existing crew; it starts no crew server and is not the destination for `captain focus`.
 
 ## What a session holds
 

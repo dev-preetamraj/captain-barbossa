@@ -7,7 +7,7 @@ from captain_barbossa import cli
 from captain_barbossa.commands import agents
 from captain_barbossa.coordination import protocol
 from captain_barbossa.coordination.crew import Crew
-from captain_barbossa.foundation import runtime, sessions
+from captain_barbossa.foundation import runtime, sessions, store
 from captain_barbossa.native import pane as panes
 from captain_barbossa.native.pane import Pane
 from tests.home_isolation import HERDR, SessionCase, pane_transport
@@ -28,6 +28,50 @@ class CrewTabLabelTests(SessionCase):
 
     def args(self, *args):
         return cli.parser().parse_args(["--session", self.meta["id"], *args])
+
+    def test_equal_tab_ids_on_different_servers_do_not_share_labels(self):
+        endpoint = {"name": "cb-test"}
+        self.meta["crew"] = {
+            "will": {"name": "Will", "tab": self.pane["tab_id"], "status": "started"},
+            "gibbs": {
+                "name": "Gibbs",
+                "tab": self.pane["tab_id"],
+                "herdr": {"name": "other"},
+                "status": "started",
+            },
+        }
+        store.write_json(self.directory / "session.json", self.meta)
+        args = self.args("crew", "jack", "--agent", "claude", "--task", "build")
+        created = {
+            "root_pane": {
+                "pane_id": "w1:p2",
+                "terminal_id": "crew-terminal",
+                "tab_id": self.pane["tab_id"],
+            }
+        }
+        with (
+            patch(
+                "captain_barbossa.workspace.placement.config.flag",
+                side_effect=lambda section, key: section == "panel",
+            ),
+            patch.object(
+                agents.crew_server,
+                "recruitable",
+                return_value={"endpoint": endpoint, "workspace": "hidden"},
+            ),
+            patch.object(runtime, "herdr", return_value=created) as api,
+            patch.object(agents, "executable", return_value="/bin/claude"),
+            patch.object(agents, "shell_ready_for_input", return_value=True),
+            patch.object(Pane, "wait_for_crew", return_value="idle"),
+        ):
+            agents.create_crew(args, self.pane, self.project)
+        labels = [call for call in api.call_args_list if call.args[:2] == ("tab", "rename")]
+        self.assertEqual(len(labels), 1)
+        self.assertEqual(labels[0].args, ("tab", "rename", self.pane["tab_id"], "Jack"))
+        self.assertEqual(labels[0].kwargs["endpoint"], endpoint)
+        current = sessions.read_session(self.project, self.meta["id"], self.pane)
+        self.assertEqual(Crew.tab_label(current, self.pane["tab_id"]), "Will")
+        self.assertEqual(Crew.tab_label(current, self.pane["tab_id"], endpoint), "Jack")
 
     def test_tab_label_shows_all_crew_occupants(self):
         """Tab labels update on second crew join and on dismissal."""

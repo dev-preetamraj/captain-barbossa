@@ -8,6 +8,7 @@ import sys
 import time
 from bisect import bisect_right
 from pathlib import Path
+from uuid import uuid4
 
 from ..checkout import results
 from ..coordination import protocol
@@ -57,29 +58,40 @@ def _recovery_text(state: str, base: str, context: str, limit: int | None) -> st
     return render(end)
 
 
-def _close_panel(current):
-    with contextlib.suppress(*HERDR_ERRORS):
-        record = read_json(current.directory / "captain.json")
-        if not isinstance(record, dict):
-            return
-        pane, terminal = record.get("panel"), record.get("panel_terminal_id")
-        if not all(isinstance(value, str) and value for value in (pane, terminal)):
-            return
-        actual = runtime.herdr("pane", "get", pane).get("pane", {})
-        if actual.get("terminal_id") == terminal:
-            runtime.herdr("pane", "close", pane)
+def _launch_record(current, generation):
+    """This launch's captain.json, or {} once a newer launch has replaced it."""
+    record = crew_server.launch_record(current.directory)
+    return record if record.get("generation") == generation else {}
 
 
-def close_session_panes(session_id, project):
-    """Close this session's live crew and auxiliary panes, and nothing else.
+def _finish_panel(current, generation):
+    """The panel stays while crew remain on the server, since it is their only way in."""
+    record = _launch_record(current, generation)
+    kept = [
+        crew.display_name
+        for crew in Crew.members(current)
+        if not crew.is_dismissed and crew.record.get("herdr")
+    ]
+    if not kept:
+        crew_server.close_panel(record)
+    elif record.get("panel"):
+        with contextlib.suppress(OSError):
+            print(
+                "captain: kept the side panel open for crew still on the crew server: "
+                f"{', '.join(kept)}. Open them from the panel or run captain dismiss NAME.",
+                file=sys.stderr,
+            )
+    try:
+        if crew_server.record(current.directory).get("generation") == generation:
+            crew_server.finish(current, exiting=True)
+    except HERDR_ERRORS as exc:
+        with contextlib.suppress(OSError):
+            print(f"captain: crew server cleanup pending: {exc}", file=sys.stderr)
 
-    Every pane id comes from this session's own records, so a pane the session never
-    opened is never touched. One already gone is not news, and Herdr closes a tab whose
-    last pane goes with it. A crew whose owned work Git shows unlanded keeps its pane:
-    no user is present at exit to confirm leaving it behind.
-    """
+
+def close_session_panes(session_id, project, generation=None):
+    """Close this session's recorded panes, keeping crew with unlanded work for the user."""
     current = read_session(project, session_id)
-    _close_panel(current)
     with crew_meta(current.directory) as meta:
         closing = []
         # A protocol crew's owner outlives a missing viewer, so it is retired either way.
@@ -152,23 +164,11 @@ def close_session_panes(session_id, project):
                 # Recorded as the pane goes: a resumed --session must not find ghost crew
                 # holding slots no pane backs any more.
                 record["status"] = "dismissed"
-        try:
-            crew_server.finish(current._replace(meta=meta), exiting=True)
-        except HERDR_ERRORS as exc:
-            print(f"captain: crew server cleanup pending: {exc}", file=sys.stderr)
+        _finish_panel(current._replace(meta=meta), generation)
 
 
-def close_panes_on_exit(session_id, project):
-    """Fork a watcher that closes this session's panes once the captain's CLI exits.
-
-    exec replaces this process, so no code of captain's own runs at exit. The watcher
-    polls getppid() instead: it is reparented the moment that process dies, whichever way
-    it dies. An inherited pipe would be simpler but is held open by every descendant the
-    CLI forks, so one backgrounded job meant no teardown at all. setsid keeps the watcher
-    out of the pane's process group, so closing the captain's pane cannot take the
-    teardown with it. stdin and stdout go to /dev/null; stderr stays on the terminal, which
-    the user's shell gets back, so a pane kept for unlanded work says why.
-    """
+def close_panes_on_exit(session_id, project, generation=None):
+    """Fork a setsid watcher polling getppid, since exec leaves no captain code to run at exit."""
     captain_pid = os.getpid()
     if os.fork():
         return
@@ -179,7 +179,7 @@ def close_panes_on_exit(session_id, project):
             os.dup2(null, stream)
         while os.getppid() == captain_pid:
             time.sleep(EXIT_POLL_SECONDS)
-        close_session_panes(session_id, project)
+        close_session_panes(session_id, project, generation)
     finally:
         # _exit even on an error: there is no terminal left to report one to, and the
         # watcher must not fall back into the captain's own code path.
@@ -295,7 +295,7 @@ def _start_panel(pane, project, overrides):
         "--direction",
         "right",
         "--ratio",
-        "0.7",
+        str(config.number("panel", "ratio", below=1)),
         "--cwd",
         str(project),
         "--no-focus",
@@ -307,6 +307,9 @@ def _start_panel(pane, project, overrides):
     if not isinstance(pane_id, str) or not pane_id:
         raise CaptainError("Herdr split a pane for the side panel but returned no pane ID.")
     try:
+        terminal = panel.get("terminal_id") or runtime.created_terminal_id(
+            pane_id, pane["workspace_id"], pane["tab_id"]
+        )
         runtime.herdr("pane", "rename", pane_id, "Side panel")
         runtime.herdr(
             "pane",
@@ -319,7 +322,19 @@ def _start_panel(pane, project, overrides):
         with contextlib.suppress(*HERDR_ERRORS):
             runtime.herdr("pane", "close", pane_id)
         raise
-    return {"panel": pane_id, "panel_terminal_id": panel.get("terminal_id")}
+    return {"panel": pane_id, "panel_terminal_id": terminal}
+
+
+def _roll_back_panel(current, panel, claimed, error):
+    """Close this launch's panel; finish stops the claimed server only if no crew use it."""
+    try:
+        if panel:
+            runtime.herdr("pane", "close", panel["panel"])
+        if claimed:
+            with crew_meta(current.directory) as meta:
+                crew_server.finish(current._replace(meta=meta), exiting=True)
+    except HERDR_ERRORS as cleanup:
+        error.add_note(f"Side panel rollback incomplete: {cleanup}")
 
 
 def launch(args, pane, project):
@@ -349,31 +364,44 @@ def launch(args, pane, project):
     env = dict(os.environ, **overrides)
     if args.prompt:
         command.extend(["--", args.prompt])
-    panel = {}
-    if config.lookup("panel", "enabled", kind=bool):
-        crew_server.start(current.directory, project)
-        try:
-            panel = _start_panel(pane, project, overrides)
-        except HERDR_ERRORS as exc:
-            print(f"captain: no side panel: {exc}", file=sys.stderr)
-    board = None
-    if not panel and config.flag("dashboard", "enabled") and not args.no_dashboard:
-        try:
-            board = start_dashboard(current, pane, project)
-        except Exception as exc:  # a dashboard pane must never cost the captain its launch
-            print(f"captain: no dashboard pane: {exc}", file=sys.stderr)
-    write_json(
-        current.directory / "captain.json",
-        {
-            "provider": provider,
-            "pane": pane["pane_id"],
-            "terminal_id": pane.get("terminal_id"),
-            "dashboard": board,
-            **panel,
-        },
-    )
+    generation = uuid4().hex
+    panel, claimed = {}, False
     try:
-        close_panes_on_exit(meta["id"], project)
-    except OSError as exc:  # teardown must never cost the captain its launch
-        print(f"captain: no exit teardown: {exc}", file=sys.stderr)
+        if config.lookup("panel", "enabled", kind=bool):
+            crew_server.close_panel(crew_server.launch_record(current.directory))
+            crew_server.start(current.directory, project, generation)
+            claimed = True
+            try:
+                panel = _start_panel(pane, project, overrides)
+            except HERDR_ERRORS as exc:
+                raise CaptainError(
+                    f"The side panel did not start: {exc}. "
+                    "Set [panel] enabled = false to launch without it."
+                ) from exc
+        board = None
+        if not panel and config.flag("dashboard", "enabled") and not args.no_dashboard:
+            try:
+                board = start_dashboard(current, pane, project)
+            except Exception as exc:  # a dashboard pane must never cost the captain its launch
+                print(f"captain: no dashboard pane: {exc}", file=sys.stderr)
+        write_json(
+            current.directory / "captain.json",
+            {
+                "provider": provider,
+                "pane": pane["pane_id"],
+                "terminal_id": pane.get("terminal_id"),
+                "dashboard": board,
+                "generation": generation,
+                **panel,
+            },
+        )
+        try:
+            close_panes_on_exit(meta["id"], project, generation)
+        except OSError as exc:
+            if panel:  # without a watcher the panel and its server would outlive the captain
+                raise
+            print(f"captain: no exit teardown: {exc}", file=sys.stderr)
+    except BaseException as error:
+        _roll_back_panel(current, panel, claimed, error)
+        raise
     os.execvpe(binary, command, env)

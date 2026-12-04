@@ -5,7 +5,9 @@ import time
 import unicodedata
 from dataclasses import dataclass
 
+from ..foundation import config
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
+from .text import cell, money, tokens, wrap_report
 
 _STYLES = {
     "grant": ("! grant", "red"),
@@ -46,14 +48,8 @@ class Row:
         return "".join(span.text for span in self.spans)
 
 
-def _cell(char):
-    if unicodedata.category(char) in {"Mn", "Me"}:
-        return 0
-    return 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1
-
-
 def _width(text):
-    return sum(map(_cell, text))
+    return sum(map(cell, text))
 
 
 def _clip(text, width):
@@ -62,13 +58,13 @@ def _clip(text, width):
     # Session/Git strings are data, not terminal controls or extra rows.
     text = "".join(char if char.isprintable() else " " for char in text)
     text = unicodedata.normalize("NFC", text)
-    start = next((i for i, char in enumerate(text) if _cell(char)), len(text))
+    start = next((i for i, char in enumerate(text) if cell(char)), len(text))
     text = text[start:]
     if _width(text) <= width:
         return text
     used = 0
     for index, char in enumerate(text):
-        used += _cell(char)
+        used += cell(char)
         if used >= width:
             return text[:index] + "…"
 
@@ -106,25 +102,6 @@ def _age(seconds):
     return f"{min(value // 365, 99)}y"
 
 
-def _money(value):
-    if value is None:
-        return "$?"
-    if 0 < value < 0.005:
-        return "<$0.01"
-    return f"${value:.2f}"
-
-
-def _tokens(value):
-    if value is None:
-        return "—"
-    for scale, suffix in ((10**9, "B"), (10**6, "M"), (10**3, "k")):
-        scaled = value / scale
-        if scaled >= 0.9995:
-            decimals = 2 if scaled < 9.995 else 1 if scaled < 99.95 else 0
-            return f"{scaled:.{decimals}f}{suffix}"
-    return str(value)
-
-
 def _entry(cols, entry, selected):
     status, tone = _STYLES[entry.state]
     marker = "› " if selected else "  "
@@ -148,8 +125,8 @@ def _entry(cols, entry, selected):
 
 
 def _detail(cols, entry):
-    model = f"{entry.provider or '—'} / {entry.model or '—'}"
-    cost = _money(entry.cost_usd) if entry.cost_usd is not None else ""
+    model = f"{entry.provider or '-'} / {entry.model or '-'}"
+    cost = money(entry.cost_usd) if entry.cost_usd is not None else ""
     return (
         _line(cols, (Span(model, "secondary"),)),
         _line(cols, (Span(entry.name, "secondary"),), Span(cost, "secondary")),
@@ -166,12 +143,12 @@ def render(snapshot, cols: int, selected: str | None) -> list[Row]:
         active = entries[0]
     blank = _line(cols)
     rule = _line(cols, (Span("─" * width, "rule"),))
-    branch = _clip(snapshot.branch or "—", width // 2)
+    branch = _clip(snapshot.branch or "-", width // 2)
     project = _clip(snapshot.project, width - _width(branch) - bool(branch))
     diff = (
         (Span(f"+{snapshot.added}", "green"), Span(" "), Span(f"−{snapshot.removed}", "red"))
         if snapshot.added is not None and snapshot.removed is not None
-        else (Span("—", "tertiary"),)
+        else (Span("-", "tertiary"),)
     )
     rows = [
         blank,
@@ -193,7 +170,7 @@ def render(snapshot, cols: int, selected: str | None) -> list[Row]:
     rows.extend((blank, rule))
     if active is not None:
         rows.extend((*_detail(cols, active), blank))
-    total = f"{_money(snapshot.cost_usd)} · {_tokens(snapshot.tokens)} tok"
+    total = f"{money(snapshot.cost_usd)} · {tokens(snapshot.tokens)} tok"
     rows.append(_line(cols, (Span("Session", "tertiary"),), Span(total, "secondary")))
     if active is not None:
         rows.append(_line(cols, (Span("↑↓ select · ↵ open", "tertiary"),)))
@@ -248,26 +225,31 @@ def _scroll(rows, index, top, height):
     return min(index, max(top, index + min(2, height) - height))
 
 
-def _run(screen, load, open_viewer, return_hint=None, requested=lambda: None):
+def _timeout(screen, interval):
+    screen.timeout(max(1, round(interval * 1000)))
+
+
+def _run(screen, load, open_viewer, return_hint=None, requested=lambda: None, interval=None):
+    interval = config.number("panel", "interval") if interval is None else interval
     try:
         curses.curs_set(0)
     except curses.error:
         pass
     mouse = curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED
     curses.mousemask(mouse)
-    screen.timeout(1000)
+    _timeout(screen, interval)
     colors = _colors()
     selected, top, refresh_at = None, 0, 0
     while True:
         request = requested()
         if request:
             selected = request
-            _open(open_viewer, selected, screen)
+            _open(open_viewer, selected, screen, interval)
             refresh_at = 0
         now = time.monotonic()
         if now >= refresh_at:
             snapshot = load()
-            refresh_at = now + 1
+            refresh_at = now + interval
         height, cols = screen.getmaxyx()
         rows = render(snapshot, cols, selected)
         if return_hint:
@@ -291,7 +273,7 @@ def _run(screen, load, open_viewer, return_hint=None, requested=lambda: None):
         elif key in (curses.KEY_DOWN, ord("j")):
             selected = entries[min(len(entries) - 1, current + 1)][1].name
         elif key in (curses.KEY_ENTER, 10, 13):
-            _open(open_viewer, selected, screen)
+            _open(open_viewer, selected, screen, interval)
             refresh_at = 0
         elif key == curses.KEY_MOUSE:
             try:
@@ -303,27 +285,26 @@ def _run(screen, load, open_viewer, return_hint=None, requested=lambda: None):
             name = visible[y].name
             if name is not None:
                 if buttons & curses.BUTTON1_DOUBLE_CLICKED:
-                    _open(open_viewer, name, screen)
+                    _open(open_viewer, name, screen, interval)
                     refresh_at = 0
                 selected = name
 
 
-def _open(open_viewer, name, screen):
+def _open(open_viewer, name, screen, interval):
     try:
         open_viewer(name)
     except (*HERDR_ERRORS, ValueError) as exc:
-        _message(screen, f"{exc}\n\nEsc to return")
+        _message(screen, f"{exc}\n\nEsc to return", interval=interval)
 
 
-def _message(screen, text, *, confirm=False):
-    from .viewer import _wrap_report
+def _message(screen, text, *, interval, confirm=False):
 
     offset = 0
     screen.timeout(-1)
     try:
         while True:
             height, width = screen.getmaxyx()
-            lines = list(_wrap_report(text, max(1, width - 1)))
+            lines = list(wrap_report(text, max(1, width - 1)))
             offset = min(offset, max(0, len(lines) - max(1, height - 1)))
             screen.erase()
             for row, line in enumerate(lines[offset : offset + max(0, height - 1)]):
@@ -351,32 +332,38 @@ def _message(screen, text, *, confirm=False):
             elif key in (curses.KEY_UP, ord("k")):
                 offset = max(0, offset - 1)
     finally:
-        screen.timeout(1000)
+        _timeout(screen, interval)
 
 
-def _start(screen, session):
+def _start(screen, session, interval, query_timeout, git_recheck):
     from . import panel_binding, panel_state, viewer
 
     # Do not hold a lone Esc for the default second while matching keypad sequences.
     curses.set_escdelay(25)
     return_hint = None
     try:
-        if panel_binding.install(lambda text: _message(screen, text, confirm=True)):
+        if panel_binding.install(
+            lambda text: _message(screen, text, confirm=True, interval=interval)
+        ):
             return_hint = panel_binding.hint()
     except (*HERDR_ERRORS, ValueError) as exc:
-        _message(screen, f"{exc}\n\nEsc to continue")
+        _message(screen, f"{exc}\n\nEsc to continue", interval=interval)
     _run(
         screen,
-        lambda: panel_state.snapshot(session),
-        lambda name: viewer.open(session, name, screen),
+        lambda: panel_state.snapshot(session, query_timeout, git_recheck),
+        lambda name: viewer.open(session, name, screen, interval),
         return_hint,
         lambda: viewer.requested(session),
+        interval,
     )
 
 
 def main(session) -> int:
+    interval = config.number("panel", "interval")
+    query_timeout = config.number("panel", "query_timeout")
+    git_recheck = config.number("panel", "git_recheck")
     try:
-        curses.wrapper(_start, session)
+        curses.wrapper(_start, session, interval, query_timeout, git_recheck)
     except KeyboardInterrupt:
         return 130
     except curses.error as exc:

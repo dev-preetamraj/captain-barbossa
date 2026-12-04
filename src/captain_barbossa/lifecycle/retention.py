@@ -55,7 +55,9 @@ def unresolved(directory):
         roster = meta.get("crew", {})
         current = Session(directory, meta)
         if any(
-            record.get("herdr") and record.get("status") != "dismissed"
+            record.get("herdr")
+            and record.get("status") != "dismissed"
+            and crew_server.running(record["herdr"]) is not False
             for record in roster.values()
         ):
             return True
@@ -93,7 +95,7 @@ def unresolved(directory):
                 or assignment["ack_seq"] < len(assignment["notices"])
             ):
                 return True
-    except (CaptainError, OSError, ValueError, AttributeError, KeyError, TypeError):
+    except (*HERDR_ERRORS, ValueError, AttributeError, KeyError, TypeError):
         return True
     return False
 
@@ -128,9 +130,10 @@ def prune_sessions(project, days=PRUNE_DAYS, current=None):
                     continue
             try:
                 if crew_server.record(directory):
-                    crew_server.finish(
-                        Session(directory, read_json(directory / "session.json")), exiting=True
-                    )
+                    # Crew left on it are only those unresolved() proved not_running.
+                    with lock(directory / "crew.lock"):
+                        crew_server.stop(directory)
+                    crew_server.close_panel(crew_server.launch_record(directory))
             except HERDR_ERRORS:
                 continue
             shutil.rmtree(directory, ignore_errors=True)

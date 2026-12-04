@@ -1,4 +1,5 @@
 import io
+import subprocess
 import sys
 from contextlib import chdir, redirect_stderr
 from types import SimpleNamespace
@@ -72,7 +73,8 @@ class SidePanelLaunchTests(SessionCase):
     def test_enabled_splits_right_without_stealing_focus_or_wrapping_the_native_cli(self):
         self.configure("\n[dashboard]\nenabled = true\n")
         self.assertEqual(self.launch(), "")
-        self.server.assert_called_once_with(self.current.directory, self.project)
+        generation = store.read_json(self.captain_record)["generation"]
+        self.server.assert_called_once_with(self.current.directory, self.project, generation)
         splits = [call for call in self.calls() if call[:2] == ("pane", "split")]
         self.assertEqual(len(splits), 1)
         split = splits[0]
@@ -93,8 +95,15 @@ class SidePanelLaunchTests(SessionCase):
         self.assertEqual(record["panel_terminal_id"], "panel-terminal")
         self.assertEqual(record["pane"], self.pane["pane_id"])
 
-    def test_panel_start_failure_rolls_back_the_split_and_still_launches(self):
+    def test_panel_ratio_uses_layered_configuration(self):
+        self.configure("ratio = 0.6\n")
+        self.launch()
+        split = next(call for call in self.calls() if call[:2] == ("pane", "split"))
+        self.assertEqual(split[split.index("--ratio") + 1], "0.6")
+
+    def test_panel_start_failure_refuses_launch_and_rolls_back(self):
         self.configure()
+        finish = self.enterContext(patch.object(crew_server, "finish"))
 
         def fail(*args, **kwargs):
             if args[:2] == ("pane", "run"):
@@ -102,21 +111,111 @@ class SidePanelLaunchTests(SessionCase):
             return self._herdr(*args, **kwargs)
 
         self.herdr.side_effect = fail
-        self.assertIn("captain: no side panel: pane unavailable", self.launch())
+        with self.assertRaisesRegex(CaptainError, r"pane unavailable.*\[panel\] enabled = false"):
+            self.launch()
         self.assertIn(("pane", "close", "w1:p2"), self.calls())
-        self.assertNotIn("panel", store.read_json(self.captain_record))
-        self.exec.assert_called_once()
+        finish.assert_called_once()
+        self.assertTrue(finish.call_args.kwargs["exiting"])
+        self.assertFalse(self.captain_record.exists())
+        self.exec.assert_not_called()
+
+    def test_failed_captain_record_write_rolls_back_new_resources(self):
+        self.configure()
+        finish = self.enterContext(patch.object(crew_server, "finish"))
+        self.enterContext(patch.object(launch, "write_json", side_effect=OSError("disk full")))
+        with self.assertRaisesRegex(OSError, "disk full"):
+            self.launch()
+        self.assertIn(("pane", "close", "w1:p2"), self.calls())
+        finish.assert_called_once()
+        self.exec.assert_not_called()
+
+    def test_panel_identity_is_resolved_when_split_omits_terminal_id(self):
+        self.configure()
+
+        def respond(*args, **kwargs):
+            if args[:2] == ("pane", "split"):
+                return {"pane": {"pane_id": "w1:p2"}}
+            if args[:2] == ("pane", "get"):
+                return {"pane": {**self.panel, "workspace_id": "w1", "tab_id": "w1:t1"}}
+            return {}
+
+        self.herdr.side_effect = respond
+        self.launch()
+        self.assertIn(("pane", "get", "w1:p2"), self.calls())
+        self.assertEqual(
+            store.read_json(self.captain_record)["panel_terminal_id"], "panel-terminal"
+        )
+
+    def exit(self, generation):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            launch.close_session_panes(self.session_id, self.project, generation)
+        return stderr.getvalue()
+
+    def seed_server(self, generation, crew=None):
+        store.write_json(
+            self.current.directory / "crew-server.json",
+            {
+                "endpoint": {"name": "cb-test"},
+                "workspace": "w1",
+                "exited": False,
+                "generation": generation,
+            },
+        )
+        if crew:
+            with sessions.crew_meta(self.current.directory) as meta:
+                meta["crew"] = crew
 
     def test_exit_closes_only_the_recorded_panel_terminal(self):
         self.configure()
         self.launch()
+        generation = store.read_json(self.captain_record)["generation"]
         self.herdr.reset_mock()
-        launch.close_session_panes(self.session_id, self.project)
+        self.exit(generation)
         self.assertEqual(self.calls(), [("pane", "get", "w1:p2"), ("pane", "close", "w1:p2")])
         self.herdr.reset_mock()
         self.panel["terminal_id"] = "replacement-terminal"
-        launch.close_session_panes(self.session_id, self.project)
+        self.exit(generation)
         self.assertEqual(self.calls(), [("pane", "get", "w1:p2")])
+
+    def test_old_exit_watcher_cannot_clean_up_resumed_launch(self):
+        self.configure()
+        self.launch()
+        old = store.read_json(self.captain_record)["generation"]
+        self.launch()
+        new = store.read_json(self.captain_record)["generation"]
+        self.seed_server(new)
+        self.herdr.reset_mock()
+        self.exit(old)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(crew_server.record(self.current.directory)["exited"])
+        self.exit(new)
+        self.assertIn(("pane", "close", "w1:p2"), self.calls())
+        self.assertTrue(crew_server.record(self.current.directory)["exited"])
+
+    def test_relaunch_closes_the_recorded_panel_before_splitting_a_new_one(self):
+        self.configure()
+        self.launch()
+        self.herdr.reset_mock()
+        self.launch()
+        calls = self.calls()
+        split = next(i for i, call in enumerate(calls) if call[:2] == ("pane", "split"))
+        self.assertEqual(calls[:split][-2:], [("pane", "get", "w1:p2"), ("pane", "close", "w1:p2")])
+
+    def test_kept_crew_keep_panel_after_captain_exit(self):
+        self.configure()
+        self.launch()
+        generation = store.read_json(self.captain_record)["generation"]
+        self.seed_server(
+            generation,
+            {"jack": {"name": "Jack", "herdr": {"name": "cb-test"}, "status": "cleanup_pending"}},
+        )
+        self.herdr.reset_mock()
+        message = self.exit(generation)
+        self.assertIn("kept the side panel open for crew still on the crew server: Jack.", message)
+        self.assertEqual(self.calls(), [])
+        self.assertTrue(crew_server.record(self.current.directory)["exited"])
+        self.assertFalse(crew_server.record(self.current.directory).get("deleted"))
 
     def test_panel_command_resolves_the_session_and_does_not_drain_crew_mail(self):
         main = Mock(return_value=7)
@@ -138,22 +237,39 @@ class DetachedServerTests(SessionCase):
         self.endpoint = {"name": "cb-test"}
         self.owner = Mock()
         self.owner.poll.return_value = None
+        self.running = True
+        self.status = None
         self.calls = []
+        self.path = self.current.directory / "crew-server.json"
         self.herdr = self.enterContext(patch.object(runtime, "herdr", side_effect=self.respond))
 
     def respond(self, *args, **kwargs):
         self.calls.append((args, kwargs))
         if kwargs.get("background"):
             return self.owner
-        if args[:2] == ("workspace", "create"):
-            return {"workspace": {"workspace_id": "w1"}}
+        match args[:2]:
+            case ("workspace", "create"):
+                return {"workspace": {"workspace_id": "w1"}}
+            case ("status", "server"):
+                if self.status:
+                    return self.status()
+                return {
+                    "status": "running" if self.running else "not_running",
+                    "running": self.running,
+                }
+            case ("session", "stop"):
+                self.running = False
+            case ("session", "delete"):
+                return {"deleted": True}
         return {}
 
     def seed(self, **extra):
         store.write_json(
-            self.current.directory / "crew-server.json",
-            {"endpoint": self.endpoint, "workspace": "w1", "exited": False, **extra},
+            self.path, {"endpoint": self.endpoint, "workspace": "w1", "exited": False, **extra}
         )
+
+    def verbs(self):
+        return [args[:2] for args, _ in self.calls]
 
     def test_start_owns_short_named_server_and_waits_for_api_before_workspace(self):
         owned = crew_server.start(self.current.directory, self.project)
@@ -174,8 +290,13 @@ class DetachedServerTests(SessionCase):
         self.assertTrue(crew_server.record(self.current.directory)["exited"])
         crew_server.finish(self.current, retired="jack")
         self.assertEqual(
-            [args[:2] for args, _ in self.calls],
-            [("session", "stop"), ("status", "server"), ("session", "delete")],
+            self.verbs(),
+            [
+                ("status", "server"),
+                ("session", "stop"),
+                ("status", "server"),
+                ("session", "delete"),
+            ],
         )
         self.assertTrue(crew_server.record(self.current.directory)["deleted"])
 
@@ -194,3 +315,131 @@ class DetachedServerTests(SessionCase):
             (("session", "stop", owned["endpoint"]["name"], "--json"), {"envelope": False}),
             self.calls,
         )
+
+    def test_resume_replaces_confirmed_dead_owned_server(self):
+        self.seed(exited=True)
+        self.running = False
+        owned = crew_server.start(self.current.directory, self.project)
+        self.assertNotEqual(owned["endpoint"], self.endpoint)
+        self.assertEqual(owned["workspace"], "w1")
+        self.assertIn((("session", "delete", "cb-test", "--json"), {"envelope": False}), self.calls)
+        self.assertNotIn(("session", "stop"), self.verbs())
+        self.assertEqual(crew_server.recruitable(self.current.directory), owned)
+
+    def test_resume_rejects_ambiguous_server_failure(self):
+        failures = {
+            "timeout": subprocess.TimeoutExpired("herdr", 15),
+            "permission": PermissionError("socket denied"),
+            "error": CaptainError("Herdr failed."),
+            "malformed": None,
+        }
+        for label, failure in failures.items():
+            with self.subTest(label):
+                self.seed()
+                self.calls.clear()
+
+                def status(failure=failure):
+                    if failure is None:
+                        return {"status": "unknown"}
+                    raise failure
+
+                self.status = status
+                with self.assertRaises((CaptainError, OSError, subprocess.TimeoutExpired)):
+                    crew_server.start(self.current.directory, self.project)
+                self.assertEqual(self.verbs(), [("status", "server")])
+                self.assertEqual(
+                    crew_server.record(self.current.directory)["endpoint"], self.endpoint
+                )
+
+    def test_incomplete_server_record_is_not_recruitable(self):
+        store.write_json(self.path, {"endpoint": self.endpoint, "exited": False})
+        self.assertEqual(crew_server.recruitable(self.current.directory), {})
+        owned = crew_server.start(self.current.directory, self.project)
+        self.assertIn((("session", "stop", "cb-test", "--json"), {"envelope": False}), self.calls)
+        self.assertEqual(crew_server.recruitable(self.current.directory), owned)
+
+    def test_cleanup_failure_does_not_mask_startup_error(self):
+        self.owner.poll.return_value = 1
+
+        def respond(*args, **kwargs):
+            if args[:2] == ("session", "stop"):
+                raise CaptainError("stop failed")
+            return self.respond(*args, **kwargs)
+
+        self.herdr.side_effect = respond
+        with self.assertRaisesRegex(CaptainError, "exited before readiness"):
+            crew_server.start(self.current.directory, self.project)
+        self.owner.wait.assert_called_once()
+        owned = crew_server.record(self.current.directory)
+        self.assertNotIn("deleted", owned)
+        self.assertEqual(crew_server.recruitable(self.current.directory), {})
+
+    def test_startup_spawn_failure_cleans_owned_record(self):
+        def respond(*args, **kwargs):
+            if kwargs.get("background"):
+                raise OSError("no herdr")
+            return self.respond(*args, **kwargs)
+
+        self.herdr.side_effect = respond
+        self.running = False
+        with self.assertRaisesRegex(OSError, "no herdr"):
+            crew_server.start(self.current.directory, self.project)
+        self.assertTrue(crew_server.record(self.current.directory)["deleted"])
+
+    def test_stop_accepts_already_stopped_owned_server(self):
+        self.seed()
+        self.running = False
+        crew_server.finish(self.current, exiting=True)
+        self.assertEqual(self.verbs(), [("status", "server"), ("session", "delete")])
+        self.assertTrue(crew_server.record(self.current.directory)["deleted"])
+
+    def test_stop_accepts_server_that_stops_before_its_stop_request(self):
+        self.seed()
+
+        def respond(*args, **kwargs):
+            if args[:2] == ("session", "stop"):
+                self.running = False
+                raise CaptainError("session is not running")
+            return self.respond(*args, **kwargs)
+
+        self.herdr.side_effect = respond
+        crew_server.stop(self.current.directory)
+        self.assertTrue(crew_server.record(self.current.directory)["deleted"])
+
+    def test_stop_keeps_record_until_deletion_is_confirmed(self):
+        self.seed()
+        self.running = False
+
+        def respond(*args, **kwargs):
+            if args[:2] == ("session", "delete"):
+                return {"deleted": False}
+            return self.respond(*args, **kwargs)
+
+        self.herdr.side_effect = respond
+        with self.assertRaisesRegex(CaptainError, "not deleted"):
+            crew_server.stop(self.current.directory)
+        self.assertNotIn("deleted", crew_server.record(self.current.directory))
+
+    def test_invalid_server_record_fails_without_side_effects(self):
+        records = {
+            "list": [],
+            "no endpoint": {"workspace": "w1"},
+            "option name": {"endpoint": {"name": "--help"}},
+            "foreign name": {"endpoint": {"name": "default"}},
+            "flag": {"endpoint": self.endpoint, "exited": "no"},
+            "workspace": {"endpoint": self.endpoint, "workspace": 3},
+            "oversize": {"endpoint": self.endpoint, "pad": "x" * 8192},
+        }
+        for label, data in records.items():
+            with self.subTest(label):
+                store.write_json(self.path, data)
+                before = self.path.read_bytes()
+                for action in (
+                    lambda: crew_server.start(self.current.directory, self.project),
+                    lambda: crew_server.stop(self.current.directory),
+                    lambda: crew_server.recruitable(self.current.directory),
+                ):
+                    with self.assertRaises(CaptainError):
+                        action()
+                self.herdr.assert_not_called()
+                self.assertEqual(self.path.read_bytes(), before)

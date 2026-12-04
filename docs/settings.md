@@ -138,7 +138,9 @@ and is exactly what `captain init` writes. The tables cover:
   more so the 32000-character launch digest cut never reaches them). See
   [memory](memory.md#user-scope).
 - `[lifetime]`: managed-writer startup, termination and shutdown timeouts, plus polling interval.
-- `[panel]`: `enabled = false` by default. Set `true` to open the
+- `[panel]`: automatic launch, captain-to-panel split ratio, refresh interval,
+  Git or Herdr snapshot query timeout, and Git safety recheck interval.
+  `enabled = false` by default; set it to `true` to open the
   [captain side panel](captain.md#side-panel) instead of an automatic dashboard.
 - `[dashboard]`: automatic launch, refresh interval, pane ratio, context limit,
   and price-file override. See
@@ -161,6 +163,9 @@ passes no model flag, leaving the choice to the native CLI. A tier resolves thro
 the matching `[models.<provider>]` table, including overrides. `pi` has no fixed
 catalog: tiers use a recognized complete provider family or Gemini variants from `pi --list-models`, not a ranking of arbitrary authenticated models. Overrides use the `provider/model` IDs pi prints.
 
+Panel `ratio` applies on the next launch.
+Panel `git_recheck` defaults to 60 seconds and caches both accepted and refused repository safety checks.
+Changing panel `interval`, `query_timeout`, or `git_recheck` requires restarting the panel because it reads them when its loop starts.
 Dashboard `prices_file` expands `~`. Changing `interval` requires restarting the dashboard process, not the captain, because it reads the setting when its loop starts. A failure to open an enabled
 dashboard prints `captain: no dashboard pane: ...` but does not stop the captain.
 

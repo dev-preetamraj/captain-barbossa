@@ -16,6 +16,8 @@ from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.lifecycle import retention
 from tests.home_isolation import HERDR, SessionCase
 
+SERVER = {"name": "cb-abc"}
+
 
 def agent_list(*agents_):
     return {"agents": list(agents_)}
@@ -173,6 +175,79 @@ class PruneTests(SessionCase):
         with patched_herdr() as api:
             self.assertEqual(retention.prune_sessions(self.project), [])
         api.assert_not_called()
+
+    def detached_session(self):
+        directory = self.make_session("a" * 32, 365)
+        meta = store.read_json(directory / "session.json")
+        meta["crew"]["jack"] = {"incarnation_id": "i1", "status": "started", "herdr": SERVER}
+        store.write_json(directory / "session.json", meta)
+        store.write_json(
+            directory / "crew-server.json",
+            {"endpoint": SERVER, "exited": True, "workspace": "w9", "generation": "g1"},
+        )
+        self.enterContext(
+            patch.object(retention, "newest_mtime", return_value=time.time() - 365 * 86400)
+        )
+        return directory
+
+    def test_dead_server_session_deletes_its_server_session_and_is_pruned(self):
+        directory = self.detached_session()
+        with (
+            patched_herdr(return_value=agent_list()),
+            patch.object(retention.crew_server, "running", return_value=False) as running,
+            patch.object(
+                retention.crew_server.runtime, "herdr", return_value={"deleted": True}
+            ) as server,
+        ):
+            self.assertEqual(retention.prune_sessions(self.project), [directory])
+        running.assert_called_with(SERVER)
+        server.assert_called_once_with(
+            "session", "delete", SERVER["name"], "--json", envelope=False
+        )
+        self.assertFalse(directory.exists())
+
+    def test_running_or_unreachable_server_blocks_pruning(self):
+        directory = self.detached_session()
+        for status in (
+            True,
+            CaptainError("unknown status"),
+            OSError("unreachable"),
+            subprocess.TimeoutExpired("herdr", 5),
+        ):
+            with (
+                self.subTest(status=status),
+                patched_herdr(return_value=agent_list()),
+                patch.object(retention.crew_server, "running", side_effect=[status]),
+            ):
+                self.assertEqual(retention.prune_sessions(self.project), [])
+                self.assertTrue(directory.exists())
+
+    def test_dead_server_does_not_prune_unresolved_work(self):
+        directory = self.detached_session()
+        (directory / "lifetimes").mkdir()
+        state = {
+            "active": {"jack": "x"},
+            "assignments": {"x": {"incarnation_id": "i1", "state": "working"}},
+        }
+        with (
+            patched_herdr(return_value=agent_list()),
+            patch.object(retention.crew_server, "running", return_value=False),
+        ):
+            self.assertFalse(retention.unresolved(directory))
+            for blocker in (
+                patch.object(retention.lifetime, "pending", return_value=True),
+                patch.object(retention.native_history, "pending", return_value=True),
+                patch.object(
+                    retention.results, "inventory", return_value=[{"worktree_id": "orphan"}]
+                ),
+                patch.object(retention.worktrees, "inventory", return_value=[{"phase": "ready"}]),
+            ):
+                with blocker:
+                    self.assertEqual(retention.prune_sessions(self.project), [])
+                    self.assertTrue(directory.exists())
+            store.write_json(directory / "protocol.json", state)
+            self.assertEqual(retention.prune_sessions(self.project), [])
+            self.assertTrue(directory.exists())
 
     def test_unresolved_work_is_kept_at_any_age_and_dismissed_work_is_not(self):
         assignment = {
