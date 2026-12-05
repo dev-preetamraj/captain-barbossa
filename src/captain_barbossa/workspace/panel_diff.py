@@ -11,7 +11,7 @@ MAX_RUN = 64
 MAX_LINE = 2000
 WORD_BUDGET = 250_000
 _TOKEN = re.compile(r"\w+|[^\w\s]")
-_HUNK = re.compile(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)")
+_HUNK = re.compile(r"@@ -((\d+)(?:,\d+)?) \+((\d+)(?:,\d+)?) @@ ?(.*)")
 _SECTION = re.compile(r"(?:def|class)\s+\w+")
 _SYNTAX = re.compile(
     r"(?P<comment>#.*)"
@@ -122,19 +122,25 @@ def parse(text, truncated=False):
             if not match:
                 continue
             started = True
-            old, new = int(match[1]), int(match[2])
-            section = _clean(match[3])
+            old, new = int(match[2]), int(match[4])
+            section = _clean(match[5])
             name = _SECTION.match(section)
-            lines.append(Line("@", name[0] if name else section))
+            title = f"-{match[1]} +{match[3]} {name[0] if name else section}"
+            lines.append(Line("@", title.rstrip()))
+        elif started and raw.startswith("\\"):
+            lines.append(Line("!", _clean(raw[1:].strip())))
         elif not started or kind not in " +-":
             continue
         else:
             line = Line(kind, _clean(raw[1:]), old if kind == "-" else new)
+            cut = len(raw[1:].expandtabs(4)) > MAX_LINE
             old += kind != "+"
             new += kind != "-"
             if budget and kind != " ":
                 run.append(line)
             lines.append(line)
+            if cut:
+                lines.append(Line("!", f"line cut at {MAX_LINE} characters"))
     _mark(run, budget)
     if truncated:
         lines.append(Line("!", "diff truncated"))

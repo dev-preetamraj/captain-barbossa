@@ -20,6 +20,8 @@ from . import panel_changes
 from .panel_changes import FileChange
 
 _GIT_METADATA_CHECKS = {}
+_GIT_ERRORS = {}
+_LAST_OBSERVED = {}
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,7 @@ class CrewRow:
     cost_usd: float | None
     context: int | None = None
     limit: int | None = None
+    observed_age_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,10 @@ class Snapshot:
     tokens: int | None
     # Same diff as the counts; empty when unknown or too many files to list.
     changes: tuple[FileChange, ...] = ()
+    git_error: str | None = None
+    cost_unknown: bool = False
+    tokens_unknown: bool = False
+    filtered: bool = False
 
 
 def _mapping(value):
@@ -79,11 +86,26 @@ def _usage(path):
         return {}
 
 
+def _git_error_label(error):
+    if isinstance(error, subprocess.TimeoutExpired) or "Inspection timeout:" in str(error):
+        return "Git timed out"
+    if isinstance(error, PermissionError):
+        return "Git permission denied"
+    if isinstance(error, FileNotFoundError):
+        return "Git metadata missing"
+    if isinstance(error, runtime.CaptainError):
+        return "Git safety refusal"
+    if isinstance(error, subprocess.CalledProcessError):
+        return "Git read failed"
+    return "Git unavailable"
+
+
 def _checked(project, timeout, recheck):
     """Cache the metadata scan and executable check; Git config is checked per command."""
     try:
         root = Path(project).resolve(strict=True)
     except (OSError, ValueError):
+        _GIT_ERRORS[str(project)] = "Project unavailable"
         return None, None
 
     now = time.monotonic()
@@ -91,7 +113,18 @@ def _checked(project, timeout, recheck):
     if checked is None or now - checked[0] > recheck:
         try:
             executable = git_metadata_and_executable(root, now + timeout)
-        except (runtime.CaptainError, OSError, ValueError):
+        except (runtime.CaptainError, OSError, subprocess.SubprocessError, ValueError) as exc:
+            label = _git_error_label(exc)
+            if isinstance(exc, FileNotFoundError) and not (root / ".git").is_symlink():
+                try:
+                    (root / ".git").lstat()
+                except FileNotFoundError:
+                    label = (
+                        "Git root not selected"
+                        if any((parent / ".git").exists() for parent in root.parents)
+                        else "No Git repository"
+                    )
+            _GIT_ERRORS[str(project)] = label
             executable = None
         _GIT_METADATA_CHECKS[root] = now, executable
     else:
@@ -102,13 +135,17 @@ def _checked(project, timeout, recheck):
 def _git(project, timeout, recheck):
     root, executable = _checked(project, timeout, recheck)
     if executable is None:
+        _GIT_ERRORS.setdefault(str(project), "Git unavailable")
         return "-", None, None, None, ()
 
+    branch = "-"
     try:
         branch = panel_changes.head_label(executable, root, timeout)
         changes = panel_changes.read(executable, root, timeout)
-    except (runtime.CaptainError, OSError, subprocess.SubprocessError, ValueError):
-        return "-", None, None, None, ()
+    except (runtime.CaptainError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        _GIT_ERRORS[str(project)] = _git_error_label(exc)
+        return branch, None, None, None, ()
+    _GIT_ERRORS.pop(str(project), None)
     return branch, changes.added, changes.removed, changes.count, changes.files
 
 
@@ -197,10 +234,10 @@ def _owner_state(session, name, incarnation):
     try:
         base = protocol_state.directory(session, name, incarnation)
         owner = protocol_state.status(base)
-        if owner == "failed":
+        if owner == "lost":
+            return "lost", None
+        if owner in protocol_state.TERMINAL:
             return "failed", None
-        if owner in (*protocol_state.TERMINAL, "lost"):
-            return "idle", None
         if owner != "ready":
             return "working", None
         for entry in reversed(protocol_state.journal(base)[0]):
@@ -214,7 +251,7 @@ def _owner_state(session, name, incarnation):
                 break
     except (runtime.CaptainError, OSError, KeyError, TypeError, ValueError):
         pass
-    return "idle", None
+    return "unknown", None
 
 
 def _background_state(directory, stem):
@@ -230,7 +267,7 @@ def _background_state(directory, stem):
     if state in ("launching", "running"):
         # A running record still carries the launch time, not the claim time.
         return "running", run.get("at") if state == "launching" else None
-    return "idle", None
+    return "unknown", None
 
 
 def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot:
@@ -263,7 +300,7 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
         text = (label.strip() if isinstance(label, str) else "") or str(
             assignment.get("original_task") or ""
         )
-        state, at = "idle", None
+        state, at = "unknown", None
         execution = record.get("execution")
         if assignment.get("state") == "done":
             outcome = assignment.get("outcome")
@@ -293,9 +330,13 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
                 native = None
             if native is not None:
                 observed, at = _event_state(directory, stem, incarnation)
-                state = observed or "idle"
+                state = observed or (native if native in ("idle", "working") else "unknown")
                 if native == "working" and state != "working":
                     state, at = "working", None
+        observation_key = (str(directory), stem)
+        if state != "unknown":
+            _LAST_OBSERVED[observation_key] = now
+        observed_age = _age(_LAST_OBSERVED.get(observation_key), now)
         context, limit = usage.get("context"), usage.get("limit")
         row = CrewRow(
             str(record.get("name") or name),
@@ -306,6 +347,7 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
             _number(usage.get("cost")),
             context if type(context) is int and context >= 0 else None,
             limit if type(limit) is int and limit > 0 else None,
+            observed_age,
         )
         (background if execution == "background" else crew).append(row)
     # Retired incarnations and the captain remain part of session accounting.
@@ -320,15 +362,18 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
                 accounting[path.stem] = _usage(path)
     except OSError:
         pass
-    totals = {}
+    totals, unknown = {}, {}
     for field in ("cost", "tokens"):
         values = [_number(value.get(field)) for value in accounting.values()]
+        unknown[field] = any(v is None for v in values)
         totals[field] = (
             sum(v for v in values if v is not None) if any(v is not None for v in values) else None
         )
     order = {
         state: rank
-        for rank, state in enumerate(("grant", "asked", "working", "running", "idle", "done"))
+        for rank, state in enumerate(
+            ("grant", "asked", "working", "running", "unknown", "idle", "done")
+        )
     }
     order.update(dict.fromkeys(FAILED, order["done"]))
     crew.sort(key=lambda row: (order[row.state], row.name))
@@ -346,4 +391,7 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
         totals["cost"],
         totals["tokens"],
         changes,
+        _GIT_ERRORS.get(str(project)),
+        unknown["cost"],
+        unknown["tokens"],
     )

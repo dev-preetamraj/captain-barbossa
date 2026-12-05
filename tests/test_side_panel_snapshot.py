@@ -76,7 +76,7 @@ class SidePanelSnapshotTests(unittest.TestCase):
         self._live.return_value = {"Jack": "working", "Will": "working", "Cotton": "working"}
         result = self.snapshot()
         self.assertEqual(
-            [r.state for r in result.crew], ["grant", "asked", "working", "idle", "done"]
+            [r.state for r in result.crew], ["grant", "asked", "working", "unknown", "done"]
         )
         self.assertEqual([row.text for row in result.crew], [f"task {r.name}" for r in result.crew])
         self.assertEqual(result.files, 2)
@@ -106,7 +106,7 @@ class SidePanelSnapshotTests(unittest.TestCase):
         self.assertEqual(self._live.call_args_list, [call(endpoint, 0.5), call(None, 0.5)])
         self.assertEqual(
             {row.name: row.state for row in result.crew},
-            {"Will": "working", "Jack": "working", "Gibbs": "idle"},
+            {"Will": "working", "Jack": "working", "Gibbs": "unknown"},
         )
 
     def test_protocol_owner_turn_drives_status_without_herdr_status(self):
@@ -129,10 +129,27 @@ class SidePanelSnapshotTests(unittest.TestCase):
                         row = next(row for row in panel.render(snapshot, 40, None) if row.selected)
                         self.assertIn(panel.Span("working", "green"), row.spans)
         self._live.assert_not_called()
-        # The owner is gone, but no lost outcome was recorded.
-        self.assertEqual(self.snapshot().crew[0].state, "idle")
-        self.save(files["launch"], {"schema": protocol_state.SCHEMA, "state": "failed"})
-        self.assertEqual(self.snapshot().crew[0].state, "failed")
+        # The owner is gone with an unfinished launch.
+        self.assertEqual(self.snapshot().crew[0].state, "lost")
+        for launch, expected in (
+            ("failed", "failed"),
+            ("stopped", "failed"),
+            ("abandoned", "failed"),
+            ("starting", "lost"),
+        ):
+            with self.subTest(launch=launch):
+                self.save(files["launch"], {"schema": protocol_state.SCHEMA, "state": launch})
+                self.assertEqual(self.snapshot().crew[0].state, expected)
+
+    def test_live_owner_not_yet_ready_is_working_and_ready_without_turn_is_unknown(self):
+        self.crew("Jack")
+        self.meta["crew"]["Jack"]["execution"] = "protocol"
+        files = protocol_state.paths(protocol_state.directory(self.session, "Jack", "new"))
+        with lock(files["owner_lock"]):
+            self.save(files["launch"], {"schema": protocol_state.SCHEMA, "state": "starting"})
+            self.assertEqual(self.snapshot().crew[0].state, "working")
+            self.save(files["launch"], {"schema": protocol_state.SCHEMA, "state": "ready"})
+            self.assertEqual(self.snapshot().crew[0].state, "unknown")
 
     def test_stale_assignment_and_malformed_records_are_ignored(self):
         self.crew("Will", incarnation_id="old", question={"text": "stale?"})
@@ -141,7 +158,7 @@ class SidePanelSnapshotTests(unittest.TestCase):
         self.protocol["active"]["Jack"] = []
         result = self.snapshot()
         self.assertEqual(len(result.crew), 2)
-        self.assertTrue(all(row.state == "idle" and row.text == "" for row in result.crew))
+        self.assertTrue(all(row.state == "unknown" and row.text == "" for row in result.crew))
 
     def test_background_run_records_are_separate_and_read_only(self):
         self.crew("Anamaria")
@@ -179,8 +196,31 @@ class SidePanelSnapshotTests(unittest.TestCase):
                 "Jack": ("failed", 2),
                 "Will": ("lost", None),
                 "Cotton": ("cancelled", 5),
-                "Anamaria": ("idle", None),
+                "Anamaria": ("unknown", None),
             },
+        )
+
+    def test_unreachable_native_retains_age_of_last_good_observation(self):
+        self.crew("Jack")
+        self._live.return_value = {"Jack": "working"}
+        with patch.object(panel_state.time, "time", return_value=100):
+            self.assertEqual(self.snapshot().crew[0].state, "working")
+        self._live.return_value = {}
+        with patch.object(panel_state.time, "time", return_value=107):
+            result = self.snapshot()
+        self.assertEqual(result.crew[0].state, "unknown")
+        self.assertEqual(result.crew[0].observed_age_s, 7)
+        self.assertIn("seen 7s", "\n".join(row.text for row in panel.render(result, 60, None)))
+
+    def test_partial_totals_are_marked_unknown(self):
+        self.crew("Jack")
+        self.crew("Will")
+        self._usage.side_effect = [{"cost": 0.25, "tokens": 100}, {}]
+        result = self.snapshot()
+        self.assertTrue(result.cost_unknown)
+        self.assertTrue(result.tokens_unknown)
+        self.assertIn(
+            "$0.25+? · 100+? tok", "\n".join(row.text for row in panel.render(result, 60, None))
         )
 
     def test_detail_context_uses_last_turn_usage_not_cumulative_tokens(self):
@@ -348,6 +388,7 @@ class SidePanelGitTests(unittest.TestCase):
             config_file.write("\n[include]\n\tpath = /tmp/unsafe-panel-config\n")
 
         self.assertEqual(panel_state._git(root, 0.5, 60.0), UNKNOWN)
+        self.assertTrue(panel_state._GIT_ERRORS[str(root)])
 
     def test_panel_git_read_rejects_linked_common_directory(self):
         root = self.repository("linked")
@@ -366,7 +407,8 @@ class SidePanelGitTests(unittest.TestCase):
         (root / ".gitattributes").write_text("tracked.txt filter=panel\n")
         (root / "tracked.txt").write_text("changed\n")
 
-        self.assertEqual(panel_state._git(root, 0.5, 60.0), UNKNOWN)
+        self.assertEqual(panel_state._git(root, 0.5, 60.0), ("main", None, None, None, ()))
+        self.assertTrue(panel_state._GIT_ERRORS[str(root)])
         self.assertFalse(marker.exists())
 
     def test_panel_git_failure_keeps_change_counts_unknown(self):
