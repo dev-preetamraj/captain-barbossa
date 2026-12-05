@@ -1,7 +1,9 @@
 """Owned, headless Herdr sessions for panel crew and the side panel that fronts them."""
 
 import contextlib
+import os
 import re
+import signal
 import time
 from uuid import uuid4
 
@@ -53,6 +55,21 @@ def close_panel(launch):
             runtime.herdr("pane", "close", pane)
 
 
+def panel_launch(directory):
+    """Whether the current launch started a side panel on its own crew server.
+
+    Routing follows what this launch did, not the [panel] setting, which can change
+    under a running captain.
+    """
+    if directory is None:
+        return False
+    launch = launch_record(directory)
+    generation = launch.get("generation")
+    if not launch.get("panel") or not generation:
+        return False
+    return record(directory).get("generation") == generation
+
+
 def recruitable(directory):
     """The record only once its server is ready with a workspace; crew route nowhere else."""
     owned = record(directory)
@@ -75,11 +92,28 @@ def start(directory, project, generation=None):
         return _start(directory, project, generation)
 
 
+def _workspace(project, endpoint):
+    created = runtime.herdr("workspace", "create", "--cwd", str(project), endpoint=endpoint)
+    workspace = created.get("workspace", {}).get("workspace_id") or created.get("workspace_id")
+    if not workspace:
+        raise CaptainError("Herdr created no crew workspace identity.")
+    return workspace
+
+
 def _start(directory, project, generation):
     existing = record(directory)
     if existing and not existing.get("deleted"):
         if existing.get("workspace") and running(existing["endpoint"]):
-            runtime.herdr("workspace", "list", endpoint=existing["endpoint"])
+            listed = runtime.herdr("workspace", "list", endpoint=existing["endpoint"])
+            workspaces = listed.get("workspaces")
+            if not isinstance(workspaces, list):
+                raise CaptainError("Herdr listed no workspaces on the crew server.")
+            if not any(
+                isinstance(entry, dict) and entry.get("workspace_id") == existing["workspace"]
+                for entry in workspaces
+            ):
+                # Someone closed it; crew recruited now need a workspace that exists.
+                existing["workspace"] = _workspace(project, existing["endpoint"])
             existing.update(exited=False, generation=generation)
             write_json(directory / RECORD, existing)
             return existing
@@ -87,7 +121,7 @@ def _start(directory, project, generation):
     endpoint = {"name": "cb-" + uuid4().hex[:12]}
     owned = {"endpoint": endpoint, "exited": False, "generation": generation}
     write_json(directory / RECORD, owned)
-    owner = None
+    owner, ready = None, False
     try:
         owner = runtime.herdr("server", endpoint=endpoint, background=True)
         deadline = time.monotonic() + 15
@@ -97,6 +131,7 @@ def _start(directory, project, generation):
             try:
                 # A successful API request also verifies the Unix socket path fits.
                 runtime.herdr("workspace", "list", endpoint=endpoint, timeout=2)
+                ready = True
                 break
             except HERDR_ERRORS:
                 if time.monotonic() >= deadline:
@@ -104,14 +139,14 @@ def _start(directory, project, generation):
                         "Crew Herdr server API did not become ready; check socket path length."
                     )
                 time.sleep(0.1)
-        created = runtime.herdr("workspace", "create", "--cwd", str(project), endpoint=endpoint)
-        workspace = created.get("workspace", {}).get("workspace_id") or created.get("workspace_id")
-        if not workspace:
-            raise CaptainError("Herdr created no crew workspace identity.")
-        owned["workspace"] = workspace
+        owned["workspace"] = _workspace(project, endpoint)
         write_json(directory / RECORD, owned)
         return owned
     except BaseException as error:
+        if owner is not None and not ready and owner.poll() is None:
+            # An unready server cannot answer session stop; its own group is ours to end.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(owner.pid, signal.SIGKILL)
         try:
             stop(directory)
         except HERDR_ERRORS as cleanup:
@@ -140,7 +175,13 @@ def stop(directory):
             if time.monotonic() >= deadline:
                 raise CaptainError("Owned crew server did not stop; retaining its record.")
             time.sleep(0.1)
-    deleted = runtime.herdr("session", "delete", endpoint["name"], "--json", envelope=False)
+    try:
+        deleted = runtime.herdr("session", "delete", endpoint["name"], "--json", envelope=False)
+    except CaptainError as exc:
+        # Already gone: a relaunch must not stay blocked on a session Herdr no longer has.
+        if not re.search(r"session[ _]not[ _]found", str(exc), re.IGNORECASE):
+            raise
+        deleted = {"deleted": True}
     if deleted.get("deleted") is not True:
         raise CaptainError("Owned crew server session was not deleted; retaining its record.")
     owned["deleted"] = True

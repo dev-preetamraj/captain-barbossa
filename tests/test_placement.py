@@ -856,9 +856,14 @@ class PaneSplitTests(SessionCase):
     def relayout_mixed_roster(self, panel):
         endpoint = {"name": "cb-test"}
         store.write_json(
-            self.directory / "crew-server.json", {"endpoint": endpoint, "workspace": "hidden"}
+            self.directory / "crew-server.json",
+            {"endpoint": endpoint, "workspace": "hidden", "generation": "g1"},
         )
-        store.write_json(self.directory / "captain.json", {"pane": self.pane["pane_id"]})
+        launched = {"panel": "w1:p5", "panel_terminal_id": "t5"} if panel else {}
+        store.write_json(
+            self.directory / "captain.json",
+            {"pane": self.pane["pane_id"], "generation": "g1", **launched},
+        )
         self.meta["crew"] = {
             "will": {
                 "pane": "w1:p9",
@@ -902,8 +907,9 @@ class PaneSplitTests(SessionCase):
 
         with (
             pinned(captain_tab=[1, 1]),
+            # Routing follows the launch record; the setting says the opposite here.
             patch.object(
-                config, "flag", side_effect=lambda section, key: panel and section == "panel"
+                config, "flag", side_effect=lambda section, key: not panel and section == "panel"
             ),
             patch.object(runtime, "herdr", side_effect=api) as calls,
             patch.object(Placement, "even_new_pane"),

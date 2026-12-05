@@ -501,6 +501,39 @@ class DismissUnlandedTests(SessionCase):
         self.assertEqual(record["cleanup"], evidence)
         self.assertEqual(record["status"], "dismissed")
 
+    def test_viewer_on_a_server_retirement_deleted_is_not_closed_or_reported(self):
+        self.report("Done.")
+        server = {"name": "cb-abc"}
+        self.crew.record.update(herdr=server, lifetime_id="first")
+        store.write_json(self.current.meta_path, self.current.meta)
+        evidence = {"lifetime": {"ok": True, "reason": "stopped"}}
+
+        def retire(crew):
+            # The last crew's finish stops and deletes the server, taking its panes along.
+            store.write_json(
+                self.current.directory / "crew-server.json",
+                {"endpoint": server, "workspace": "w9", "exited": True, "deleted": True},
+            )
+            return evidence
+
+        args = cli.parser().parse_args(["--session", self.current.meta["id"], "dismiss", "Jack"])
+        with (
+            patch.object(
+                agents.runtime, "herdr", side_effect=runtime.CaptainError("connection refused")
+            ) as herdr,
+            patch.object(Crew, "is_protocol", property(lambda _: True)),
+            patch.object(protocol, "relay"),
+            patch.object(agents.retirement, "retire", side_effect=retire),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            agents.dismiss_crew(args, self.pane, self.project)
+        self.assertNotIn("viewer pane", errors.getvalue())
+        self.assertNotIn((("pane", "close", "w1:p2"),), [c[:1] for c in herdr.call_args_list])
+        self.assertEqual(
+            store.read_json(self.current.meta_path)["crew"]["jack"]["status"], "dismissed"
+        )
+
     def test_a_reported_acknowledged_crew_dismisses_with_dirty_paths(self):
         (self.project / "src" / "a.py").write_text("a = 2\n")
         (self.project / "src" / "new.py").write_text("")

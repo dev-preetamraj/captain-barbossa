@@ -33,20 +33,50 @@ enabled = true
 The native captain keeps 70% of the split by default, and the panel refreshes every second.
 Use `[panel] ratio` to change the split and `[panel] interval` to change the refresh and viewer restoration cadence.
 
-The native captain stays on the left and keeps keyboard focus. On the right, each
-crew entry shows the name and color-coded status above the assignment label (or
-clipped task text if no label was set) and age. Pending questions and grants appear
-as `? asked` and `! grant`. Below the roster, the panel shows the selected crew
-member's provider, model, and cost when known, followed by session-wide cost and
-token usage. The panel takes the place of the automatic token-usage dashboard,
-if enabled.
+The native captain stays on the left and keeps keyboard focus. The panel header
+shows tracked changes against `HEAD` as `+N −N · K files` when Git stats are available.
+On a detached `HEAD` it shows the short commit in place of a branch name.
+It shows `N waiting on you` only when crew have pending questions or grant requests.
+Each crew entry shows the name and color-coded status above the assignment label
+(or clipped task text if no label was set). The age shows time in the current
+status and is blank if its start time was not recorded. Pending questions and
+grants appear as `? asked` and `! grant`; `failed`, `cancelled`, and `lost` only
+appear when recorded.
+
+The divider, selected crew details, Session totals, and list key hints stay
+at the bottom of the pane as the list scrolls above them. In very short panes,
+Session totals take priority. The selected crew member's name and known cost
+appear on one line, with the model (without a provider prefix) and known context
+usage on the next. Context is shown as used/limit and percent (for example,
+`171k/200k 86%`), in amber from 80% and red from 95%. The panel takes the place
+of the automatic token-usage dashboard, if enabled.
+
+The `▸ +N −N · K files` row is closed by default. Press ↑ from the first crew
+member to reach it, then Enter (or click) to open the changed-file list: status
+letter, path (leading directories shorten to `…/`), and `+N −N` per file (`bin`
+for binary files). The list is the same tracked diff as the counts; untracked
+files are not shown. A long list scrolls in a window with an `a–b of N files`
+row so the crew stays in view. Use the mouse wheel or ↑/↓ to move the selection.
+Enter on the row, or Esc in the list, closes it.
+
+Enter or a click on a file opens its unified diff in the panel: line numbers and
+`+`/`−` in a gutter, tinted added and removed rows, changed words emphasized,
+`⋯` rows for hunks, and long lines wrapped with a blank gutter. Python files get
+syntax colors; other files are plain text. The mouse wheel, ↑/↓, or `j`/`k`
+scrolls; PgUp/PgDn or `b`/Space pages, `g`/`G` jumps to the ends, and Esc (or a
+click on the back row) returns to the same file. The view is read-only and uses 256 colors when the
+terminal has them, otherwise plain rows with green and red text. Diffs are read
+with the panel's hardened Git, never external diff or textconv drivers, and stop
+at 512 KB with a `diff truncated` row. Large diffs can omit the changed-word
+emphasis.
 
 Foreground crew are parked outside the captain tab. Use ↑/↓, `j`/`k`, or a click
 to select a crew member. Enter or double-click opens the crew inside the panel,
 without creating a tab. Native attach occupies the entire panel pane: no header,
 return row, or terminal emulator is layered over the CLI. Returning redraws the
 list with the same selection and leaves the crew running. Background crew open a
-wrapped, scrollable read-only report; ↑/↓ or `j`/`k` scroll, Esc returns.
+wrapped, scrollable read-only report. The mouse wheel, ↑/↓, or `j`/`k` scrolls;
+Esc returns.
 
 On first panel launch, Captain shows one `[[keys.command]]` entry for your Herdr
 config and asks before appending it. Confirm with `y`; Enter or Esc declines.
@@ -54,19 +84,25 @@ Existing content, symlinks, and the sidebar toggle are preserved. An already
 installed entry is skipped. Older Captain return commands are offered an update,
 also requiring confirmation; unrelated bindings are never replaced. After
 confirmation Captain reloads Herdr config. The command uses the stable root entry
-point, `<python> -m captain_barbossa panel return "$HERDR_ACTIVE_PANE_ID"`, rather
-than an internal module path. Until installed, opening a native crew shows the
-exact entry to add manually.
+point, `<python> -I -m captain_barbossa panel return "$HERDR_ACTIVE_PANE_ID"`, rather
+than an internal module path; `-I` keeps the project directory from shadowing the
+installed package. A binding installed before `-I` was added counts as an older
+command, so confirm its update once. Until installed, opening a native crew shows
+the exact entry to add manually.
 
-Return with your **Herdr prefix, then Backspace** (`prefix+backspace`). The list
-hint reads `keys.prefix` from your Herdr config: with `ctrl+a`, press Ctrl+A,
-then Backspace. Never use prefix+q for this: it detaches the outer Herdr session.
+Return with your **Herdr prefix, then Backspace** (`prefix+backspace`). For
+example, if your Herdr prefix is `ctrl+a`, press Ctrl+A, then Backspace. Never
+use prefix+q for this: it detaches the outer Herdr session.
 The binding acts only on an active, identity-checked panel view. Other native
 keys, including Esc and x, remain with the attached CLI. Attach uses the panel's
 actual terminal size; widen the panel if the native app needs more columns.
 
-If the panel or its crew server cannot start, the launch stops and closes what it
-opened; set `[panel] enabled = false` to launch without the panel.
+If the panel or its crew server cannot start, or Herdr gives the panel pane no
+terminal identity, the launch stops and closes what it opened; set
+`[panel] enabled = false` to launch without the panel. The panel runs under
+`python -I`, so the project directory cannot shadow the installed package.
+Changing the setting takes effect at the next launch; until then, crew routing
+follows what the running launch started.
 
 The panel is off by default and does not apply to pane-free launch plans. To run
 it manually from another pane in the same workspace and project, use

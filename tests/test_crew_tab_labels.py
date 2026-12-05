@@ -50,10 +50,7 @@ class CrewTabLabelTests(SessionCase):
             }
         }
         with (
-            patch(
-                "captain_barbossa.workspace.placement.config.flag",
-                side_effect=lambda section, key: section == "panel",
-            ),
+            patch.object(agents.crew_server, "panel_launch", return_value=True),
             patch.object(
                 agents.crew_server,
                 "recruitable",

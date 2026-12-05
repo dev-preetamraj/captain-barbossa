@@ -1,5 +1,6 @@
 """Crew recruitment and the crew commands: create, wait, tell, model, focus, status, dismiss."""
 
+import contextlib
 import json
 import re
 import shlex
@@ -385,7 +386,7 @@ def switch_model(args, pane, project):
     if not crew.pane.model_landed(names, MODEL_TIMEOUT, provider, after=baseline):
         raise CaptainError(
             f"{crew.display_name} did not confirm the switch to {model}. "
-            f"Read its pane before retrying: herdr agent read {crew_agent}"
+            f"Read its pane before retrying: {crew.pane.read_command}"
         )
     with crew_meta(current.directory) as meta:
         meta["crew"][crew.crew_id]["model"] = model
@@ -452,6 +453,11 @@ def dismiss_gone(crew):
 
 def close_viewer(crew):
     """Close a retired protocol crew's viewer; one already gone or stuck is cosmetic."""
+    if crew.record.get("herdr"):
+        with contextlib.suppress(CaptainError):
+            owned = crew_server.record(crew.session.directory)
+            if owned.get("deleted") and owned["endpoint"] == crew.record["herdr"]:
+                return  # retirement's last-crew finish deleted the server and its panes
     try:
         crew.pane.herdr("pane", "close", crew.record["pane"])
     except HERDR_ERRORS as exc:

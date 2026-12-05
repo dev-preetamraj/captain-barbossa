@@ -105,6 +105,8 @@ class Placement:
     def __init__(self, pane, current, dashboard=None):
         self.pane = pane
         self.dashboard = dashboard
+        self.directory = current.directory
+        self._panel = None
         self.active = [
             crew.record
             for crew in Crew.members(current)
@@ -177,11 +179,18 @@ class Placement:
             raise CaptainError("Herdr listed no panes in this workspace.")
         return groups
 
+    @property
+    def panel(self):
+        """Whether this launch runs the side panel; read once, on first use."""
+        if self._panel is None:
+            self._panel = crew_server.panel_launch(self.directory)
+        return self._panel
+
     def tab_order(self):
         """The captain's tab, then this session's crew tabs in recruitment order."""
         captain_tab = self.pane["tab_id"]
         crew_tabs = [tab for tab in self.crew_tabs if tab != captain_tab]
-        if config.flag("panel", "enabled"):
+        if self.panel:
             return crew_tabs
         return [captain_tab, *crew_tabs]
 
@@ -572,7 +581,7 @@ class Placement:
         """Resolve under crew.lock so placement and routing share the same roster."""
         agent, model, sources = launch_choices(args, directory)
         placement, placement_source = crew_placement(args)
-        if config.flag("panel", "enabled"):
+        if self.panel:
             server = crew_server.recruitable(directory)
             if not server:
                 raise CaptainError("The side panel has no owned crew server; relaunch the captain.")

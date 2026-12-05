@@ -20,11 +20,20 @@ class SidePanelParkingTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.session = Session(Path(self.temp.name), {"crew": {}})
         self.pane = {"workspace_id": "w1", "tab_id": "captain", "pane_id": "p1"}
+        self.launched(panel=True)
         self.placement = Placement(self.pane, self.session)
         self.groups = {"captain": ("Captain", {"p1": "Captain", "panel": "Panel"})}
-        self.flags = patch("captain_barbossa.workspace.placement.config.flag", return_value=True)
-        self.flags.start()
-        self.addCleanup(self.flags.stop)
+
+    def launched(self, panel):
+        """Record a launch that did or did not start its panel on server cb-test."""
+        store.write_json(
+            self.session.directory / "crew-server.json",
+            {"endpoint": {"name": "cb-test"}, "workspace": "hidden", "generation": "g1"},
+        )
+        record = {"pane": "p1", "generation": "g2"}
+        if panel:
+            record.update(panel="panel", panel_terminal_id="t9", generation="g1")
+        store.write_json(self.session.directory / "captain.json", record)
 
     def test_first_crew_gets_new_parking_tab(self):
         with patch.object(self.placement, "workspace_panes", return_value=self.groups):
@@ -64,9 +73,23 @@ class SidePanelParkingTests(unittest.TestCase):
             split.assert_not_called()
 
     def test_disabled_preserves_captain_first(self):
-        with patch("captain_barbossa.workspace.placement.config.flag", return_value=False):
-            self.assertEqual(self.placement.tab_order(), ["captain"])
-            self.assertEqual(self.placement.fixed_split("vertical", "p1").pane, "p1")
+        self.launched(panel=False)
+        placement = Placement(self.pane, self.session)
+        self.assertEqual(placement.tab_order(), ["captain"])
+        self.assertEqual(placement.fixed_split("vertical", "p1").pane, "p1")
+
+    def test_routing_follows_this_launch_not_the_panel_setting(self):
+        flag = "captain_barbossa.workspace.placement.config.flag"
+        with patch(flag, return_value=False):
+            self.assertEqual(self.placement.tab_order(), [])
+        # A launch without its panel routes to the default server even with the setting on,
+        # including when an older launch's kept panel is still recorded.
+        self.launched(panel=False)
+        record = store.read_json(self.session.directory / "captain.json")
+        record.update(panel="old-panel", panel_terminal_id="old")
+        store.write_json(self.session.directory / "captain.json", record)
+        with patch(flag, return_value=True):
+            self.assertEqual(Placement(self.pane, self.session).tab_order(), ["captain"])
 
     def test_closed_parking_pane_is_not_split(self):
         self.placement.active = [{"tab": "park", "pane": "gone", "column": 1, "row": 1}]
@@ -106,12 +129,9 @@ class SidePanelParkingTests(unittest.TestCase):
 
     def test_disabled_panel_ignores_existing_server_for_new_recruits(self):
         args = SimpleNamespace(placement="tab", direction=None, split_pane=None)
-        store.write_json(
-            self.session.directory / "crew-server.json",
-            {"endpoint": {"name": "cb-test"}, "workspace": "hidden"},
-        )
+        self.launched(panel=False)
+        self.placement = Placement(self.pane, self.session)
         with (
-            patch("captain_barbossa.workspace.placement.config.flag", return_value=False),
             patch(
                 "captain_barbossa.workspace.placement.launch_choices",
                 return_value=("pi", "model", {}),
@@ -140,6 +160,29 @@ class SidePanelParkingTests(unittest.TestCase):
             self.assertEqual(crew.pane.agent_status(), "idle")
             crew.pane.herdr("agent", "prompt", "crew-jack", "mail")
         self.assertTrue(all(call.kwargs["endpoint"] == endpoint for call in herdr.call_args_list))
+
+    def test_read_hints_name_the_crew_server(self):
+        crew = Crew("jack", {"agent": "crew-jack", "herdr": {"name": "cb-test"}}, self.session)
+        self.assertEqual(crew.pane.read_command, "herdr --session cb-test agent read crew-jack")
+        self.assertEqual(
+            Crew("will", {"agent": "crew-will"}, self.session).pane.read_command,
+            "herdr agent read crew-will",
+        )
+
+    def test_panel_launch_without_a_recruitable_server_refuses(self):
+        store.write_json(
+            self.session.directory / "crew-server.json",
+            {"endpoint": {"name": "cb-test"}, "generation": "g1", "deleted": True},
+        )
+        args = SimpleNamespace(placement=None, direction=None, split_pane=None)
+        with (
+            patch(
+                "captain_barbossa.workspace.placement.launch_choices",
+                return_value=("pi", "model", {}),
+            ),
+            self.assertRaisesRegex(CaptainError, "relaunch the captain"),
+        ):
+            self.placement.resolve(args, self.session.directory)
 
     def test_runtime_scopes_explicit_route_and_keeps_default_argv_unchanged(self):
         result = SimpleNamespace(returncode=0, stdout='{"result": {}}', stderr="")

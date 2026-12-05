@@ -93,78 +93,85 @@ def close_session_panes(session_id, project, generation=None):
     """Close this session's recorded panes, keeping crew with unlanded work for the user."""
     current = read_session(project, session_id)
     with crew_meta(current.directory) as meta:
-        closing = []
-        # A protocol crew's owner outlives a missing viewer, so it is retired either way.
-        live = [
-            crew
-            for crew in Crew.members(current._replace(meta=meta))
-            if not crew.is_dismissed and (crew.record.get("pane") or crew.is_protocol)
-        ]
-        with protocol.checkpoint(current.directory) as state:
-            for crew in live:
-                try:
-                    assignment = protocol.active(state, crew)
-                    if crew.record.get("worktree_id"):
-                        results.collect(
-                            current,
-                            crew.record["worktree_id"],
-                            assignment["paths"],
-                            assignment.get("report") or "",
-                        )
-                        reasons = []
-                    else:
-                        reasons = protocol.unlanded(project, assignment)
-                except CaptainError as exc:
-                    # A crew never assigned owns nothing; any other failure is unverified.
-                    unassigned = state["active"].get(crew.crew_id) is None
-                    reasons = [] if unassigned else [str(exc)]
-                if reasons:
-                    try:
-                        print(
-                            f"captain: kept {crew.display_name}'s pane open; its owned work "
-                            f"has not landed: {'; '.join(reasons)}. {protocol.UNSAVED_CAVEAT}",
-                            file=sys.stderr,
-                        )
-                    except OSError:  # the terminal went with the captain; keep closing
-                        pass
-                else:
-                    closing.append((crew.record.get("pane"), crew.record))
-        board = dashboard_pane(current)
-        if board:
-            closing.append((board, None))
-        for pane_id, record in closing:
-            stopped = False
+        try:
+            _close_crew_panes(current._replace(meta=meta), project)
+        finally:
+            # A crew that fails to settle must not cost the panel and server their teardown.
+            _finish_panel(current._replace(meta=meta), generation)
+
+
+def _close_crew_panes(current, project):
+    closing = []
+    # A protocol crew's owner outlives a missing viewer, so it is retired either way.
+    live = [
+        crew
+        for crew in Crew.members(current)
+        if not crew.is_dismissed and (crew.record.get("pane") or crew.is_protocol)
+    ]
+    with protocol.checkpoint(current.directory) as state:
+        for crew in live:
             try:
-                if record is not None and record.get("lifetime_id"):
-                    crew = Crew(record["id"], record, current._replace(meta=meta))
-                    record["cleanup"] = retirement.retire(crew)
-                    stopped = record["cleanup"]["lifetime"]["ok"]
-                    if stopped and crew.is_protocol and pane_id:
-                        with contextlib.suppress(*HERDR_ERRORS):  # a stray viewer is cosmetic
-                            crew.pane.herdr("pane", "close", pane_id)
+                assignment = protocol.active(state, crew)
+                if crew.record.get("worktree_id"):
+                    results.collect(
+                        current,
+                        crew.record["worktree_id"],
+                        assignment["paths"],
+                        assignment.get("report") or "",
+                    )
+                    reasons = []
                 else:
-                    route = {"endpoint": record["herdr"]} if record and record.get("herdr") else {}
-                    runtime.herdr("pane", "close", pane_id, **route)
-                    stopped = True
-            except HERDR_ERRORS as exc:
-                stopped = not (record and record.get("lifetime_id")) and bool(
-                    re.search(r"\bpane_not_found\b", str(exc))
-                )
-            if record is not None:
-                if not stopped:
-                    record["status"] = "cleanup_pending"
-                    continue
-                crew = Crew(record["id"], record, current._replace(meta=meta))
-                for message in protocol.unread(crew):
-                    protocol.bounce(crew, message["id"], "Captain exited before mail was read.")
-                with protocol.checkpoint(current.directory) as state:
-                    assignment = state["assignments"].get(state["active"].get(crew.crew_id))
-                    if assignment and assignment["state"] != "done":
-                        assignment.update(state="done", report="Crew stopped at captain exit.")
-                # Recorded as the pane goes: a resumed --session must not find ghost crew
-                # holding slots no pane backs any more.
-                record["status"] = "dismissed"
-        _finish_panel(current._replace(meta=meta), generation)
+                    reasons = protocol.unlanded(project, assignment)
+            except CaptainError as exc:
+                # A crew never assigned owns nothing; any other failure is unverified.
+                unassigned = state["active"].get(crew.crew_id) is None
+                reasons = [] if unassigned else [str(exc)]
+            if reasons:
+                try:
+                    print(
+                        f"captain: kept {crew.display_name}'s pane open; its owned work "
+                        f"has not landed: {'; '.join(reasons)}. {protocol.UNSAVED_CAVEAT}",
+                        file=sys.stderr,
+                    )
+                except OSError:  # the terminal went with the captain; keep closing
+                    pass
+            else:
+                closing.append((crew.record.get("pane"), crew.record))
+    board = dashboard_pane(current)
+    if board:
+        closing.append((board, None))
+    for pane_id, record in closing:
+        stopped = False
+        try:
+            if record is not None and record.get("lifetime_id"):
+                crew = Crew(record["id"], record, current)
+                record["cleanup"] = retirement.retire(crew)
+                stopped = record["cleanup"]["lifetime"]["ok"]
+                if stopped and crew.is_protocol and pane_id:
+                    with contextlib.suppress(*HERDR_ERRORS):  # a stray viewer is cosmetic
+                        crew.pane.herdr("pane", "close", pane_id)
+            else:
+                route = {"endpoint": record["herdr"]} if record and record.get("herdr") else {}
+                runtime.herdr("pane", "close", pane_id, **route)
+                stopped = True
+        except HERDR_ERRORS as exc:
+            stopped = not (record and record.get("lifetime_id")) and bool(
+                re.search(r"\bpane_not_found\b", str(exc))
+            )
+        if record is not None:
+            if not stopped:
+                record["status"] = "cleanup_pending"
+                continue
+            crew = Crew(record["id"], record, current)
+            for message in protocol.unread(crew):
+                protocol.bounce(crew, message["id"], "Captain exited before mail was read.")
+            with protocol.checkpoint(current.directory) as state:
+                assignment = state["assignments"].get(state["active"].get(crew.crew_id))
+                if assignment and assignment["state"] != "done":
+                    assignment.update(state="done", report="Crew stopped at captain exit.")
+            # Recorded as the pane goes: a resumed --session must not find ghost crew
+            # holding slots no pane backs any more.
+            record["status"] = "dismissed"
 
 
 def close_panes_on_exit(session_id, project, generation=None):
@@ -310,12 +317,16 @@ def _start_panel(pane, project, overrides):
         terminal = panel.get("terminal_id") or runtime.created_terminal_id(
             pane_id, pane["workspace_id"], pane["tab_id"]
         )
+        if not isinstance(terminal, str) or not terminal:
+            # Without it exit cleanup could not tell this panel from a reused pane ID.
+            raise CaptainError("Herdr gave the side panel no terminal identity.")
         runtime.herdr("pane", "rename", pane_id, "Side panel")
         runtime.herdr(
             "pane",
             "run",
             pane_id,
-            '"$CAPTAIN_PANEL_PYTHON" -m captain_barbossa panel',
+            # -I: the project cwd must not shadow the installed package.
+            '"$CAPTAIN_PANEL_PYTHON" -I -m captain_barbossa panel',
             expect_output=False,
         )
     except HERDR_ERRORS:
@@ -323,6 +334,20 @@ def _start_panel(pane, project, overrides):
             runtime.herdr("pane", "close", pane_id)
         raise
     return {"panel": pane_id, "panel_terminal_id": terminal}
+
+
+def _kept_panel(current, previous):
+    """Carry a panel kept for crew on the old server; without a server it fronts nothing."""
+    if not previous.get("panel"):
+        return {}
+    try:
+        owned = crew_server.record(current.directory)
+    except CaptainError:
+        owned = None  # unreadable: keep the panel rather than guess its crew are gone
+    if owned is not None and (not owned or owned.get("deleted")):
+        crew_server.close_panel(previous)
+        return {}
+    return {key: previous[key] for key in ("panel", "panel_terminal_id") if key in previous}
 
 
 def _roll_back_panel(current, panel, claimed, error):
@@ -366,9 +391,9 @@ def launch(args, pane, project):
         command.extend(["--", args.prompt])
     generation = uuid4().hex
     panel, claimed = {}, False
+    previous = crew_server.launch_record(current.directory)
     try:
         if config.lookup("panel", "enabled", kind=bool):
-            crew_server.close_panel(crew_server.launch_record(current.directory))
             crew_server.start(current.directory, project, generation)
             claimed = True
             try:
@@ -384,6 +409,7 @@ def launch(args, pane, project):
                 board = start_dashboard(current, pane, project)
             except Exception as exc:  # a dashboard pane must never cost the captain its launch
                 print(f"captain: no dashboard pane: {exc}", file=sys.stderr)
+        kept = _kept_panel(current, previous) if not panel else {}
         write_json(
             current.directory / "captain.json",
             {
@@ -392,7 +418,7 @@ def launch(args, pane, project):
                 "terminal_id": pane.get("terminal_id"),
                 "dashboard": board,
                 "generation": generation,
-                **panel,
+                **(panel or kept),
             },
         )
         try:
@@ -401,7 +427,14 @@ def launch(args, pane, project):
             if panel:  # without a watcher the panel and its server would outlive the captain
                 raise
             print(f"captain: no exit teardown: {exc}", file=sys.stderr)
+        if panel and previous.get("panel_terminal_id") != panel["panel_terminal_id"]:
+            # Only now: a failed start must leave the old panel to its kept crew.
+            crew_server.close_panel(previous)
     except BaseException as error:
         _roll_back_panel(current, panel, claimed, error)
+        if panel and previous:
+            # The old panel stays open, so its record must stay where exit cleanup reads it.
+            with contextlib.suppress(OSError):
+                write_json(current.directory / "captain.json", previous)
         raise
     os.execvpe(binary, command, env)

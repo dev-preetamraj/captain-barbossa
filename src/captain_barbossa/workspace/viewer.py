@@ -8,16 +8,12 @@ from ..foundation import config, runtime
 from ..foundation.runtime import CaptainError
 from ..foundation.sessions import Session
 from ..foundation.store import read_json, write_json
-from . import panel_binding
+from . import panel_binding, panel_input
 from .text import wrap_report
 
 STATE_LIMIT = 1024 * 1024
 CAPTAIN_LIMIT = 65536
 REQUEST_LIMIT = 4096
-
-
-def _timeout(screen, interval):
-    screen.timeout(max(1, round(interval * 1000)))
 
 
 def _read_record(path, limit, *fields):
@@ -41,7 +37,7 @@ def _current(session):
     return Session(session.directory, meta)
 
 
-def open(session, name, screen=None, interval=None):
+def open(session, name, screen=None, interval=None, *, mouse=None):
     """Temporarily hand this pane to Herdr; the crew's own pane stays parked."""
     session = _current(session)
     crew = Crew.resolve(session, name)
@@ -71,13 +67,13 @@ def open(session, name, screen=None, interval=None):
         return
     if crew.is_background:
         with panel_binding.attached():
-            show_report(screen, session, name, interval)
+            show_report(screen, session, name, interval, mouse=mouse)
         return
     interval = config.number("panel", "interval") if interval is None else interval
     if not panel_binding.installed():
         raise CaptainError(
-            f"Add this binding to {panel_binding.config_path()}, then reload Herdr config:"
-            f"\n{panel_binding.stanza()}"
+            "Reopen the panel to confirm or re-confirm the return binding, or apply this "
+            f"binding in {panel_binding.config_path()} and reload Herdr config:\n{panel_binding.stanza()}"
         )
     target = crew.record.get("pane")
     if not target:
@@ -86,7 +82,8 @@ def open(session, name, screen=None, interval=None):
     terminal = crew.record.get("terminal_id")
     if not terminal or actual.get("terminal_id") != terminal:
         raise CaptainError("Crew terminal identity changed; refusing to attach.")
-    with panel_binding.attached():
+    mouse = mouse or panel_input.Mouse()
+    with mouse.suspended(), panel_binding.attached():
         curses.def_prog_mode()
         curses.endwin()
         try:
@@ -96,7 +93,7 @@ def open(session, name, screen=None, interval=None):
         finally:
             curses.reset_prog_mode()
             screen.clearok(True)
-            _timeout(screen, interval)
+            panel_input._timeout(screen, interval)
             screen.refresh()
 
 
@@ -137,11 +134,12 @@ def report(session, name):
         return "Report unavailable."
 
 
-def show_report(screen, session, name, interval=None):
+def show_report(screen, session, name, interval=None, *, mouse=None):
     """A scrollable read-only report, refreshed while the background crew runs."""
+    mouse = mouse or panel_input.Mouse()
     interval = config.number("panel", "interval") if interval is None else interval
-    _timeout(screen, interval)
-    offset, detach_prefix = 0, False
+    millis = panel_input._timeout(screen, interval)
+    offset = 0
     while True:
         height, width = screen.getmaxyx()
         margin = min(2, max(0, (width - 1) // 2))
@@ -165,14 +163,7 @@ def show_report(screen, session, name, interval=None):
         except curses.error:
             pass
         screen.refresh()
-        key = screen.getch()
-        if key == 2:
-            detach_prefix = True
-            continue
-        if detach_prefix and key == ord("q"):
-            return
-        if key != -1:
-            detach_prefix = False
+        key, _, _ = mouse.read(screen, millis)
         if key in (27, ord("x"), ord("q")):
             return
         if key in (curses.KEY_DOWN, ord("j")):

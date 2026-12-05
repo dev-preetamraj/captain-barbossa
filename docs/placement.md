@@ -14,7 +14,7 @@ server using your normal Herdr configuration. Crew panes run there, outside the
 user workspace and tab bar. Each recruit gets its own detached tab; layout shapes
 and split flags do not apply (omit `--direction` and `--split-pane`). The named
 server remains discoverable through `herdr session list`.
-With the panel disabled, new crew use the usual captain-first placement on the default server, even if the session retains a crew-server record.
+Routing follows what the running launch did, not the current setting: crew go to the crew server only when this launch started its panel there. A launch without the panel uses the usual captain-first placement on the default server, even if the session retains a crew-server record or a panel kept from an earlier launch.
 Existing crew keep their recorded server.
 The panel uses the terminal's default background and highlights only the selected row. It shows green
 "working" text while a protocol crew's owner reports an active native turn, using the same
@@ -34,12 +34,15 @@ Captain exit stops and deletes its owned server only when no crew must be kept.
 Unlanded work or failed cleanup preserves the server and its routing record;
 the last successful retirement, or later safe pruning, cleans it up. A server
 startup failure refuses panel launch rather than putting crew in visible tabs.
-Recruitment resolves the server and workspace once under the crew metadata lock, and routes to the crew server only when the panel is enabled and the server is ready.
+Recruitment resolves the server and workspace once under the crew metadata lock, and routes to the crew server only when this launch started the panel and the server is ready.
+A reused server whose recorded workspace was closed gets a new workspace.
 On resume, a server that Herdr reports as not running (after a reboot or Herdr
 restart), or one that never became ready, is cleaned up and replaced with a new
 named server. An unclear status, such as a timeout or permission error, refuses
-the launch and keeps the record. A stopped or already removed server counts as
-cleaned up, and its record is kept until Herdr confirms the deletion.
+the launch and keeps the record. A new server that never answers is killed with
+its process group. A stopped or already removed server (including one Herdr
+reports as session not found) counts as cleaned up; otherwise its record is kept
+until Herdr confirms the deletion.
 
 Background viewers show a refreshed, read-only assignment report or outcome that
 wraps to the panel width. Arrow keys or j/k scroll; x, Esc, or the installed return
@@ -262,7 +265,8 @@ Once a crew is confirmed stopped, unread mail is marked `bounced`, unfinished wo
 
 The side panel closes only when no crew stay on the crew server.
 When crew are kept, the panel stays open as the way to reach them, and the exit message names them.
-Dismissing the last of them stops the crew server and closes the kept panel; a resumed launch closes it before opening its own.
+Dismissing the last of them stops the crew server and closes the kept panel. A resumed launch with the panel closes the old one only after its own has started; a resumed launch without the panel keeps a panel that still fronts server crew, and closes one whose server is gone.
+The panel and server teardown runs even when retiring a crew fails during exit.
 A resumed `--session` launch owns the panel and server from then on; an older exit watcher leaves both alone.
 
 A crew server that Herdr explicitly reports as not running confirms pane closure only after managed-writer shutdown is verified.

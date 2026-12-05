@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 import tomllib
 from contextlib import contextmanager
@@ -14,6 +15,7 @@ from ..foundation import runtime, store
 from ..foundation.runtime import CaptainError
 
 KEY = "prefix+backspace"
+CONFIG_LIMIT = 64 * 1024
 
 
 def config_path():
@@ -24,7 +26,7 @@ def config_path():
 
 
 def command():
-    argv = [sys.executable, "-m", "captain_barbossa", "panel", "return"]
+    argv = [sys.executable, "-I", "-m", "captain_barbossa", "panel", "return"]
     return shlex.join(argv) + ' "$HERDR_ACTIVE_PANE_ID"'
 
 
@@ -38,23 +40,52 @@ def stanza():
     )
 
 
+def _config_bytes(path):
+    # Follow symlinks used by dotfile managers, but never wait on a FIFO.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return b""
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise CaptainError(f"Herdr config must be a regular file: {path}.")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(CONFIG_LIMIT + 1)
+    finally:
+        os.close(fd)
+    if len(data) > CONFIG_LIMIT:
+        raise CaptainError(f"Herdr config exceeds {CONFIG_LIMIT} bytes: {path}.")
+    return data
+
+
 def settings():
     path = config_path()
-    original = path.read_bytes() if path.exists() else b""
-    return original, tomllib.loads(original.decode()).get("keys", {})
+    original = _config_bytes(path)
+    try:
+        keys = tomllib.loads(original.decode()).get("keys", {})
+    except (UnicodeError, tomllib.TOMLDecodeError) as exc:
+        raise CaptainError(f"Invalid Herdr config at {path}: {exc}") from exc
+    if not isinstance(keys, dict) or not isinstance(keys.get("prefix", ""), str):
+        raise CaptainError(f"Invalid Herdr keys settings in {path}.")
+    rows = keys.get("command", [])
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict)
+        or not isinstance(row.get("key"), str)
+        or not isinstance(row.get("type"), str)
+        or (row["type"] == "shell" and not isinstance(row.get("command"), str))
+        for row in rows
+    ):
+        raise CaptainError(f"Invalid Herdr keys.command settings in {path}.")
+    return original, keys
+
+
+def _matches(row):
+    return row["key"] == KEY and row["type"] == "shell" and row["command"] == command()
 
 
 def installed():
     _, keys = settings()
-    return any(
-        row.get("key") == KEY and row.get("type") == "shell" and row.get("command") == command()
-        for row in keys.get("command", [])
-    )
-
-
-def hint():
-    _, keys = settings()
-    return KEY.replace("prefix", keys.get("prefix", "ctrl+b"), 1)
+    return any(map(_matches, keys.get("command", [])))
 
 
 def _ours(row):
@@ -71,6 +102,7 @@ def _ours(row):
     if not re.fullmatch(r"python(?:\d+(?:\.\d+)*)?", Path(argv[0]).name):
         return False
     return argv[1:-1] in (
+        ["-I", "-m", "captain_barbossa", "panel", "return"],
         ["-m", "captain_barbossa", "panel", "return"],
         ["-m", "captain_barbossa.workspace.panel_binding"],
         ["-m", "captain_barbossa.panel_binding"],
@@ -101,9 +133,9 @@ def _upgrade_span(original, row):
 def install(confirm):
     """Confirm additions or upgrades; preserve unrelated config and refuse conflicts."""
     original, keys = settings()
-    if installed():
+    bound = [row for row in keys.get("command", []) if row["key"] == KEY]
+    if any(map(_matches, bound)):
         return True
-    bound = [row for row in keys.get("command", []) if row.get("key") == KEY]
     upgrade = len(bound) == 1 and _ours(bound[0])
     if any(value == KEY for key, value in keys.items() if key != "command") or (
         bound and not upgrade
@@ -113,11 +145,11 @@ def install(confirm):
         )
     span = _upgrade_span(original, bound[0]) if upgrade else None
     action = "Update existing" if upgrade else "Add"
-    if not confirm(f"{action} return binding in {config_path()}?\n{stanza()}\n[y/N]"):
+    note = "\nRe-confirm the installed binding to use isolated Python." if upgrade else ""
+    if not confirm(f"{action} return binding in {config_path()}?{note}\n{stanza()}\n[y/N]"):
         return False
     path = config_path()
-    current = path.read_bytes() if path.exists() else b""
-    if current != original:
+    if _config_bytes(path) != original:
         raise CaptainError("Herdr config changed during confirmation; no binding was written.")
     path.parent.mkdir(parents=True, exist_ok=True)
     # Follow the existing symlink so dotfile managers retain their target.

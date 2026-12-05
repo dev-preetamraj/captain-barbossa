@@ -277,6 +277,12 @@ class Pane:
             kwargs["endpoint"] = self.endpoint
         return runtime.herdr(*args, **kwargs)
 
+    @property
+    def read_command(self):
+        """The Herdr read a user can paste, on this agent's own server."""
+        route = runtime.endpoint_args(self.endpoint)
+        return " ".join(["herdr", *route, "agent", "read", self.agent_name])
+
     def lines(self, keep_status=False, keep_blank=False, source=None):
         """The non-blank tail of the crew's pane, as stripped lines, without the status bar.
 
@@ -638,7 +644,7 @@ class Pane:
         if not screen:
             raise CaptainError(
                 f"Claude Code did not open its /model picker. Read the pane before "
-                f"retrying: herdr agent read {self.agent_name}"
+                f"retrying: {self.read_command}"
             )
         if not claude_picker_focused(claude_picker_rows(screen)):
             # A picker that has just opened may still be painting its focus marker.
@@ -659,7 +665,7 @@ class Pane:
                 raise CaptainError(
                     f"Claude Code's picker is drawing no focused row, so none of them can be "
                     f"pressed. Read the pane and close the picker with esc: "
-                    f"herdr agent read {self.agent_name}"
+                    f"{self.read_command}"
                 )
             if focused[1] == label:
                 if not self.await_(
@@ -670,7 +676,7 @@ class Pane:
                     raise CaptainError(
                         f"Claude Code's picker offered no session-only switch on its "
                         f"'{label}' row, so it was never pressed. Read the pane and close "
-                        f"the picker with esc: herdr agent read {self.agent_name}"
+                        f"the picker with esc: {self.read_command}"
                     )
                 baseline = self.claude_session_count()
                 self.herdr("agent", "send-keys", self.agent_name, CLAUDE_PICKER_SESSION_KEY)
@@ -684,13 +690,13 @@ class Pane:
                 raise CaptainError(
                     f"Claude Code's picker kept focus on its '{focused[1]}' row instead of "
                     f"moving towards '{label}', so nothing was pressed. Read the pane and "
-                    f"close the picker with esc: herdr agent read {self.agent_name}"
+                    f"close the picker with esc: {self.read_command}"
                 )
             rows, focused = moved, claude_picker_focused(moved)
         raise CaptainError(
             f"Claude Code's picker never focused a '{label}' row, stopping on "
             f"'{focused[1]}'. Nothing was pressed; read the pane and close the picker "
-            f"with esc: herdr agent read {self.agent_name}"
+            f"with esc: {self.read_command}"
         )
 
     def claude_confirm(self, label, timeout):
@@ -722,19 +728,19 @@ class Pane:
             raise CaptainError(
                 "Claude Code's confirm could not be read: no 'Yes, switch to' option is on "
                 "the pane, so nothing was confirmed. Read the pane and press esc to go back: "
-                f"herdr agent read {self.agent_name}"
+                f"{self.read_command}"
             )
         if option.group("name").casefold() != label:
             raise CaptainError(
                 f"Claude Code's confirm asks to switch to {option.group('name')}, not "
                 f"'{label}', so nothing was confirmed. Read the pane and press esc to go "
-                f"back: herdr agent read {self.agent_name}"
+                f"back: {self.read_command}"
             )
         if not option.group("mark"):
             raise CaptainError(
                 f"Claude Code's confirm has its Yes option unfocused, so nothing was "
                 f"confirmed. Read the pane and press esc to go back: "
-                f"herdr agent read {self.agent_name}"
+                f"{self.read_command}"
             )
         self.herdr("agent", "send-keys", self.agent_name, "enter")
 
@@ -781,11 +787,11 @@ class Pane:
                 raise CaptainError(
                     f"Codex's /model picker has more rows off-screen ({scroll_marker}); "
                     f"{model} is not in the visible rows. Scroll the picker in Codex to "
-                    f"check for it: herdr agent read {self.agent_name}"
+                    f"check for it: {self.read_command}"
                 )
             raise CaptainError(
                 f"Codex did not list {model} in its /model picker. Read the pane and close "
-                f"the picker with esc: herdr agent read {self.agent_name}"
+                f"the picker with esc: {self.read_command}"
             )
         self.herdr("agent", "send-keys", self.agent_name, digit)
         # Choosing a model opens a reasoning-level list; Enter keeps the highlighted default.

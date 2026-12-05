@@ -3,6 +3,7 @@
 import json
 import os
 import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -41,21 +42,27 @@ class ReturnBindingTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), self.original)
         self.herdr.assert_not_called()
 
-    def test_confirm_appends_once_preserves_content_and_uses_actual_prefix(self):
+    def test_confirm_appends_once_and_preserves_content(self):
         self.assertTrue(binding.install(lambda _: True))
         self.assertEqual(self.path.read_bytes(), self.original + binding.stanza().encode())
         self.assertTrue(binding.installed())
-        self.assertEqual(binding.hint(), "ctrl+a+backspace")
         confirm = Mock()
         self.assertTrue(binding.install(confirm))
         confirm.assert_not_called()
         self.herdr.assert_called_once_with("server", "reload-config")
 
-    def test_command_uses_stable_root_entry_point(self):
+    def test_command_uses_isolated_python_and_stable_root_entry_point(self):
+        argv = shlex.split(binding.command())
         self.assertEqual(
-            shlex.split(binding.command()),
-            [sys.executable, "-m", "captain_barbossa", "panel", "return", "$HERDR_ACTIVE_PANE_ID"],
+            argv,
+            [sys.executable, "-I", "-m", "captain_barbossa", "panel", "return"]
+            + ["$HERDR_ACTIVE_PANE_ID"],
         )
+        (self.root / "json.py").write_text('raise AssertionError("shadowed stdlib")\n')
+        result = subprocess.run(
+            [*argv[:-1], "w1:p2"], cwd=self.root, capture_output=True, text=True, timeout=10
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_root_return_dispatch_needs_no_project_or_session(self):
         with (
@@ -81,7 +88,7 @@ class ReturnBindingTests(unittest.TestCase):
         self.path.write_bytes(before)
         confirm = Mock(return_value=True)
         self.assertTrue(binding.install(confirm))
-        self.assertIn("Update existing", confirm.call_args.args[0])
+        self.assertIn("Re-confirm the installed binding", confirm.call_args.args[0])
         expected = before.replace(json.dumps(old).encode(), json.dumps(binding.command()).encode())
         self.assertEqual(self.path.read_bytes(), expected)
         self.herdr.assert_called_once_with("server", "reload-config")
@@ -101,8 +108,11 @@ class ReturnBindingTests(unittest.TestCase):
         self.path.write_bytes(before)
         link = self.root / "upgrade-link.toml"
         link.symlink_to(self.path)
+        confirm = Mock(return_value=True)
         with patch.dict(os.environ, {"HERDR_CONFIG_PATH": str(link)}):
-            self.assertTrue(binding.install(lambda _: True))
+            self.assertFalse(binding.installed())
+            self.assertTrue(binding.install(confirm))
+        self.assertIn("Re-confirm the installed binding", confirm.call_args.args[0])
         self.assertTrue(link.is_symlink())
         self.assertTrue(binding.installed())
         self.assertIn(b"# keep field comment", self.path.read_bytes())
@@ -118,6 +128,30 @@ class ReturnBindingTests(unittest.TestCase):
                 with self.assertRaisesRegex(CaptainError, "already bound"):
                     binding.install(lambda _: self.fail("unexpected confirmation"))
                 self.assertEqual(self.path.read_bytes(), before)
+        self.herdr.assert_not_called()
+
+    def test_config_must_be_a_regular_file_within_the_byte_limit(self):
+        with patch.dict(os.environ, {"HERDR_CONFIG_PATH": str(self.root)}):
+            with self.assertRaisesRegex(CaptainError, "regular file"):
+                binding.settings()
+        self.path.write_bytes(b"#" * (binding.CONFIG_LIMIT + 1))
+        with self.assertRaisesRegex(CaptainError, "exceeds"):
+            binding.settings()
+
+    def test_malformed_config_is_refused_without_prompt(self):
+        for body in (
+            b"keys = false",
+            b"[keys]\nprefix = 1",
+            b"[keys.command]\nkey = 'prefix+backspace'",
+            b"[keys]\ncommand = [1]",
+            b"[[keys.command]]\nkey = 'prefix+backspace'\ntype = 'shell'\ncommand = false",
+            b"[keys",
+            b"\xff",
+        ):
+            with self.subTest(body=body):
+                self.path.write_bytes(body)
+                with self.assertRaises(CaptainError):
+                    binding.install(lambda _: self.fail("unexpected confirmation"))
         self.herdr.assert_not_called()
 
     def test_conflict_refused_without_prompt(self):

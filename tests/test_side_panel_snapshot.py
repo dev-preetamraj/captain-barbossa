@@ -1,29 +1,35 @@
 """Side panel data is read-only, incarnation scoped, and honest about unknowns."""
 
 import json
+import os
 import shlex
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import call, patch
 
+from captain_barbossa.coordination import protocol
+from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import safe_read
 from captain_barbossa.foundation.sessions import Session
 from captain_barbossa.foundation.store import lock
 from captain_barbossa.transport import protocol_state
-from captain_barbossa.workspace import panel, panel_state
+from captain_barbossa.workspace import panel, panel_changes, panel_state
+
+UNKNOWN = ("-", None, None, None, ())
 
 
 class SidePanelSnapshotTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.meta = {"project": str(self.root / "project"), "crew": {}}
         self.session = Session(self.root, self.meta)
         self.protocol = {"active": {}, "assignments": {}}
-        for target, value in (("_live", {}), ("_git", ("main", 3, 1)), ("_usage", {})):
+        for target, value in (("_live", {}), ("_git", ("main", 3, 1, 2, ())), ("_usage", {})):
             mock = patch.object(panel_state, target, return_value=value)
             setattr(self, target, mock.start())
             self.addCleanup(mock.stop)
@@ -73,6 +79,9 @@ class SidePanelSnapshotTests(unittest.TestCase):
             [r.state for r in result.crew], ["grant", "asked", "working", "idle", "done"]
         )
         self.assertEqual([row.text for row in result.crew], [f"task {r.name}" for r in result.crew])
+        self.assertEqual(result.files, 2)
+        header = panel.render(result, 40, None)[3]
+        self.assertIn(panel.Span("2 waiting on you", "amber"), header.spans)
 
     def test_task_label_takes_precedence_over_raw_task(self):
         self.crew("Jack", label="Panel review")
@@ -106,19 +115,24 @@ class SidePanelSnapshotTests(unittest.TestCase):
         self._live.return_value = {"Jack": "idle"}
         files = protocol_state.paths(protocol_state.directory(self.session, "Jack", "new"))
         self.save(files["launch"], {"schema": protocol_state.SCHEMA, "state": "ready"})
-        with lock(files["owner_lock"]):
-            for turn, expected in (("started", "working"), ("completed", "idle")):
+        with lock(files["owner_lock"]), patch.object(panel_state.time, "time", return_value=100):
+            for turn, expected, at in (("started", "working", 80), ("completed", "idle", 95)):
                 with self.subTest(turn=turn):
-                    event = {"kind": "turn", "data": {"state": turn}}
+                    event = {"kind": "turn", "data": {"state": turn}, "at": at}
                     protocol_state.append(
                         files["journal"], protocol_state.encode(event), protocol_state.JOURNAL_LIMIT
                     )
                     snapshot = self.snapshot()
                     self.assertEqual(snapshot.crew[0].state, expected)
+                    self.assertEqual(snapshot.crew[0].age_s, 100 - at)
                     if expected == "working":
                         row = next(row for row in panel.render(snapshot, 40, None) if row.selected)
                         self.assertIn(panel.Span("working", "green"), row.spans)
         self._live.assert_not_called()
+        # The owner is gone, but no lost outcome was recorded.
+        self.assertEqual(self.snapshot().crew[0].state, "idle")
+        self.save(files["launch"], {"schema": protocol_state.SCHEMA, "state": "failed"})
+        self.assertEqual(self.snapshot().crew[0].state, "failed")
 
     def test_stale_assignment_and_malformed_records_are_ignored(self):
         self.crew("Will", incarnation_id="old", question={"text": "stale?"})
@@ -143,6 +157,39 @@ class SidePanelSnapshotTests(unittest.TestCase):
         after = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         self.assertEqual(before, after)
 
+    def test_background_end_states_use_only_current_recorded_outcomes(self):
+        self.crew("Jack", state="done", outcome="failed")
+        self.crew("Will", state="done", outcome="lost")
+        self.crew("Cotton")
+        self.crew("Anamaria")
+        for name in self.meta["crew"]:
+            self.meta["crew"][name]["execution"] = "background"
+        for stem, run in {
+            "Jack-new": {"state": "finished", "outcome": "failed", "at": 98},
+            "Cotton-new": {"state": "finished", "outcome": "cancelled", "at": 95},
+            "Anamaria-old": {"state": "lost", "at": 80},
+        }.items():
+            self.save(self.root / f"background/{stem}.json", run)
+
+        with patch.object(panel_state.time, "time", return_value=100):
+            result = self.snapshot()
+        self.assertEqual(
+            {row.name: (row.state, row.age_s) for row in result.background},
+            {
+                "Jack": ("failed", 2),
+                "Will": ("lost", None),
+                "Cotton": ("cancelled", 5),
+                "Anamaria": ("idle", None),
+            },
+        )
+
+    def test_detail_context_uses_last_turn_usage_not_cumulative_tokens(self):
+        self.crew("Will")
+        self._usage.return_value = {"context": 171000, "limit": 200000, "tokens": 800000}
+        result = self.snapshot()
+        self.assertEqual((result.crew[0].context, result.crew[0].limit), (171000, 200000))
+        self.assertEqual(result.tokens, 800000)
+
     def test_totals_include_captain_retired_and_dismissed_once(self):
         self.crew("Will")
         self.crew("Jack")
@@ -160,7 +207,7 @@ class SidePanelSnapshotTests(unittest.TestCase):
 
     def test_known_age_clamps_clock_skew(self):
         self.meta["created_at"] = 80
-        self.crew("Will", created_at=110)
+        self.crew("Will", state="done", done_at=110)
         with patch.object(panel_state.time, "time", return_value=100):
             result = self.snapshot()
         self.assertEqual(result.age_s, 20)
@@ -175,16 +222,78 @@ class SidePanelSnapshotTests(unittest.TestCase):
         )
         self.assertEqual(self.snapshot().crew[0].state, "idle")
 
-    def test_mail_timestamp_and_finished_background_record(self):
-        self.crew("Will", messages=[{"id": "mail1"}])
-        self.save(self.root / "mail/Will/mail1.json", {"queued_at": 60})
-        self.crew("Cotton")
+    def test_row_age_uses_state_evidence_not_assignment_mail(self):
+        for name in ("Will", "Cotton", "Jack", "Gibbs"):
+            self.crew(name, created_at=40, messages=[{"id": "mail1", "queued_at": 60}])
+            self.save(self.root / f"mail/{name}/mail1.json", {"queued_at": 65})
         self.meta["crew"]["Cotton"]["execution"] = "background"
-        self.save(self.root / "background/Cotton-new.json", {"state": "finished"})
+        self.protocol["assignments"]["Cotton"]["state"] = "done"
+        self.save(self.root / "background/Cotton-new.json", {"state": "finished", "at": 98})
+        self._live.return_value = {"Will": "working", "Jack": "idle", "Gibbs": "working"}
+        events = self.root / "events"
+        events.mkdir()
+        for name, hooks in {
+            "Will": [("UserPromptSubmit", "20"), ("PostToolUse", "30")],
+            "Jack": [("Stop", "35")],
+            "Gibbs": [("Stop", "38")],  # Live working, but no hook for the new turn yet.
+        }.items():
+            (events / f"{name}-new.jsonl").write_text(
+                "".join(
+                    json.dumps(
+                        {
+                            "incarnation_id": "new",
+                            "hook_event_name": hook,
+                            "timestamp": f"1970-01-01T00:01:{seconds}+00:00",
+                        }
+                    )
+                    + "\n"
+                    for hook, seconds in hooks
+                )
+            )
         with patch.object(panel_state.time, "time", return_value=100):
             result = self.snapshot()
-        self.assertEqual(result.crew[0].age_s, 40)
-        self.assertEqual(result.background[0].state, "done")
+        self.assertEqual(
+            {row.name: (row.state, row.age_s) for row in (*result.crew, *result.background)},
+            {
+                "Will": ("working", 20),
+                "Jack": ("idle", 5),
+                "Gibbs": ("working", None),
+                "Cotton": ("done", 2),
+            },
+        )
+
+    def test_ask_grant_and_done_age_comes_from_recorded_transition(self):
+        self.crew(
+            "Will",
+            state="working",
+            id="Will",
+            created_at=60,
+            question=None,
+            messages=[],
+            notices=[],
+        )
+        self.snapshot()
+        crew = Crew("Will", self.meta["crew"]["Will"], self.session)
+        for command, question, expected, at in (
+            ("ask", "which width?", "asked", 85),
+            ("ask", "grant: make test", "grant", 90),
+            ("done", None, "done", 99),
+        ):
+            with self.subTest(state=expected):
+                args = SimpleNamespace(
+                    command=command, question=question, report="finished", assignment="Will"
+                )
+                with (
+                    patch.dict(os.environ, {"CAPTAIN_ROLE": "captain"}),
+                    patch.object(panel_state.time, "time", return_value=at),
+                ):
+                    protocol.change(crew, args, self.root)
+                with patch.object(panel_state.time, "time", return_value=100):
+                    row = panel_state.snapshot(self.session).crew[0]
+                self.assertEqual((row.state, row.age_s), (expected, 100 - at))
+                if question:
+                    with protocol.checkpoint(self.root) as state:
+                        state["assignments"]["Will"]["question"] = None
 
 
 class SidePanelGitTests(unittest.TestCase):
@@ -218,21 +327,34 @@ class SidePanelGitTests(unittest.TestCase):
         root = self.repository("changes")
         (root / "tracked.txt").write_text("two\nthree\n")
 
-        self.assertEqual(panel_state._git(root, 0.5, 60.0), ("main", 2, 1))
+        self.assertEqual(
+            panel_state._git(root, 0.5, 60.0),
+            ("main", 2, 1, 1, (panel_changes.FileChange("M", "tracked.txt", 2, 1),)),
+        )
+
+    def test_panel_git_read_accepts_inert_repository_config(self):
+        root = self.repository("inert-config")
+        self.git(root, "branch", "-M", "feat/side-panel")
+        for key in ("gh-merge-base", "t3-merge-base", "t3-merge-base-ref"):
+            self.git(root, "config", f"branch.feat/side-panel.{key}", "refs/heads/main")
+        self.git(root, "config", "push.autoSetupRemote", "true")
+        (root / "tracked.txt").write_text("two\nthree\n")
+
+        self.assertEqual(panel_state._git(root, 0.5, 60.0)[:4], ("feat/side-panel", 2, 1, 1))
 
     def test_panel_git_read_rejects_unsafe_repository_config(self):
         root = self.repository("unsafe")
         with (root / ".git/config").open("a") as config_file:
             config_file.write("\n[include]\n\tpath = /tmp/unsafe-panel-config\n")
 
-        self.assertEqual(panel_state._git(root, 0.5, 60.0), ("-", None, None))
+        self.assertEqual(panel_state._git(root, 0.5, 60.0), UNKNOWN)
 
     def test_panel_git_read_rejects_linked_common_directory(self):
         root = self.repository("linked")
         other = self.repository("other")
         (root / ".git/commondir").write_text(str(other / ".git") + "\n")
 
-        self.assertEqual(panel_state._git(root, 0.5, 60.0), ("-", None, None))
+        self.assertEqual(panel_state._git(root, 0.5, 60.0), UNKNOWN)
 
     def test_panel_git_read_does_not_run_filter_drivers(self):
         root = self.repository("filter")
@@ -244,43 +366,44 @@ class SidePanelGitTests(unittest.TestCase):
         (root / ".gitattributes").write_text("tracked.txt filter=panel\n")
         (root / "tracked.txt").write_text("changed\n")
 
-        self.assertEqual(panel_state._git(root, 0.5, 60.0), ("-", None, None))
+        self.assertEqual(panel_state._git(root, 0.5, 60.0), UNKNOWN)
         self.assertFalse(marker.exists())
 
     def test_panel_git_failure_keeps_change_counts_unknown(self):
-        self.assertEqual(panel_state._git(self.root / "missing", 0.5, 60.0), ("-", None, None))
+        self.assertEqual(panel_state._git(self.root / "missing", 0.5, 60.0), UNKNOWN)
 
-    def test_panel_git_check_reruns_only_after_recheck_interval(self):
+    def test_panel_git_metadata_check_reruns_only_after_recheck_interval(self):
         accepted = self.root / "accepted"
         refused = self.root / "refused"
         accepted.mkdir()
         refused.mkdir()
-        completed = subprocess.CompletedProcess([], 0, "main\n")
+        clean = panel_changes.Changes(0, 0, 0, ())
         with (
             patch.object(panel_state.time, "monotonic", side_effect=[0, 59, 61, 100, 159]),
             patch.object(
                 panel_state,
-                "hardened_git",
+                "git_metadata_and_executable",
                 side_effect=[
                     safe_read.GIT,
                     safe_read.GIT,
                     panel_state.runtime.CaptainError("refused"),
                 ],
-            ) as hardened_git,
-            patch.object(panel_state.subprocess, "run", return_value=completed) as run,
+            ) as check_metadata,
+            patch.object(panel_changes, "head_label", return_value="main") as head_label,
+            patch.object(panel_changes, "read", return_value=clean) as read,
         ):
-            self.assertEqual(panel_state._git(accepted, 0.5, 60.0), ("main", 0, 0))
-            self.assertEqual(panel_state._git(accepted, 0.5, 60.0), ("main", 0, 0))
-            self.assertEqual(panel_state._git(accepted, 0.5, 60.0), ("main", 0, 0))
-            self.assertEqual(panel_state._git(refused, 0.5, 60.0), ("-", None, None))
-            self.assertEqual(panel_state._git(refused, 0.5, 60.0), ("-", None, None))
+            for _ in range(3):
+                self.assertEqual(panel_state._git(accepted, 0.5, 60.0), ("main", 0, 0, 0, ()))
+            self.assertEqual(panel_state._git(refused, 0.5, 60.0), UNKNOWN)
+            self.assertEqual(panel_state._git(refused, 0.5, 60.0), UNKNOWN)
 
         self.assertEqual(
-            hardened_git.call_args_list,
+            check_metadata.call_args_list,
             [
                 call(accepted.resolve(), 0.5),
                 call(accepted.resolve(), 61.5),
                 call(refused.resolve(), 100.5),
             ],
         )
-        self.assertEqual(run.call_count, 6)
+        self.assertEqual(head_label.call_count, 3)
+        self.assertEqual(read.call_count, 3)

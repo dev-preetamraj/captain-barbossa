@@ -96,11 +96,7 @@ class Crew:
 
     @property
     def pane(self):
-        return (
-            Pane(self.record["agent"], self.record["herdr"])
-            if self.record.get("herdr")
-            else Pane(self.record["agent"])
-        )
+        return Pane(self.record["agent"], self.record.get("herdr"))
 
     def current_state(self):
         """Read current evidence, independent of the wait consumer's event cursor."""

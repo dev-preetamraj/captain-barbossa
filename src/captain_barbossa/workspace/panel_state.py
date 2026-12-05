@@ -2,20 +2,24 @@
 
 import json
 import math
-import re
 import subprocess
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
-from ..coordination.crew import Crew
+from ..coordination.background_state import FAILED
+from ..coordination.crew import CODEX_TITLE_PROMPT
 from ..foundation import config, runtime
-from ..foundation.safe_read import git_command, git_environment, hardened_git, read_bytes
+from ..foundation.safe_read import TIMEOUT, git_metadata_and_executable, read_bytes
 from ..foundation.sessions import Session
 from ..foundation.store import read_json
 from ..native.usage import usage_for_events
+from ..transport import protocol_state
+from . import panel_changes
+from .panel_changes import FileChange
 
-_GIT_CHECKS = {}
+_GIT_METADATA_CHECKS = {}
 
 
 @dataclass(frozen=True)
@@ -24,9 +28,10 @@ class CrewRow:
     state: str
     text: str
     age_s: float | None
-    provider: str
     model: str | None
     cost_usd: float | None
+    context: int | None = None
+    limit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -35,11 +40,14 @@ class Snapshot:
     branch: str
     added: int | None
     removed: int | None
+    files: int | None
     age_s: float | None
     crew: tuple[CrewRow, ...]
     background: tuple[CrewRow, ...]
     cost_usd: float | None
     tokens: int | None
+    # Same diff as the counts; empty when unknown or too many files to list.
+    changes: tuple[FileChange, ...] = ()
 
 
 def _mapping(value):
@@ -71,52 +79,54 @@ def _usage(path):
         return {}
 
 
-def _git(project, timeout, recheck):
+def _checked(project, timeout, recheck):
+    """Cache the metadata scan and executable check; Git config is checked per command."""
     try:
         root = Path(project).resolve(strict=True)
     except (OSError, ValueError):
-        return "-", None, None
+        return None, None
 
     now = time.monotonic()
-    checked = _GIT_CHECKS.get(root)
+    checked = _GIT_METADATA_CHECKS.get(root)
     if checked is None or now - checked[0] > recheck:
         try:
-            executable = hardened_git(root, now + timeout)
+            executable = git_metadata_and_executable(root, now + timeout)
         except (runtime.CaptainError, OSError, ValueError):
             executable = None
-        _GIT_CHECKS[root] = now, executable
+        _GIT_METADATA_CHECKS[root] = now, executable
     else:
         executable = checked[1]
-    if executable is None:
-        return "-", None, None
+    return root, executable
 
-    def run(*args):
-        result = subprocess.run(
-            [*git_command(executable), "-C", str(root), *args],
-            env=git_environment(),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=True,
-        )
-        return result.stdout.strip()
+
+def _git(project, timeout, recheck):
+    root, executable = _checked(project, timeout, recheck)
+    if executable is None:
+        return "-", None, None, None, ()
 
     try:
-        branch = run("symbolic-ref", "--short", "HEAD")
-        text = run(
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--ignore-submodules=all",
-            "--shortstat",
-            "HEAD",
-            "--",
-        )
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return "-", None, None
-    added = re.search(r"(\d+) insertion", text)
-    removed = re.search(r"(\d+) deletion", text)
-    return branch, int(added[1]) if added else 0, int(removed[1]) if removed else 0
+        branch = panel_changes.head_label(executable, root, timeout)
+        changes = panel_changes.read(executable, root, timeout)
+    except (runtime.CaptainError, OSError, subprocess.SubprocessError, ValueError):
+        return "-", None, None, None, ()
+    return branch, changes.added, changes.removed, changes.count, changes.files
+
+
+def diff(session: Session, path: str, query_timeout=None, git_recheck=None):
+    """One changed file's bounded diff text and whether it was cut."""
+    query_timeout = (
+        config.number("panel", "query_timeout") if query_timeout is None else query_timeout
+    )
+    git_recheck = config.number("panel", "git_recheck") if git_recheck is None else git_recheck
+    meta = _json(session.meta_path) or _mapping(session.meta)
+    project = Path(str(meta.get("project") or "."))
+    root, executable = _checked(project, query_timeout, git_recheck)
+    if executable is None:
+        raise runtime.CaptainError("Git is unavailable for this checkout.")
+    try:
+        return panel_changes.diff(executable, root, path, TIMEOUT)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise runtime.CaptainError(f"Could not read the diff of {path}.") from exc
 
 
 def _live(endpoint, timeout):
@@ -133,15 +143,28 @@ def _live(endpoint, timeout):
         return {}
 
 
+def _event_time(event):
+    stamp = event.get("timestamp")
+    if isinstance(stamp, str):
+        try:
+            parsed = datetime.fromisoformat(stamp)
+            if parsed.tzinfo is not None:
+                return parsed.timestamp()
+        except (OSError, OverflowError, ValueError):
+            pass
+    return None
+
+
 def _event_state(directory, stem, incarnation):
     # Oversized logs are not fresh evidence; the bulk native status still works.
     try:
         data, truncated = read_bytes(directory / "events", f"{stem}.jsonl", limit=256_000)
     except (runtime.CaptainError, OSError, ValueError):
-        return None
+        return None, None
     if truncated:
-        return None
+        return None, None
 
+    working = False
     for line in reversed(data.decode("utf-8", errors="replace").splitlines()):
         try:
             event = _mapping(json.loads(line))
@@ -150,11 +173,64 @@ def _event_state(directory, stem, incarnation):
         if event.get("incarnation_id") != incarnation:
             continue
         kind = event.get("hook_event_name", event.get("type"))
+        if kind == "agent-turn-complete":
+            messages = event.get("input-messages")
+            if (
+                isinstance(messages, list)
+                and messages
+                and isinstance(messages[0], str)
+                and CODEX_TITLE_PROMPT in messages[0]
+            ):
+                continue
         if kind in ("Stop", "agent-turn-complete"):
-            return "idle"
-        if kind in ("UserPromptSubmit", "PreToolUse", "PostToolUse", "SessionStart"):
-            return "working"
-    return None
+            if working:
+                break  # A tool hook proves activity, not when the turn started.
+            return "idle", _event_time(event)
+        if kind in ("UserPromptSubmit", "SessionStart"):
+            return "working", _event_time(event)
+        if kind in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
+            working = True
+    return ("working" if working else None), None
+
+
+def _owner_state(session, name, incarnation):
+    try:
+        base = protocol_state.directory(session, name, incarnation)
+        owner = protocol_state.status(base)
+        if owner == "failed":
+            return "failed", None
+        if owner in (*protocol_state.TERMINAL, "lost"):
+            return "idle", None
+        if owner != "ready":
+            return "working", None
+        for entry in reversed(protocol_state.journal(base)[0]):
+            event = _mapping(entry)
+            if event.get("kind") == "turn":
+                turn = _mapping(event.get("data")).get("state")
+                if turn == "started":
+                    return "working", event.get("at")
+                if turn in ("completed", "interrupted", "failed"):
+                    return "idle", event.get("at")
+                break
+    except (runtime.CaptainError, OSError, KeyError, TypeError, ValueError):
+        pass
+    return "idle", None
+
+
+def _background_state(directory, stem):
+    run = _json(directory / "background" / f"{stem}.json")
+    state = run.get("state")
+    if state == "finished":
+        outcome = run.get("outcome")
+        return (outcome if outcome in FAILED else "done"), run.get("at")
+    if state in FAILED:
+        return state, run.get("at")
+    if state in ("abandoned", "done"):
+        return "done", run.get("at")
+    if state in ("launching", "running"):
+        # A running record still carries the launch time, not the claim time.
+        return "running", run.get("at") if state == "launching" else None
+    return "idle", None
 
 
 def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot:
@@ -165,7 +241,6 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
     now = time.time()
     meta = _json(session.meta_path) or _mapping(session.meta)
     directory = session.directory
-    current = Session(directory, meta)
     project = Path(str(meta.get("project") or "."))
     protocol = _json(directory / "protocol.json")
     active = _mapping(protocol.get("active"))
@@ -188,33 +263,25 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
         text = (label.strip() if isinstance(label, str) else "") or str(
             assignment.get("original_task") or ""
         )
-        state = "idle"
-        at = assignment.get("created_at")
-        messages = assignment.get("messages")
-        if isinstance(messages, list) and messages:
-            message = _mapping(messages[0])
-            at = message.get("queued_at", at)
-            message_id = message.get("id")
-            if isinstance(message_id, str) and message_id.isalnum() and name.isalnum():
-                mail = _json(directory / "mail" / name / f"{message_id}.json")
-                at = mail.get("queued_at", at)
+        state, at = "idle", None
+        execution = record.get("execution")
         if assignment.get("state") == "done":
-            state = "done"
+            outcome = assignment.get("outcome")
+            state, at = (outcome if outcome in FAILED else "done"), assignment.get("done_at")
+            if at is None and execution == "background":
+                run_state, run_at = _background_state(directory, stem)
+                if state == "done" and run_state in FAILED:
+                    state = run_state
+                if run_state == state:
+                    at = run_at
         elif question:
             state = "grant" if str(question.get("text") or "").startswith("grant: ") else "asked"
-            at = question.get("at", question.get("created_at", at))
-        elif record.get("execution") == "background":
-            run = _json(directory / "background" / f"{stem}.json")
-            state = "running" if run.get("state") in ("running", "launching") else "idle"
-            if run.get("state") in ("finished", "abandoned", "done", "failed", "cancelled", "lost"):
-                state = "done"
-        elif record.get("execution") == "protocol":
-            # Like status, use the owner rather than the parked display pane.
-            try:
-                if Crew(name, record, current).current_state().state == "working":
-                    state = "working"
-            except (*runtime.HERDR_ERRORS, AttributeError, KeyError, TypeError, ValueError):
-                pass
+            at = question.get("at")
+        elif execution == "background":
+            state, at = _background_state(directory, stem)
+        elif execution == "protocol":
+            if incarnation:
+                state, at = _owner_state(session, name, incarnation)
         else:
             endpoint = record.get("herdr")
             route = _mapping(endpoint).get("name")
@@ -224,20 +291,23 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
                 native = live[route].get(str(record.get("agent")))
             else:
                 native = None
-            if native == "working":
-                state = "working"
-            elif native is not None:
-                state = _event_state(directory, stem, incarnation) or "idle"
+            if native is not None:
+                observed, at = _event_state(directory, stem, incarnation)
+                state = observed or "idle"
+                if native == "working" and state != "working":
+                    state, at = "working", None
+        context, limit = usage.get("context"), usage.get("limit")
         row = CrewRow(
             str(record.get("name") or name),
             state,
             text,
             _age(at, now),
-            str(record.get("provider") or "-"),
             str(usage.get("model") or record.get("model") or "") or None,
             _number(usage.get("cost")),
+            context if type(context) is int and context >= 0 else None,
+            limit if type(limit) is int and limit > 0 else None,
         )
-        (background if record.get("execution") == "background" else crew).append(row)
+        (background if execution == "background" else crew).append(row)
     # Retired incarnations and the captain remain part of session accounting.
     try:
         paths = set((directory / "events").glob("*.jsonl"))
@@ -260,17 +330,20 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
         state: rank
         for rank, state in enumerate(("grant", "asked", "working", "running", "idle", "done"))
     }
+    order.update(dict.fromkeys(FAILED, order["done"]))
     crew.sort(key=lambda row: (order[row.state], row.name))
     background.sort(key=lambda row: (order[row.state], row.name))
-    branch, added, removed = _git(project, query_timeout, git_recheck)
+    branch, added, removed, files, changes = _git(project, query_timeout, git_recheck)
     return Snapshot(
         project.name,
         branch,
         added,
         removed,
+        files,
         _age(meta.get("created_at"), now),
         tuple(crew),
         tuple(background),
         totals["cost"],
         totals["tokens"],
+        changes,
     )

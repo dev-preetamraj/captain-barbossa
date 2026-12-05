@@ -8,7 +8,7 @@ from unittest.mock import Mock, call, patch
 
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.foundation.sessions import Session
-from captain_barbossa.workspace import panel, panel_state, text, viewer
+from captain_barbossa.workspace import panel, panel_input, panel_state, text, viewer
 
 
 class SidePanelViewerTests(unittest.TestCase):
@@ -73,6 +73,9 @@ class SidePanelViewerTests(unittest.TestCase):
         self.screen.clearok.assert_called_once_with(True)
 
     def test_panel_refresh_and_viewer_restore_use_configured_interval(self):
+        mode = patch.object(panel_input, "_mouse_mode")
+        mode.start()
+        self.addCleanup(mode.stop)
         with (
             patch.object(panel.config, "number", side_effect=[2.5, 0.25, 60.0]) as number,
             patch.object(
@@ -92,7 +95,7 @@ class SidePanelViewerTests(unittest.TestCase):
                 call("panel", "git_recheck"),
             ],
         )
-        self.assertEqual(run.call_args.args[5], 2.5)
+        self.assertEqual(run.call_args.kwargs["interval"], 2.5)
         with patch.object(panel_state, "snapshot") as snapshot:
             run.call_args.args[1]()
         snapshot.assert_called_once_with(self.session, 0.25, 60.0)
@@ -229,7 +232,7 @@ class SidePanelViewerTests(unittest.TestCase):
             patch.object(panel, "_colors", return_value={}),
             patch.object(panel, "_message") as message,
             patch.object(panel, "_draw") as draw,
-            patch.object(panel_state, "_git", return_value=("main", 0, 0)),
+            patch.object(panel_state, "_git", return_value=("main", 0, 0, 0, ())),
             patch.object(panel_state, "_live", return_value={}),
             patch.object(viewer.runtime, "herdr") as herdr,
         ):
@@ -251,8 +254,9 @@ class SidePanelViewerTests(unittest.TestCase):
             patch.object(viewer.panel_binding, "installed", return_value=False),
             patch.object(viewer.runtime, "herdr") as herdr,
         ):
-            with self.assertRaisesRegex(CaptainError, "keys.command"):
+            with self.assertRaisesRegex(CaptainError, "re-confirm") as exc:
                 viewer.open(self.session, "Jack", self.screen)
+            self.assertIn("[[keys.command]]", str(exc.exception))
         herdr.assert_not_called()
 
     def test_background_report_opens_in_panel_without_binding_or_herdr_calls(self):
@@ -263,7 +267,7 @@ class SidePanelViewerTests(unittest.TestCase):
             patch.object(viewer, "show_report") as show,
         ):
             viewer.open(self.session, "Jack", self.screen)
-        show.assert_called_once_with(self.screen, self.session, "Jack", None)
+        show.assert_called_once_with(self.screen, self.session, "Jack", None, mouse=None)
         herdr.assert_not_called()
         viewer.panel_binding.installed.assert_not_called()
 
@@ -283,6 +287,16 @@ class SidePanelViewerTests(unittest.TestCase):
             ],
         )
         self.assertEqual(screen.addnstr.call_args.args[-1], 12)
+
+    def test_q_exits_report_with_or_without_the_return_binding_prefix(self):
+        for keys in ([ord("q")], [2, -1, ord("q")]):
+            with self.subTest(keys=keys):
+                screen = Mock()
+                screen.getmaxyx.return_value = (5, 16)
+                screen.getch.side_effect = keys
+                viewer.show_report(screen, self.session, "Jack", interval=0.0001)
+                self.assertEqual(screen.getch.call_count, len(keys))
+                screen.timeout.assert_called_once_with(1)
 
     def test_wrapped_reports_preserve_wide_and_combining_characters(self):
         self.assertEqual(list(text.wrap_report("ab界 e\u0301f gh", 4)), ["ab界", "e\u0301f", "gh"])
@@ -304,6 +318,24 @@ class SidePanelViewerTests(unittest.TestCase):
                 call(0, 2, "ab界cd"),
                 call(1, 2, "efgh"),
             ],
+        )
+
+    def test_report_scrolls_both_ways_with_native_wheel_events(self):
+        self.screen.getmaxyx.return_value = (2, 20)
+        self.screen.getch.side_effect = [viewer.curses.KEY_MOUSE, viewer.curses.KEY_MOUSE, 27]
+        up, down = 1 << 19, 1 << 24
+        with (
+            patch.object(panel_input, "WHEEL_UP", up),
+            patch.object(panel_input, "WHEEL_DOWN", down),
+            patch.object(
+                viewer.curses, "getmouse", side_effect=[(0, 1, 0, 0, down), (0, 1, 0, 0, up)]
+            ),
+            patch.object(viewer, "report", return_value="first\nsecond\nthird"),
+        ):
+            viewer.show_report(self.screen, self.session, "Jack")
+        self.assertEqual(
+            self.screen.addstr.call_args_list,
+            [call(0, 2, "first"), call(0, 2, "second"), call(0, 2, "first")],
         )
 
     def test_report_is_read_only_and_incarnation_scoped(self):
