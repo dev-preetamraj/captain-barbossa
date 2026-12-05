@@ -91,7 +91,6 @@ def validate_repository(project, *, deadline=None):
     for path in safe_read.walk_files(project, Path(".git"), deadline, metadata=True):
         if safe_read.unsupported_git_metadata(path):
             raise CaptainError("Unsupported Git object store or worktree configuration.")
-    safe_read.check_deadline(deadline)
     return common
 
 

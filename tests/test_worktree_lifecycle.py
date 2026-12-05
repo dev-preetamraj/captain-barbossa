@@ -66,8 +66,9 @@ class WorktreeLifecycleTests(SessionCase):
             self.assertEqual(worktrees.git(self.project, "status"), b"ok")
         self.assertEqual(run.call_args.args[1], [*safe_read.git_command(safe_read.GIT), "status"])
         self.assertEqual(run.call_args.kwargs["env"], safe_read.git_environment())
-        for name in ("alternates", "http-alternates", "config.worktree", "pack.promisor"):
+        for name in ("alternates", "http-alternates", "config.worktree"):
             self.assertTrue(safe_read.unsupported_git_metadata(Path(".git") / name))
+        self.assertFalse(safe_read.unsupported_git_metadata(Path(".git/objects/pack/a.promisor")))
         self.assertTrue(safe_read.unsupported_git_metadata(Path(".git/commondir")))
         self.assertFalse(safe_read.unsupported_git_metadata(Path(".git/worktrees/crew/gitdir")))
 
@@ -155,13 +156,12 @@ class WorktreeLifecycleTests(SessionCase):
                             pointer.unlink()
                         pointer.write_bytes(original)
 
-    def test_validation_shares_inspection_deadline_and_entry_limit_without_git(self):
+    def test_validation_rejects_expired_calls_but_has_no_metadata_entry_cap(self):
         record = worktrees.create(self.session, self.reserve()["id"])
         with self.assertRaises(CaptainError):
             worktrees.read(self.session, record["id"], deadline=time.monotonic() - 1)
         with patch("captain_barbossa.foundation.safe_read.MAX_ENTRIES", 1):
-            with self.assertRaises(CaptainError):
-                worktrees.validate_registration(record)
+            worktrees.validate_registration(record)
         with patch.object(worktrees, "git", side_effect=AssertionError("validation invoked Git")):
             worktrees.validate_registration(record)
 

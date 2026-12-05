@@ -9,6 +9,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from captain_barbossa.checkout import worktrees
+from captain_barbossa.commands import inspection
 from captain_barbossa.foundation import safe_read
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.foundation.sessions import Session
@@ -88,6 +90,149 @@ class ChangedFilesGitTests(unittest.TestCase):
         )
         self.assertEqual((added, removed, count), (3, 2, 4))
 
+    def test_common_tool_config_corpus_and_scalar_executors(self):
+        self.change()
+        branch = self.git("branch", "--show-current")
+        marker = self.root / "executed"
+        command = f"touch {marker}"
+        hooks = self.root / "hooks"
+        hooks.mkdir()
+        hook = hooks / "post-checkout"
+        hook.write_text(f"#!/bin/sh\n{command}\n")
+        hook.chmod(0o755)
+        settings = {
+            "lfs.repositoryformatversion": "0",
+            "remote.origin.gh-resolved": "base",
+            "remote.origin.pushurl": "ssh://example.invalid/repo",
+            "remote.origin.tagopt": "--no-tags",
+            "remote.origin.prune": "true",
+            f"branch.{branch}.vscode-merge-base": "main",
+            f"branch.{branch}.rebase": "true",
+            "submodule.example.url": "https://example.invalid/repo",
+            "submodule.example.active": "true",
+            "pull.rebase": "true",
+            "pull.ff": "only",
+            "core.autocrlf": "input",
+            "core.safecrlf": "warn",
+            "custom-tool.some-setting": "quoted value with \\ slash",
+            "core.hooksPath": str(hooks),
+            "core.fsmonitor": command,
+            "core.sshCommand": command,
+            "core.gitProxy": command,
+            "core.askPass": command,
+            "core.pager": command,
+            "core.editor": command,
+            "core.alternateRefsCommand": command,
+            "sequence.editor": command,
+            "credential.helper": "!" + command,
+            "diff.orderFile": str(self.root.parent / "missing-order-file"),
+            "mailmap.file": str(self.root.parent / "missing-mailmap"),
+            "core.excludesFile": str(self.root.parent / "missing-ignore"),
+            "core.attributesFile": str(self.root.parent / "missing-attributes"),
+            "protocol.https.allow": "always",
+        }
+        for key, value in settings.items():
+            with self.subTest(key=key):
+                self.git("config", key, value)
+                label, added, removed, count, _ = panel_state._git(self.root, 2.0, 0)
+                self.assertEqual((label, added, removed, count), (branch, 3, 2, 4))
+                self.assertIn("kept.txt", inspection.git_text(self.root, "status"))
+                self.assertIn(b"kept.txt", worktrees.git(self.root, "status", "--porcelain"))
+                self.assertFalse(marker.exists())
+        linked = self.root.parent / "linked"
+        worktrees.validate_repository(self.root)
+        worktrees.git(self.root, "worktree", "add", "-b", "linked", linked, "HEAD")
+        (linked / "kept.txt").write_text("linked change\n")
+        self.assertEqual(panel_state._git(linked, 2.0, 0)[:4], ("linked", 1, 2, 1))
+        self.assertIn("kept.txt", inspection.git_text(linked, "status"))
+        self.assertFalse(marker.exists())
+        (self.root / ".git/hooks/ignored-link").symlink_to(self.root.parent / "missing")
+        self.assertEqual(panel_state._git(self.root, 2.0, 0)[1:4], (3, 2, 4))
+        admin = self.root / ".git/worktrees/linked/gitdir"
+        admin.write_text(str(self.root / "not-the-linked-checkout"))
+        self.assertEqual(panel_state._git(linked, 2.0, 0), ("-", None, None, None, ()))
+        with self.assertRaisesRegex(CaptainError, "not reciprocal"):
+            inspection.git_text(linked, "status")
+
+    def test_unborn_branches_use_the_object_formats_empty_tree(self):
+        for object_format in ("sha1", "sha256"):
+            with self.subTest(object_format=object_format):
+                root = self.root.parent / object_format
+                self.git("init", "-q", "-b", "fresh", f"--object-format={object_format}", str(root))
+                self.assertEqual(panel_state._git(root, 2.0, 0), ("fresh", 0, 0, 0, ()))
+                (root / "new.txt").write_text("staged\n")
+                self.git("-C", str(root), "add", "new.txt")
+                (root / "new.txt").write_text("staged\nunstaged\n")
+                (root / "untracked.txt").write_text("not listed\n")
+                self.assertEqual(
+                    panel_state._git(root, 2.0, 0),
+                    ("fresh", 2, 0, 1, (FileChange("A", "new.txt", 2, 0),)),
+                )
+                executable = safe_read.hardened_git(root, time.monotonic() + 5)
+                text, cut = panel_changes.diff(executable, root, "new.txt", 2.0)
+                self.assertFalse(cut)
+                self.assertIn("+unstaged", text)
+                with patch.object(panel_changes, "LIST_LIMIT", 1):
+                    changes = panel_changes.read(executable, root, 2.0)
+                self.assertEqual((changes.added, changes.removed, changes.count), (2, 0, 1))
+                self.assertEqual(changes.files, ())
+                self.assertFalse((root / ".git/refs/heads/fresh").exists())
+
+    def test_submodule_gitdir_requires_a_reciprocal_local_worktree(self):
+        self.git(
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            str(self.root),
+            "deps/jsregexp",
+        )
+        root = self.root / "deps/jsregexp"
+        branch = self.git("-C", str(root), "branch", "--show-current")
+        (root / "kept.txt").write_text("submodule change\n")
+        self.assertEqual(panel_state._git(root, 2.0, 0)[:4], (branch, 1, 2, 1))
+        self.assertIn("kept.txt", inspection.git_text(root, "status"))
+        self.assertIn(b"kept.txt", worktrees.git(root, "status", "--porcelain"))
+        self.assertIn(
+            "+submodule change",
+            panel_changes.diff(safe_read.GIT, root, "kept.txt", 2.0)[0],
+        )
+        admin = self.root / ".git/modules/deps/jsregexp"
+        self.git("config", "--file", str(admin / "config"), "include.path", "/missing")
+        with self.assertRaisesRegex(CaptainError, "unsupported section"):
+            safe_read.validate_git_config(root)
+        self.git("config", "--file", str(admin / "config"), "--unset", "include.path")
+        unsafe = admin / "objects/escape"
+        unsafe.symlink_to(self.root.parent)
+        with self.assertRaisesRegex(CaptainError, "symlink"):
+            safe_read.hardened_git(root, time.monotonic() + 5)
+        unsafe.unlink()
+        self.git("config", "--file", str(admin / "config"), "core.worktree", str(self.root))
+        self.assertEqual(panel_state._git(root, 2.0, 0), ("-", None, None, None, ()))
+        with self.assertRaisesRegex(CaptainError, "not reciprocal"):
+            inspection.git_text(root, "status")
+        self.git("config", "--file", str(admin / "config"), "--unset", "core.worktree")
+        with self.assertRaisesRegex(CaptainError, "no reciprocal"):
+            safe_read.validate_git_config(root)
+
+    def test_many_loose_objects_do_not_exhaust_metadata_entry_or_time_budget(self):
+        import hashlib
+        import zlib
+
+        objects = self.root / ".git/objects"
+        for index in range(10_050):
+            content = f"unreachable blob {index}".encode()
+            data = f"blob {len(content)}".encode() + b"\0" + content
+            oid = hashlib.sha1(data).hexdigest()
+            directory = objects / oid[:2]
+            directory.mkdir(exist_ok=True)
+            (directory / oid[2:]).write_bytes(zlib.compress(data))
+        (objects / "pack" / "ordinary.promisor").touch()
+        safe_read.git_metadata_and_executable(self.root, time.monotonic() - 1)
+        self.change()
+        self.assertEqual(panel_state._git(self.root, 2.0, 0)[1:4], (3, 2, 4))
+
     def test_detached_head_shows_short_commit_and_tracked_changes(self):
         self.git("checkout", "--detach")
         self.change()
@@ -121,20 +266,81 @@ class ChangedFilesGitTests(unittest.TestCase):
         self.assertIn("+three", text)
         self.assertEqual(panel_state.diff(session, "*.txt", 2.0, 60.0), ("", False))
 
+    def test_local_lfs_filters_are_disabled_for_all_hardened_git_callers(self):
+        (self.root / ".gitattributes").write_text("*.txt filter=lfs\n")
+        self.git("add", ".gitattributes")
+        self.git("commit", "-qm", "attributes")
+        self.change()
+        branch = self.git("branch", "--show-current")
+        marker = self.root / "executed"
+        for key, value in (
+            ("clean", f"touch {marker}; cat"),
+            ("smudge", f"touch {marker}; cat"),
+            ("process", f"touch {marker}"),
+            ("required", "true"),
+        ):
+            self.git("config", f"filter.lfs.{key}", value)
+        self.assertEqual(panel_state._git(self.root, 2.0, 0)[:4], (branch, 3, 2, 4))
+        self.assertIn("+three", panel_changes.diff(safe_read.GIT, self.root, "kept.txt", 2.0)[0])
+        self.assertIn("kept.txt", inspection.git_text(self.root, "status"))
+        self.assertIn("+three", inspection.git_text(self.root, "diff"))
+        self.assertIn(b"kept.txt", worktrees.git(self.root, "status", "--porcelain"))
+        linked = self.root.parent / "lfs-linked"
+        worktrees.git(self.root, "worktree", "add", "--detach", linked, "HEAD")
+        self.assertFalse(marker.exists())
+
+    def test_large_branch_metadata_config_is_accepted(self):
+        self.change()
+        branch = self.git("branch", "--show-current")
+        with (self.root / ".git/config").open("a") as config:
+            for index in range(2500):
+                config.write(f'[branch "feature-{index}"]\n\tvscode-merge-base = main\n')
+        self.assertGreater((self.root / ".git/config").stat().st_size, 65536)
+        self.assertEqual(panel_state._git(self.root, 2.0, 0)[:4], (branch, 3, 2, 4))
+        self.assertIn("kept.txt", inspection.git_text(self.root, "status"))
+
+    def test_non_repository_has_a_plain_outcome(self):
+        root = self.root.parent / "exp-tracker"
+        root.mkdir()
+        self.assertEqual(panel_state._git(root, 2.0, 0), ("-", None, None, None, ()))
+        self.assertEqual(panel_state._GIT_ERRORS[str(root)], "No Git repository")
+
+    def test_diff_failure_preserves_branch_and_error(self):
+        branch = self.git("branch", "--show-current")
+        for error, label in (
+            (CaptainError("refused diff /private/path"), "Git safety refusal"),
+            (subprocess.CalledProcessError(128, "diff"), "Git read failed"),
+            (subprocess.TimeoutExpired("diff", 1), "Git timed out"),
+            (PermissionError("private path"), "Git permission denied"),
+            (FileNotFoundError("private path"), "Git metadata missing"),
+            (ValueError("private path"), "Git unavailable"),
+        ):
+            with self.subTest(error=error), patch.object(panel_changes, "read", side_effect=error):
+                self.assertEqual(
+                    panel_state._git(self.root, 2.0, 0), (branch, None, None, None, ())
+                )
+                self.assertEqual(panel_state._GIT_ERRORS[str(self.root)], label)
+
     def test_git_config_is_rechecked_even_with_cached_metadata(self):
         self.change()
+        branch = self.git("branch", "--show-current")
+        self.git("config", "lfs.repositoryformatversion", "0")
         session = Session(Path(self.temp.name), {"project": str(self.root), "crew": {}})
+        _, added, removed, count, files = panel_state._git(self.root, 2.0, 60.0)
+        self.assertEqual((added, removed, count), (3, 2, 4))
+        self.assertIn(FileChange("M", "kept.txt", 2, 1), files)
         self.assertIn("+three", panel_state.diff(session, "kept.txt", 2.0, 60.0)[0])
         with (self.root / ".git/config").open("a") as config:
             config.write('[filter "x"]\n\tclean = cat\n')
-        with patch.object(panel_changes.subprocess, "Popen") as popen:
+        with patch.object(panel_changes.subprocess, "Popen", wraps=subprocess.Popen) as popen:
             with self.assertRaisesRegex(CaptainError, "unsupported section"):
                 panel_state.diff(session, "kept.txt", 2.0, 60.0)
-            self.assertEqual(panel_state._git(self.root, 2.0, 60.0), ("-", None, None, None, ()))
-        popen.assert_not_called()
+            self.assertEqual(panel_state._git(self.root, 2.0, 60.0), (branch, None, None, None, ()))
+        self.assertFalse(any("diff" in call.args[0] for call in popen.call_args_list))
 
     def test_config_change_between_git_calls_refuses_the_diff(self):
         self.change()
+        branch = self.git("branch", "--show-current")
         head_label = panel_changes.head_label
 
         def change_config(*args):
@@ -147,8 +353,10 @@ class ChangedFilesGitTests(unittest.TestCase):
             patch.object(panel_changes, "head_label", side_effect=change_config),
             patch.object(panel_changes.subprocess, "Popen", wraps=subprocess.Popen) as popen,
         ):
-            self.assertEqual(panel_state._git(self.root, 2.0, 60.0), ("-", None, None, None, ()))
-        popen.assert_called_once()
+            self.assertEqual(panel_state._git(self.root, 2.0, 60.0), (branch, None, None, None, ()))
+        self.assertFalse(any("diff" in call.args[0] for call in popen.call_args_list))
+        self.assertIn("symbolic-ref", popen.call_args_list[1].args[0])
+        self.assertIn("--no-includes", popen.call_args_list[-1].args[0])
 
 
 class ChangedFilesViewTests(unittest.TestCase):

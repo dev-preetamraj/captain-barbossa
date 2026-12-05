@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 
 from ..foundation.processes import terminate_process_group
-from ..foundation.safe_read import git_command, git_environment, validate_git_config
+from ..foundation.safe_read import git_command, private_git
 
 # One flag set for the counts, the file list and each file's diff, so they agree.
 DIFF = (
@@ -42,11 +42,15 @@ class Changes:
 
 def run(executable, root, args, timeout, limit):
     """Git stdout capped at `limit` bytes; the process group is reaped either way."""
+    with private_git(root, metadata_only=args[0] in ("symbolic-ref", "rev-parse")) as env:
+        return _run(executable, root, args, timeout, limit, env)
+
+
+def _run(executable, root, args, timeout, limit, env):
     deadline = time.monotonic() + timeout
-    validate_git_config(root)
     process = subprocess.Popen(
         [*git_command(executable), "-C", str(root), *args],
-        env=git_environment(),
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -120,14 +124,31 @@ def parse(data):
     )
 
 
+def _base(executable, root, timeout):
+    try:
+        base, cut = run(
+            executable, root, ("rev-parse", "--verify", "--quiet", "HEAD"), timeout, 4096
+        )
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1:
+            raise
+        # Only an unborn symbolic HEAD gets the empty-tree fallback.
+        run(executable, root, ("symbolic-ref", "--quiet", "HEAD"), timeout, 4096)
+        base, cut = run(executable, root, ("hash-object", "-t", "tree", "--stdin"), timeout, 4096)
+    if cut:
+        raise ValueError("Git diff base exceeded the output limit.")
+    return base.decode("ascii").strip()
+
+
 def read(executable, root, timeout):
+    base = _base(executable, root, timeout)
     data, cut = run(
-        executable, root, (*DIFF, "--raw", "--numstat", "-z", "HEAD", "--"), timeout, LIST_LIMIT
+        executable, root, (*DIFF, "--raw", "--numstat", "-z", base, "--"), timeout, LIST_LIMIT
     )
     if not cut:
         return parse(data)
     # Too many files to list: counts still come from the same diff.
-    text = run(executable, root, (*DIFF, "--shortstat", "HEAD", "--"), timeout, 4096)[0].decode()
+    text = run(executable, root, (*DIFF, "--shortstat", base, "--"), timeout, 4096)[0].decode()
     counts = [re.search(rf"(\d+) {unit}", text) for unit in ("insertion", "deletion", "file")]
     added, removed, count = (int(match[1]) if match else 0 for match in counts)
     return Changes(added, removed, count, ())
@@ -135,5 +156,6 @@ def read(executable, root, timeout):
 
 def diff(executable, root, path, timeout):
     """One tracked file's unified diff against HEAD, cut at DIFF_LIMIT bytes."""
-    data, cut = run(executable, root, (*DIFF, "HEAD", "--", path), timeout, DIFF_LIMIT)
+    base = _base(executable, root, timeout)
+    data, cut = run(executable, root, (*DIFF, base, "--", path), timeout, DIFF_LIMIT)
     return data.decode("utf-8", errors="replace"), cut

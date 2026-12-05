@@ -431,17 +431,23 @@ class InspectionTests(unittest.TestCase):
         original = config.read_text()
         for extra in (
             "[include]\npath = /tmp/other\n",
-            "[core]\nfsmonitor = command\n",
             '[filter "evil"]\nclean = command\n',
             "[diff]\nexternal = command\n",
             "[core]\nworktree = /tmp\n",
             "[extensions]\npartialClone = origin\n",
         ):
             config.write_text(original + extra)
-            with self.subTest(extra=extra), patch.object(inspection.subprocess, "Popen") as popen:
+            with (
+                self.subTest(extra=extra),
+                patch.object(inspection.subprocess, "Popen", wraps=subprocess.Popen) as popen,
+            ):
                 with self.assertRaisesRegex(CaptainError, "unsupported-git"):
                     self.inspect("git", "status")
-                popen.assert_not_called()
+                popen.assert_called_once()
+                self.assertEqual(
+                    popen.call_args.args[0][-6:],
+                    ["config", "--null", "--list", "--no-includes", "--file", "-"],
+                )
 
     def test_git_metadata_symlinks_and_alternates_are_rejected(self):
         self.init_git()
@@ -473,6 +479,8 @@ class InspectionTests(unittest.TestCase):
         ):
 
             def launch(command, **kwargs):
+                if "--no-includes" in command:
+                    return popen(command, **kwargs)
                 return popen([sys.executable, "-c", script], **kwargs)
 
             with (
