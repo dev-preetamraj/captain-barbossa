@@ -23,8 +23,64 @@ Read the affected pane and `captain status` before retrying a blocked action. Th
 | Captain refuses to launch with the panel enabled | Read the Herdr error. For a crew server readiness error, check the socket path length; for a missing terminal identity, check Herdr's pane setup. Set `enabled = false` under `[panel]` to launch without a new panel. See [server relaunch behavior](placement.md#resume-a-session-with-the-panel). |
 | A native crew will not open, or the return binding is missing or outdated | Reopen the panel and confirm the [return binding](captain.md#set-up-the-return-binding), or apply the displayed stanza and reload Herdr's config. If `prefix+backspace` is already in use, move the conflicting binding before trying again; Captain does not replace it. |
 | Keys still go to the captain, or the attached CLI is cramped | Click the panel or focus it with Herdr's pane navigation. Widen the panel if the native CLI needs more columns. |
-| Git shows `-` or no expandable changes row | The panel only lists tracked changes against `HEAD` in the captain's project. No tracked changes means no expandable row; a Git timeout or a refused repository safety check makes stats unavailable. See [what the diff includes](captain.md#review-changed-files). |
+| Git shows an error or no expandable changes row | Read the displayed failure reason (for example, timeout or repository safety refusal). The panel only lists tracked changes against `HEAD`, staged and unstaged combined, in the captain's project. No tracked changes means no expandable row. See [what the diff includes](captain.md#review-changed-files). |
+| Crew status is `unknown` | Native/owner evidence is missing or unreachable, not proof of idleness. `seen Ns` shows how old the last good observation is; check the crew's native terminal or owner. |
+| An open diff looks stale | Press `r` to reread it; the header shows the read time. |
 | The panel remains open after captain exit | Check the exit message for retained crew before dismissing them. The panel may be how you reach them; see [exit cleanup](placement.md#what-the-captains-exit-frees). |
+
+### Repository safety refusals
+
+Panel and `inspect git` reads accept ordinary tool settings, including `[lfs]`,
+GitHub CLI and VS Code metadata, submodules, pull preferences and Husky's
+`core.hooksPath`. Hooks, filesystem monitors, pagers, editors, credential helpers
+and external attributes/ignore files are disabled for these reads; transports and
+lazy fetching are disabled too. Local settings up to 1 MiB are parsed without
+expanding includes, accommodating repositories with many per-branch tool settings.
+Local `filter.lfs` clean, smudge and process commands are disabled, with `required`
+forced off, just as global LFS filters are absent from the hardened environment.
+Diffs therefore compare working-tree bytes without LFS conversion. Each query uses
+private Git metadata containing the validated config bytes and a copied `HEAD`;
+changing the checkout's config after validation cannot introduce executable settings.
+Private, highest-priority attributes prevent repository attributes (including nested
+and indexed attributes) from selecting filter, diff or merge drivers. This also works
+on older Git versions without `GIT_ATTR_SOURCE`; binary detection remains automatic.
+
+Includes, other filter and custom diff/merge drivers, `diff.external`, arbitrary `core.worktree`,
+bare repositories and extensions other than SHA-1/SHA-256 object format are still
+refused: they can execute commands, redirect reads or change storage semantics.
+When only the diff is refused or fails, the panel retains the branch and displays
+a short label such as `Git timed out`, `Git safety refusal` or `Git read failed`
+instead of change counts, never raw exception text. A project outside Git shows
+`No Git repository` in place of the branch and hides the changes section and totals.
+An unreadable branch shows `Branch unavailable`. Reading the branch does not run
+filter or diff drivers. Alternate object stores, extra `config.worktree` files and symlinked or
+special files in inspected Git metadata are also refused. Disabled hook, LFS cache,
+submodule and rerere directories are not scanned.
+
+Linked checkouts work when their `.git` pointer has reciprocal registration under
+an ordinary repository's `.git/worktrees/`. Submodule checkouts also work when the
+gitdir is inside the containing superproject's `.git/modules/` and its `core.worktree`
+points back to that checkout; that submodule's metadata and config are checked.
+Other external or nonreciprocal pointers remain refused.
+
+A repository without its first commit shows its branch and tracked changes against
+the empty tree for its object format, including staged and unstaged changes to
+tracked files. Untracked files remain excluded.
+
+The metadata safety scan has no entry-count or query-time budget,
+so large object stores can take longer to check; Git queries remain bounded.
+The panel caches this scan, but every query has its own object directory with an
+empty `info/`: alternates added after the scan are never used. Object, pack and
+loose-object fan-out directories are checked without following symlinks on every
+query, without enumerating individual objects.
+
+This is not a filesystem sandbox or a consistent repository snapshot. For panel
+latency, index, refs, pack and fan-out entries still reference the real repository.
+A writer winning a directory or object-file swap after the per-query checks can
+make a read display Git objects from elsewhere on the machine to the user, or fail.
+That remaining race is read-only: it cannot introduce commands through repository
+config or attribute-selected drivers. Use OS isolation when object confidentiality
+against concurrent local writers is required.
 
 ## Crew startup and completion
 - **`needs_attention`, or a pane opens without starting work:** inspect the pane. A sign-in, update, or hook-trust screen needs the user's attention. The captain should not type approval into it. Resolve the screen and wait again; use durable mail rather than repeatedly pasting the task.

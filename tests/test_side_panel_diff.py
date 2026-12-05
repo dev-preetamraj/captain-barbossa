@@ -45,9 +45,21 @@ class DiffLayoutTests(unittest.TestCase):
                 (" ", 97),
                 ("-", 97),
                 ("+", 98),
+                ("!", None),
             ],
         )
-        self.assertEqual(self.lines[4].body, "def render_header")
+        self.assertEqual(self.lines[4].body, "-96,3 +97,3 def render_header")
+        self.assertEqual(self.lines[-1].body, "No newline at end of file")
+
+    def test_long_lines_get_a_visible_cut_note(self):
+        lines = panel_diff.parse("@@ -1 +1 @@\n+" + "x" * 2001 + "\n+" + "y" * 1999 + "\n")
+        self.assertEqual(
+            [(line.kind, line.body[-1]) for line in lines[1:]], [("+", "…"), ("!", "s"), ("+", "y")]
+        )
+        self.assertEqual(lines[2].body, "line cut at 2000 characters")
+        self.assertEqual(len(lines[1].body), 2000)
+        exact = panel_diff.parse("@@ -1 +1 @@\n+" + "x" * 2000 + "\n")
+        self.assertEqual(len(exact), 2)
 
     def test_only_lf_splits_git_diff_lines(self):
         lines = panel_diff.parse("@@ -1,2 +1,2 @@\n-old\v+still old\n+new\r\n next\u2028line\n")
@@ -61,12 +73,12 @@ class DiffLayoutTests(unittest.TestCase):
         self.assertEqual(
             texts[:6],
             [
-                " ⋯   import curses",
+                " ⋯   -41,3 +41,4 import curses",
                 "41   from .panel_state import Snapshot",
                 "42 + from .panel_changes import ",
                 "     FileChange",
                 "43   ",
-                " ⋯   def render_header",
+                " ⋯   -96,3 +97,3 def render_header",
             ],
         )
         self.assertEqual([row.kind for row in self.rows[:6]], ["@", " ", "+", "+", " ", "@"])

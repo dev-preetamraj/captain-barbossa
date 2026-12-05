@@ -3,7 +3,9 @@
 import curses
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from queue import Empty, Queue
+from threading import Thread
 
 from ..foundation import config
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
@@ -24,6 +26,7 @@ _STYLES = {
     "asked": ("? asked", "amber"),
     "working": ("working", "green"),
     "idle": ("idle", "tertiary"),
+    "unknown": ("unknown", "amber"),
     "done": ("done", "tertiary"),
     "running": ("running", "secondary"),
     "failed": ("failed", "red"),
@@ -149,7 +152,12 @@ def _entry(cols, entry, selected):
         _line(
             cols,
             (Span("  " + entry.text, "secondary"),),
-            Span(_age(entry.age_s), "tertiary"),
+            Span(
+                ("seen " + _age(entry.observed_age_s))
+                if entry.state == "unknown" and entry.observed_age_s is not None
+                else _age(entry.age_s),
+                "tertiary",
+            ),
             name=entry.name,
             selected=selected,
             gap=2,
@@ -238,21 +246,23 @@ def _list_body(snapshot, cols, active, focus, opened=False, window=None):
     width = max(0, cols - 4)
     entries = (*snapshot.crew, *snapshot.background)
     blank = _line(cols)
-    branch = _clip(snapshot.branch or "-", width // 2)
+    no_repository = snapshot.git_error == "No Git repository"
+    branch = snapshot.branch if snapshot.branch and snapshot.branch != "-" else "Branch unavailable"
+    branch = _clip(branch, width // 2)
     project = _clip(snapshot.project, width - _width(branch) - bool(branch))
     diff = (
         (Span(f"+{snapshot.added}", "green"), Span(" "), Span(f"−{snapshot.removed}", "red"))
         if snapshot.added is not None and snapshot.removed is not None
-        else (Span("-", "tertiary"),)
+        else (Span(snapshot.git_error or "Git unavailable", "amber"),)
     )
     if snapshot.files is not None:
         noun = "file" if snapshot.files == 1 else "files"
         diff += (Span(f" · {snapshot.files} {noun}", "secondary"),)
-    expandable = bool(snapshot.files)
+    expandable = bool(snapshot.files) and not no_repository
     if expandable:
         diff = (Span("▾ " if opened else "▸ ", "tertiary"), *diff)
     rows = [
-        blank,
+        _line(cols, (Span("Tracked vs HEAD · staged + unstaged", "tertiary"),)),
         _line(cols, (Span(project),), Span(branch, "secondary")),
         _line(
             cols,
@@ -262,13 +272,19 @@ def _list_body(snapshot, cols, active, focus, opened=False, window=None):
             selected=expandable and focus == CHANGES,
         ),
     ]
+    if no_repository:
+        rows = [
+            _line(cols, (Span(snapshot.project),)),
+            _line(cols, (Span("No Git repository", "secondary"),)),
+        ]
     if expandable and opened:
         files = snapshot.changes
         first, count = window or (0, len(files))
         for change in files[first : first + count]:
             rows.append(_file_row(cols, change, focus == file_key(change.path)))
         if not files:
-            rows.append(_line(cols, (Span("  Too many files to list.", "tertiary"),)))
+            text = "No matching files." if snapshot.filtered else "Too many files to list."
+            rows.append(_line(cols, (Span("  " + text, "tertiary"),)))
         elif count < len(files):
             shown = f"  {first + 1}–{first + count} of {len(files)} files"
             rows.append(_line(cols, (Span(shown, "tertiary"),)))
@@ -282,7 +298,12 @@ def _list_body(snapshot, cols, active, focus, opened=False, window=None):
     for entry in snapshot.crew:
         rows.extend(_entry(cols, entry, entry is active and focus is None))
     if not snapshot.crew:
-        for text in ("No crew yet.", "Recruit from captain pane."):
+        empty = (
+            ("No matching crew.", "Esc clears filters.")
+            if snapshot.filtered
+            else ("No crew yet.", "Recruit from captain pane.")
+        )
+        for text in empty:
             rows.append(_line(cols, (Span(text, "tertiary"),)))
     if snapshot.background:
         count = Span(str(len(snapshot.background)), "tertiary")
@@ -302,7 +323,9 @@ def _list_footer(snapshot, cols, active, focus, opened, height=None):
             # Reserve one row each for the rule and Session before fitting details.
             details = _detail(cols, active)
             rows.extend(details if height is None else details[: height - 2])
-    total = f"{money(snapshot.cost_usd)} · {tokens(snapshot.tokens)} tok"
+    cost = money(snapshot.cost_usd) + ("+?" if snapshot.cost_unknown else "")
+    count = tokens(snapshot.tokens) + ("+?" if snapshot.tokens_unknown else "")
+    total = f"{cost} · {count} tok"
     rows.append(_line(cols, (Span("Session", "tertiary"),), Span(total, "secondary")))
     if (active is not None or focus is not None) and (height is None or len(rows) < height):
         rows.append(_line(cols, (Span(_hint(focus, opened), "tertiary"),)))
@@ -318,6 +341,7 @@ class DiffView:
     offset: int = 0
     cols: int = -1
     rows: tuple = ()
+    read_at: float = field(default_factory=time.time)
 
 
 def _tail(text, width):
@@ -356,8 +380,9 @@ def render_diff(view, cols, height) -> list[Row]:
     directory, slash, base = change.path.rpartition("/")
     directory = _tail(_clip(directory + slash, 2 * len(directory) + 2), max(0, cols - 4))
     shown = f"{view.offset + 1}–{min(total, view.offset + body)}/{total}"
+    read_time = time.strftime("%H:%M:%S", time.localtime(view.read_at))
     return [
-        blank,
+        _line(cols, (Span(f"Read {read_time} · r refresh · ? help", "tertiary"),)),
         _line(cols, (_status(change), Span(" "), Span(base)), _stats(change)),
         _line(cols, (Span(directory, "tertiary"),)),
         rule,
@@ -485,25 +510,74 @@ def _open_diff(read_diff, snapshot, key, screen, interval, mouse):
     return DiffView(change, panel_diff.parse(text, cut))
 
 
+# Dispatch and help share these per-view bindings.
+_KEYS = {
+    "down": ((curses.KEY_DOWN, ord("j")), "↓/j", "next"),
+    "up": ((curses.KEY_UP, ord("k")), "↑/k", "previous"),
+    "page_down": ((curses.KEY_NPAGE, ord(" ")), "PgDn/Space", "page down"),
+    "page_up": ((curses.KEY_PPAGE, ord("b")), "PgUp/b", "page up"),
+    "home": ((curses.KEY_HOME, ord("g")), "Home/g", "first"),
+    "end": ((curses.KEY_END, ord("G")), "End/G", "last"),
+    "help": ((ord("?"),), "?", "help"),
+}
+_LIST_KEYS = {
+    **_KEYS,
+    "open": ((curses.KEY_ENTER, 10, 13), "Enter", "open selection"),
+    "back": ((27,), "Esc", "clear filter / collapse files"),
+    "filter": ((ord("/"),), "/", "filter name/task or file path"),
+    "attention": ((ord("!"),), "!", "toggle needs attention"),
+    "active": ((ord("a"),), "a", "toggle active"),
+}
+_DIFF_KEYS = {
+    **_KEYS,
+    "back": ((27, ord("q")), "Esc/q", "back to files"),
+    "refresh": ((ord("r"),), "r", "reread diff"),
+}
+
+
+def _action(key, diff=False):
+    table = _DIFF_KEYS if diff else _LIST_KEYS
+    return next((action for action, (keys, _, _) in table.items() if key in keys), None)
+
+
+def _help(diff=False):
+    table = _DIFF_KEYS if diff else _LIST_KEYS
+    return "\n".join(f"{label}: {description}" for _, label, description in table.values())
+
+
+def _filtered(snapshot, query, mode):
+    query = query.casefold()
+    states = {
+        "attention": {"asked", "grant", "failed", "lost", "unknown"},
+        "active": {"working", "running"},
+    }.get(mode)
+
+    def match(entry):
+        return (not states or entry.state in states) and query in (
+            entry.name + " " + entry.text
+        ).casefold()
+
+    changes = tuple(c for c in snapshot.changes if query in c.path.casefold())
+    return replace(
+        snapshot,
+        crew=tuple(filter(match, snapshot.crew)),
+        background=tuple(filter(match, snapshot.background)),
+        changes=changes,
+        filtered=bool(query or mode),
+    )
+
+
 def _diff_key(view, key, page, rows, y=-1, buttons=0):
     """Scroll the open diff; True when the key or click returns to the file list."""
-    steps = {
-        curses.KEY_DOWN: 1,
-        ord("j"): 1,
-        curses.KEY_UP: -1,
-        ord("k"): -1,
-        curses.KEY_NPAGE: page,
-        ord(" "): page,
-        curses.KEY_PPAGE: -page,
-        ord("b"): -page,
-    }
-    if key in (27, ord("q")):
+    action = _action(key, diff=True)
+    steps = {"down": 1, "up": -1, "page_down": page, "page_up": -page}
+    if action == "back":
         return True
-    if key in steps:
-        view.offset = max(0, view.offset + steps[key])
-    elif key in (ord("g"), curses.KEY_HOME):
+    if action in steps:
+        view.offset = max(0, view.offset + steps[action])
+    elif action == "home":
         view.offset = 0
-    elif key in (ord("G"), curses.KEY_END):
+    elif action == "end":
         view.offset = len(view.rows)
     elif key == curses.KEY_MOUSE:
         return bool(buttons & panel_input.CLICK) and 0 <= y < len(rows) and rows[y].name == BACK
@@ -532,6 +606,7 @@ def _run(
     colors = _colors()
     selected, focus, opened, view = None, None, False, None
     top, first, refresh_at = 0, 0, 0
+    query, mode, typing = "", None, False
     while True:
         request = requested()
         if request:
@@ -540,15 +615,31 @@ def _run(
             refresh_at = 0
         now = time.monotonic()
         if now >= refresh_at:
-            snapshot = load()
+            source = load()
             refresh_at = now + interval
+        snapshot = _filtered(source, query, mode)
         height, cols = screen.getmaxyx()
         if view is not None:
             rows = render_diff(view, cols, height)
             _draw(screen, rows, colors)
             page = max(1, height - _DIFF_CHROME - 2)
             key, y, buttons = mouse.read(screen, millis)
-            if _diff_key(view, key, page, rows, y, buttons):
+            action = _action(key, diff=True)
+            if action == "help":
+                _message(screen, _help(True), interval=interval, mouse=mouse)
+            elif action == "refresh":
+                refreshed = _open_diff(
+                    read_diff,
+                    replace(snapshot, changes=(view.change,)),
+                    file_key(view.change.path),
+                    screen,
+                    interval,
+                    mouse,
+                )
+                if refreshed is not None:
+                    refreshed.offset = view.offset
+                    view = refreshed
+            elif _diff_key(view, key, page, rows, y, buttons):
                 focus, view = file_key(view.change.path), None
             continue
         order = _order(snapshot, opened)
@@ -575,17 +666,49 @@ def _run(
         visible = rows[top : top + body_height]
         visible.extend([_line(cols)] * (body_height - len(visible)))
         visible.extend(footer)
+        if (typing or query or mode) and visible:
+            hint = f"/{query} [{mode or 'all'}]"
+            hint += " · Enter apply" if typing else " · Esc clear"
+            visible[-1] = _line(cols, (Span(hint, "amber"),))
         _draw(screen, visible, colors)
         key, y, buttons = mouse.read(screen, millis)
         current = focus if focus is not None else selected
-        if key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")) and order:
-            step = -1 if key in (curses.KEY_UP, ord("k")) else 1
+        action = _action(key)
+        if typing:
+            if key in (10, 13, curses.KEY_ENTER):
+                typing = False
+                focus = None if crew else CHANGES if snapshot.files else None
+            elif key == 27:
+                query, typing = "", False
+            elif key in (curses.KEY_BACKSPACE, 127, 8):
+                query = query[:-1]
+            elif 32 <= key < curses.KEY_MIN and chr(key).isprintable():
+                query += chr(key)
+            continue
+        if action == "filter":
+            typing = True
+        elif action in ("attention", "active"):
+            mode = None if mode == action else action
+        elif action == "help":
+            _message(screen, _help(), interval=interval, mouse=mouse)
+        elif action == "back" and (query or mode):
+            query, mode = "", None
+        elif action in ("up", "down", "page_up", "page_down", "home", "end") and order:
+            page = max(1, body_height // 2)
+            step = {
+                "up": -1,
+                "down": 1,
+                "page_up": -page,
+                "page_down": page,
+                "home": -len(order),
+                "end": len(order),
+            }[action]
             index = order.index(current) if current in order else -1
             target = order[max(0, min(len(order) - 1, index + step))]
             focus, selected = (None, target) if target in crew else (target, selected)
-        elif key == 27 and focus is not None and opened:
+        elif action == "back" and focus is not None and opened:
             focus, opened = CHANGES, False
-        elif key in (curses.KEY_ENTER, 10, 13) and current is not None:
+        elif action == "open" and current is not None:
             if focus == CHANGES:
                 opened = not opened
             elif focus is not None:
@@ -654,6 +777,43 @@ def _message(screen, text, *, interval, confirm=False, mouse=None):
         panel_input._timeout(screen, interval)
 
 
+class _Poller:
+    """One bounded reader in flight; the curses thread never waits for I/O."""
+
+    def __init__(self, load, initial):
+        self.load, self.value = load, initial
+        self.results = Queue(maxsize=1)
+        self.worker = None
+
+    def _read(self):
+        try:
+            self.results.put(self.load())
+        except Exception:
+            self.results.put(
+                replace(
+                    self.value,
+                    git_error="Snapshot unavailable",
+                    added=None,
+                    removed=None,
+                    files=None,
+                    crew=tuple(replace(row, state="unknown") for row in self.value.crew),
+                    background=tuple(
+                        replace(row, state="unknown") for row in self.value.background
+                    ),
+                )
+            )
+
+    def __call__(self):
+        try:
+            self.value = self.results.get_nowait()
+        except Empty:
+            pass
+        if self.worker is None or not self.worker.is_alive():
+            self.worker = Thread(target=self._read, daemon=True)
+            self.worker.start()
+        return self.value
+
+
 def _start(screen, session, interval, query_timeout, git_recheck):
     from . import panel_binding, panel_state, viewer
 
@@ -667,7 +827,10 @@ def _start(screen, session, interval, query_timeout, git_recheck):
     with mouse.reporting():
         _run(
             screen,
-            lambda: panel_state.snapshot(session, query_timeout, git_recheck),
+            _Poller(
+                lambda: panel_state.snapshot(session, query_timeout, git_recheck),
+                panel_state.Snapshot("Loading…", "", None, None, None, None, (), (), None, None),
+            ),
             lambda name: viewer.open(session, name, screen, interval, mouse=mouse),
             requested=lambda: viewer.requested(session),
             interval=interval,

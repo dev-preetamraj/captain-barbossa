@@ -351,5 +351,64 @@ class SidePanelViewerTests(unittest.TestCase):
         self.session.meta["crew"]["jack"]["incarnation_id"] = "inc2"
         self.assertIn("No report", viewer.report(self.session, "Jack"))
 
+    def retain(self, text):
+        folder = self.session.directory / "background"
+        folder.mkdir(exist_ok=True)
+        (folder / "jack-inc1.report.md").write_text(text)
+
+    def test_full_retained_report_replaces_the_summary_and_is_bounded(self):
+        (self.session.directory / "protocol.json").write_text(
+            json.dumps(
+                {
+                    "active": {"jack": "a"},
+                    "assignments": {"a": {"incarnation_id": "inc1", "report": "summary"}},
+                }
+            )
+        )
+        self.assertEqual(viewer.report(self.session, "Jack"), "summary")
+        self.retain("full report")
+        self.assertEqual(viewer.report(self.session, "Jack"), "full report")
+        with patch.object(viewer, "REPORT_LIMIT", 4):
+            self.assertEqual(
+                viewer.report(self.session, "Jack"), "full\n(report truncated at 0 KiB)"
+            )
+
+    def show(self, keys, text, size=(6, 40)):
+        screen = Mock()
+        screen.getmaxyx.return_value = size
+        screen.getch.side_effect = [*keys, 27]
+        with patch.object(viewer, "report", return_value=text):
+            viewer.show_report(screen, self.session, "Jack")
+        feet = [
+            c.args[2]
+            for c in screen.addnstr.call_args_list
+            if c.args[0] == size[0] - 1 and not c.args[2].startswith("/")
+        ]
+        return screen, feet
+
+    def test_report_pages_jumps_and_shows_position(self):
+        text = "\n".join(f"line {n}" for n in range(20))
+        screen, feet = self.show([viewer.curses.KEY_NPAGE, viewer.curses.KEY_END, ord("g")], text)
+        firsts = [c.args[2] for c in screen.addstr.call_args_list if c.args[0] == 0]
+        self.assertEqual(firsts, ["line 0", "line 4", "line 15", "line 0"])
+        self.assertIn("1-5/20", feet[0])
+        self.assertIn("5-9/20", feet[1])
+        self.assertIn("16-20/20", feet[2])
+
+    def test_report_search_jumps_repeats_wraps_and_reports_no_match(self):
+        text = "\n".join("hit" if n in (3, 9) else f"line {n}" for n in range(20))
+        keys = [ord("/"), *map(ord, "HIT"), 10, ord("n"), ord("n"), ord("N")]
+        screen, feet = self.show(keys, text)
+        firsts = [c.args[2] for c in screen.addstr.call_args_list if c.args[0] == 0]
+        self.assertEqual(firsts, ["line 0", "hit", "hit", "hit", "hit"])
+        self.assertIn("4-8/20", feet[-4])
+        self.assertIn("10-14/20", feet[-3])
+        self.assertIn("4-8/20", feet[-2])
+        self.assertIn("10-14/20", feet[-1])
+        _, feet = self.show([ord("/"), *map(ord, "zzz"), 10], text)
+        self.assertIn("No match: zzz", feet[-1])
+        screen, _ = self.show([ord("/"), ord("h"), 27], text)
+        self.assertEqual(screen.getch.call_count, 4)
+
     def test_missing_report_is_tolerated(self):
         self.assertEqual(viewer.report(self.session, "Jack"), "Report unavailable.")

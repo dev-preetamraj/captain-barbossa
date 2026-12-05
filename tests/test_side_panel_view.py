@@ -2,6 +2,7 @@ import curses
 import unicodedata
 import unittest
 from dataclasses import replace
+from threading import Event
 from unittest.mock import Mock, call, patch
 
 from captain_barbossa.workspace import dashboard, panel, panel_binding, panel_input
@@ -9,7 +10,7 @@ from captain_barbossa.workspace.panel_changes import FileChange
 from captain_barbossa.workspace.panel_state import CrewRow, Snapshot
 
 NORMAL_40 = [
-    " " * 40,
+    "  Tracked vs HEAD · staged + unstaged   ",
     "  captain-barbossa                main  ",
     f"  {'▸ +82 −17 · 5 files':<33}24m  ",
     "  1 waiting on you".ljust(40),
@@ -65,6 +66,147 @@ class SidePanelViewTests(unittest.TestCase):
             ),
         )
         self.empty = replace(self.normal, crew=(), background=())
+
+    def test_filter_matches_names_tasks_and_paths_and_quick_states(self):
+        snapshot = replace(self.normal, changes=(FileChange("M", "src/Panel.py", 1, 0),))
+        self.assertEqual([r.name for r in panel._filtered(snapshot, "JACK", None).crew], ["Jack"])
+        self.assertEqual([r.name for r in panel._filtered(snapshot, "WIDTH", None).crew], ["Will"])
+        self.assertEqual(len(panel._filtered(snapshot, "panel", None).changes), 1)
+        self.assertEqual(panel._filtered(snapshot, "absent", None).changes, ())
+        self.assertEqual(
+            [r.name for r in panel._filtered(snapshot, "", "attention").crew], ["Will"]
+        )
+        filtered = panel._filtered(snapshot, "absent", None)
+        text = "\n".join(row.text for row in panel.render(filtered, 60, None, opened=True))
+        self.assertIn("No matching files.", text)
+        self.assertIn("No matching crew.", text)
+        self.assertEqual(filtered.files, snapshot.files)
+        active = panel._filtered(snapshot, "", "active")
+        self.assertEqual([r.name for r in (*active.crew, *active.background)], ["Jack", "Anamaria"])
+
+    def test_help_and_dispatch_use_the_same_per_view_table(self):
+        for diff, table in ((False, panel._LIST_KEYS), (True, panel._DIFF_KEYS)):
+            for action, (keys, label, description) in table.items():
+                self.assertIn(f"{label}: {description}", panel._help(diff))
+                for key in keys:
+                    self.assertEqual(panel._action(key, diff), action)
+        self.assertIsNone(panel._action(ord("r")))
+        self.assertIsNone(panel._action(ord("/"), True))
+
+    def test_poller_does_not_wait_for_blocked_snapshot_reader(self):
+        entered, release = Event(), Event()
+
+        def load():
+            entered.set()
+            release.wait(5)
+            return self.normal
+
+        poller = panel._Poller(load, self.empty)
+        try:
+            self.assertIs(poller(), self.empty)
+            self.assertTrue(entered.wait(1))
+            worker = poller.worker
+            self.assertIs(poller(), self.empty)
+            self.assertIs(poller.worker, worker)
+        finally:
+            release.set()
+            poller.worker.join(1)
+        self.assertIs(poller(), self.normal)
+        poller.worker.join(1)
+
+    def test_git_error_is_visible_instead_of_dashes(self):
+        snapshot = replace(
+            self.normal, added=None, removed=None, files=None, git_error="Git timed out"
+        )
+        self.assertIn("Git timed out", panel.render(snapshot, 40, None)[2].text)
+
+    def test_no_git_repository_hides_changes_and_preserves_project(self):
+        snapshot = replace(
+            self.normal,
+            project="exp-tracker",
+            branch="-",
+            added=None,
+            removed=None,
+            files=None,
+            changes=(),
+            git_error="No Git repository",
+        )
+        rows = panel.render(snapshot, 40, None, opened=True)
+        self.assertEqual(rows[0].text.strip(), "exp-tracker")
+        self.assertEqual(rows[1].text.strip(), "No Git repository")
+        self.assertNotIn(panel.CHANGES, [row.name for row in rows])
+        self.assertNotIn(panel.CHANGES, panel._order(snapshot, True))
+        text = "\n".join(row.text for row in rows[:3])
+        self.assertNotIn("Tracked", text)
+        self.assertNotIn("files", text)
+        self.assertNotIn("+", text)
+        self.assertNotIn("Errno", text)
+
+    def test_unknown_branch_and_snapshot_failure_have_human_labels(self):
+        snapshot = replace(self.normal, branch="-", added=None, removed=None, files=None)
+        self.assertIn("Branch unavailable", panel.render(snapshot, 40, None)[1].text)
+        poller = panel._Poller(Mock(side_effect=OSError("secret raw exception")), snapshot)
+        poller._read()
+        failed = poller.results.get_nowait()
+        text = "\n".join(row.text for row in panel.render(failed, 40, None)[:3])
+        self.assertIn("Snapshot unavailable", text)
+        self.assertNotIn("secret", text)
+
+    def test_list_paging_home_end_and_filter_input(self):
+        screen = Mock()
+        screen.getmaxyx.return_value = (30, 60)
+        screen.getch.side_effect = [
+            curses.KEY_END,
+            10,
+            curses.KEY_HOME,
+            curses.KEY_NPAGE,
+            10,
+            curses.KEY_PPAGE,
+            ord("/"),
+            *map(ord, "jack"),
+            10,
+            10,
+            KeyboardInterrupt,
+        ]
+        viewer = Mock()
+        with (
+            patch.object(panel.curses, "curs_set"),
+            patch.object(panel.curses, "mousemask"),
+            patch.object(panel, "_colors", return_value={}),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                panel._run(screen, lambda: self.normal, viewer)
+        self.assertEqual(viewer.call_args_list, [call("Cotton"), call("Cotton"), call("Jack")])
+
+    def test_open_diff_refreshes_and_displays_read_time(self):
+        change = FileChange("M", "panel.py", 1, 0)
+        snapshot = replace(self.empty, changes=(change,), files=1)
+        screen = Mock()
+        screen.getmaxyx.return_value = (30, 60)
+        screen.getch.side_effect = [
+            curses.KEY_HOME,
+            10,
+            ord("j"),
+            10,
+            ord("r"),
+            -1,
+            KeyboardInterrupt,
+        ]
+        read_diff = Mock(
+            side_effect=[("@@ -0,0 +1 @@\n+old\n", False), ("@@ -0,0 +1 @@\n+new\n", False)]
+        )
+        with (
+            patch.object(panel.curses, "curs_set"),
+            patch.object(panel.curses, "mousemask"),
+            patch.object(panel, "_colors", return_value={}),
+            patch.object(panel, "_draw") as draw,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                panel._run(screen, lambda: snapshot, Mock(), read_diff=read_diff)
+        self.assertEqual(read_diff.call_args_list, [call("panel.py"), call("panel.py")])
+        text = "\n".join(row.text for row in draw.call_args.args[1])
+        self.assertIn("new", text)
+        self.assertIn("Read ", text)
 
     def test_matches_exact_normal_40_column_brief(self):
         self.assertEqual([row.text for row in panel.render(self.normal, 40, None)], NORMAL_40)
@@ -137,7 +279,7 @@ class SidePanelViewTests(unittest.TestCase):
             cost_usd=None,
         )
         rows = [row.text for row in panel.render(snapshot, 40, None)]
-        self.assertEqual(rows[2], "  -".ljust(40))
+        self.assertEqual(rows[2], "  Git unavailable".ljust(40))
         self.assertEqual(rows[-3], "  -".ljust(40))
         self.assertIn("  Session                   $? \u00b7 - tok  ", rows)
         self.assertFalse(any("\u2014" in row for row in rows))
@@ -206,7 +348,7 @@ class SidePanelViewTests(unittest.TestCase):
         self.assertEqual(
             [row.text.strip() for row in rows],
             [
-                "",
+                "Tracked vs HEAD · staged + …",
                 "captain-barbossa        main",
                 f"{'▸ +82 −17 · 5 files':<25}24m",
                 "",

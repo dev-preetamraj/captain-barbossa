@@ -25,8 +25,8 @@ from ..foundation.safe_read import (
     decode_text,
     fail,
     git_command,
-    git_environment,
     hardened_git,
+    private_git,
     read_bytes,
     relative,
     walk_files,
@@ -142,10 +142,9 @@ def _git(root, operation, staged, deadline, text=None, registration=None):
         if root != Path(registration["execution_root"]):
             fail("unsupported-git", "registered execution root does not match.")
         metadata_root = Path(registration["project"])
-    elif (root / ".git").is_symlink() or not (root / ".git").is_dir():
-        fail("unsupported-git", "an ordinary or registered .git directory is required.")
     executable = hardened_git(metadata_root, deadline)
-    env = git_environment()
+    # Repository size does not consume the bounded Git query's execution budget.
+    deadline = time.monotonic() + TIMEOUT
     commands = {
         "status": [
             "status",
@@ -183,14 +182,17 @@ def _git(root, operation, staged, deadline, text=None, registration=None):
         ],
     }
     command = [*git_command(executable), *commands[operation]]
-    with subprocess.Popen(
-        command,
-        cwd=root,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    ) as process:
+    with (
+        private_git(root) as env,
+        subprocess.Popen(
+            command,
+            cwd=root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as process,
+    ):
         output, size = {process.stdout: bytearray(), process.stderr: bytearray()}, 0
         try:
             with selectors.DefaultSelector() as selector:
