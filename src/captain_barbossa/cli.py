@@ -176,12 +176,14 @@ def parser(*, plan=False):
     crew.add_argument(
         "--direction",
         choices=(*HERDR_DIRECTIONS, "auto"),
-        help="pane split direction chosen by the user, or auto (asks when omitted)",
+        help="pane split direction chosen by the user, or auto (asks when omitted); "
+        "refused when crew run on the side panel server",
     )
     crew.add_argument(
         "--split-pane",
         help="pane ID anywhere in the workspace to split, or auto to pick pane and direction "
-        "from the current tab's layout (asks when omitted)",
+        "from the current tab's layout (asks when omitted); refused when crew run on the "
+        "side panel server",
     )
     crew.add_argument(
         "--model",
@@ -253,7 +255,11 @@ def parser(*, plan=False):
     models_cmd.add_argument(
         "--agent", choices=PROVIDERS, help="show only this provider (shows all when omitted)"
     )
-    focus = commands.add_parser("focus", help="focus an existing crew's pane and tab")
+    focus = commands.add_parser(
+        "focus",
+        help="focus a foreground crew's tab or pane, or with the side panel on, ask the "
+        "panel to open that crew or its background report",
+    )
     focus.add_argument("name", help="crew name or ID (case-insensitive)")
     stop = commands.add_parser(
         "interrupt", help="stop a crew's current turn, keeping its pane and assignment"
