@@ -21,9 +21,10 @@ captain dashboard --refresh-prices
 A captain can also open it for you: set `[dashboard] enabled = true` in
 `.captain/settings.toml` and launching `captain` splits a second pane below
 itself, titled **Dashboard**, running the same table. It is off by default;
-`captain --no-dashboard` skips it for one launch even when it is enabled. See
-[settings](settings.md)
-for every dashboard setting.
+`captain --no-dashboard` skips it for one launch even when it is enabled.
+A launch that opens the [side panel](captain.md#side-panel) skips the automatic
+Dashboard pane; you can still run `captain dashboard` manually. See
+[settings](settings.md) for configuration.
 
 ```text
 NAME    AGENT               STATUS   CTX NOW    CUM TOK  CUM $ $/h 10m

@@ -74,6 +74,7 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 | Command or option | Purpose |
 | --- | --- |
 | `crew [NAME] --task TEXT` | Recruit a named or automatically named crew |
+| `--label TEXT` | Set the [side panel task label](crew.md#reference) on `crew` or `assign` |
 | `--agent claude\|codex\|pi\|grok` | Override crew provider |
 | `--model MODEL` | Tier, model ID, or alias; default crew tier `cheap` |
 | `--profile NAME` | Apply an explicit settings preset |
@@ -93,7 +94,7 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 | Command | Purpose |
 | --- | --- |
 | `status [--all]` | Show evidence-based crew state; include dismissed crew with `--all` |
-| `focus NAME` | Focus a foreground crew's pane and tab |
+| `focus NAME` | Focus a foreground crew's tab or [request a side panel view](crew.md#focusing-crew) |
 | `interrupt NAME [--reason TEXT]` | Stop a foreground turn or cancel a background run |
 | `model NAME MODEL` | Switch a running foreground crew's model with confirmation |
 | `models [--agent claude\|codex\|pi\|grok]` | List model IDs, aliases, and tier resolutions |
@@ -116,7 +117,7 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 | `wait --all [--json] [--timeout SECONDS]` | Read fleet deliveries without acknowledging |
 | `tell NAME MESSAGE --assignment ID` | Append a follow-up |
 | `inbox NAME` | Re-read queued mail and write receipts |
-| `assign NAME --task TEXT --handoff ID [--owns PATH] [--allow ACTION] [--verify TARGET]` | Start a replacement assignment after acknowledged completion |
+| `assign NAME --task TEXT --handoff ID [--label TEXT] [--owns PATH] [--allow ACTION] [--verify TARGET]` | Start a replacement assignment after acknowledged completion |
 | `ask NAME QUESTION [--assignment ID] [--incarnation ID]` | Record one pending question |
 | `answer NAME QUESTION_ID MESSAGE --assignment ID [--incarnation ID]` | Answer a pending question |
 | `done NAME --report TEXT [--assignment ID] [--incarnation ID]` | Record explicit completion |
@@ -125,10 +126,12 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 
 Actions are `read`, `search`, `edit`, `test`, `build`, `format`, `commit`, `version`, and `delete`. Crew can use launch-bound IDs for `ask`, `done`, and `check`; replacements require their new assignment ID. `wait` defaults to `[crew] wait_timeout`, shipped as `86400` seconds. Zero polls once. A timeout is not completion; notifications repeat until acknowledged.
 
-### Dashboard
+### Side panel and dashboard
 
 | Command or option | Purpose |
 | --- | --- |
+| `panel` | Open the [side panel](captain.md#side-panel) in this pane |
+| `panel return PANE` | Return an active panel view to its list; used by the [Herdr binding](captain.md#set-up-the-return-binding) |
 | `dashboard [--interval SECONDS] [--once] [--refresh-prices]` | Print or refresh the usage table |
 | `--interval SECONDS` | Override `[dashboard] interval`, shipped as `2.0` |
 | `--once` | Print one frame and exit |

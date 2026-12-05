@@ -22,68 +22,79 @@ Outside Herdr, the interactive bootstrap can offer to create a workspace. Captai
 
 ## Side panel
 
-To open a side panel when launching the terminal captain, add this to your
-[settings](settings.md):
+The side panel is an optional view for monitoring crew, opening their terminals
+or reports, and reviewing tracked changes. It is off by default and does not
+apply to pane-free launch plans. To enable it, add this to `.captain/settings.toml`
+in your project (or `~/.captain/settings.toml` for all projects), then start or
+resume a terminal captain:
 
 ```toml
 [panel]
 enabled = true
 ```
 
-The native captain keeps 70% of the split by default, and the panel refreshes every second.
-Use `[panel] ratio` to change the split and `[panel] interval` to change the refresh and viewer restoration cadence.
+The panel opens on the right and the native captain keeps keyboard focus.
+Click the panel or use Herdr's pane navigation before using the
+[panel controls](#side-panel-controls). See [panel settings](settings.md#side-panel-settings)
+to change the split or refresh cadence, and [placement](placement.md#side-panel-crew-server)
+for where foreground crew run. The panel replaces the automatic usage dashboard.
 
-The native captain stays on the left and keeps keyboard focus. The panel header
-shows tracked changes against `HEAD` as `+N −N · K files` when Git stats are available.
-On a detached `HEAD` it shows the short commit in place of a branch name.
+### Read the session at a glance
+
+The header shows the project, branch (or short commit for a detached `HEAD`),
+session age, and tracked change totals when Git stats are available.
 It shows `N waiting on you` only when crew have pending questions or grant requests.
-Each crew entry shows the name and color-coded status above the assignment label
-(or clipped task text if no label was set). The age shows time in the current
-status and is blank if its start time was not recorded. Pending questions and
+Each crew entry shows the name and color-coded status above the
+[assignment label](crew.md#reference) (or clipped task text if no label was set).
+The age shows time in the current status and is blank if its start time was not recorded. Pending questions and
 grants appear as `? asked` and `! grant`; `failed`, `cancelled`, and `lost` only
 appear when recorded.
 
-The divider, selected crew details, Session totals, and list key hints stay
+The divider, selected crew details, Session cost and token totals, and key hints stay
 at the bottom of the pane as the list scrolls above them. In very short panes,
 Session totals take priority. The selected crew member's name and known cost
 appear on one line, with the model (without a provider prefix) and known context
 usage on the next. Context is shown as used/limit and percent (for example,
-`171k/200k 86%`), in amber from 80% and red from 95%. The panel takes the place
-of the automatic token-usage dashboard, if enabled.
+`171k/200k 86%`), in amber from 80% and red from 95%.
 
-The `▸ +N −N · K files` row is closed by default. Press ↑ from the first crew
+### Review changed files
+
+The `▸ +N −N · K files` row starts collapsed. Press ↑ from the first crew
 member to reach it, then Enter (or click) to open the changed-file list: status
 letter, path (leading directories shorten to `…/`), and `+N −N` per file (`bin`
-for binary files). The list is the same tracked diff as the counts; untracked
-files are not shown. A long list scrolls in a window with an `a–b of N files`
-row so the crew stays in view. Use the mouse wheel or ↑/↓ to move the selection.
-Enter on the row, or Esc in the list, closes it.
+for binary files). The counts and list compare the project's working tree
+with `HEAD`, including staged and unstaged changes to tracked files. Untracked
+files, submodule changes, and separate crew worktrees are not shown. A long list
+scrolls in a window with an `a–b of N files` row. If the list exceeds its read
+limit, the totals still show but the list says `Too many files to list.`
 
 Enter or a click on a file opens its unified diff in the panel: line numbers and
 `+`/`−` in a gutter, tinted added and removed rows, changed words emphasized,
 `⋯` rows for hunks, and long lines wrapped with a blank gutter. Python files get
-syntax colors; other files are plain text. The mouse wheel, ↑/↓, or `j`/`k`
-scrolls; PgUp/PgDn or `b`/Space pages, `g`/`G` jumps to the ends, and Esc (or a
-click on the back row) returns to the same file. The view is read-only and uses 256 colors when the
-terminal has them, otherwise plain rows with green and red text. Diffs are read
-with the panel's hardened Git, never external diff or textconv drivers, and stop
-at 512 KB with a `diff truncated` row. Large diffs can omit the changed-word
-emphasis.
+syntax colors when supported; other files have no language-specific coloring.
+The view is read-only and never runs external diff or textconv drivers. It stops
+at 512 KiB with a `diff truncated` row. Large diffs can omit changed-word
+emphasis. Use the [diff controls](#side-panel-controls) to scroll or return to
+the selected file.
 
-Foreground crew are parked outside the captain tab. Use ↑/↓, `j`/`k`, or a click
-to select a crew member. Enter or double-click opens the crew inside the panel,
-without creating a tab. Native attach occupies the entire panel pane: no header,
-return row, or terminal emulator is layered over the CLI. Returning redraws the
-list with the same selection and leaves the crew running. Background crew open a
-wrapped, scrollable read-only report. The mouse wheel, ↑/↓, or `j`/`k` scrolls;
-Esc returns.
+### Open a crew terminal or report
 
-On first panel launch, Captain shows one `[[keys.command]]` entry for your Herdr
-config and asks before appending it. Confirm with `y`; Enter or Esc declines.
-Existing content, symlinks, and the sidebar toggle are preserved. An already
-installed entry is skipped. Older Captain return commands are offered an update,
-also requiring confirmation; unrelated bindings are never replaced. After
-confirmation Captain reloads Herdr config. The command uses the stable root entry
+Select a crew member with ↑/↓, `j`/`k`, or a click, then press Enter. A
+double-click opens the crew directly. A foreground crew opens inside the panel,
+without creating a viewer tab, after its terminal identity is checked. The
+native CLI occupies the whole pane, with no panel header or return row. Returning
+redraws the list with the same selection and leaves the crew running. A
+background crew opens a wrapped, read-only view that refreshes as the job runs
+and shows the assignment report or outcome when available. Press Esc or `x` to return; no
+return binding is needed for a report.
+
+### Set up the return binding
+
+On panel startup, Captain offers to add a `[[keys.command]]` entry to your Herdr
+config if the return binding is missing, or update a recognized older entry.
+Confirm with `y`; Enter or Esc declines. Existing config, symlinks, and unrelated
+bindings such as the sidebar toggle are preserved. After writing the entry,
+Captain reloads Herdr config. The command uses the stable root entry
 point, `<python> -I -m captain_barbossa panel return "$HERDR_ACTIVE_PANE_ID"`, rather
 than an internal module path; `-I` keeps the project directory from shadowing the
 installed package. A binding installed before `-I` was added counts as an older
@@ -92,22 +103,16 @@ the exact entry to add manually.
 
 Return with your **Herdr prefix, then Backspace** (`prefix+backspace`). For
 example, if your Herdr prefix is `ctrl+a`, press Ctrl+A, then Backspace. Never
-use prefix+q for this: it detaches the outer Herdr session.
-The binding acts only on an active, identity-checked panel view. Other native
-keys, including Esc and x, remain with the attached CLI. Attach uses the panel's
-actual terminal size; widen the panel if the native app needs more columns.
+use `prefix+q` for this: it detaches the outer Herdr session. The binding acts
+only on an active, identity-checked panel view. Esc and `x` remain with the
+attached CLI, not the panel. See [side panel troubleshooting](troubleshooting.md#side-panel)
+if the binding or launch fails.
 
-If the panel or its crew server cannot start, or Herdr gives the panel pane no
-terminal identity, the launch stops and closes what it opened; set
-`[panel] enabled = false` to launch without the panel. The panel runs under
-`python -I`, so the project directory cannot shadow the installed package.
-Changing the setting takes effect at the next launch; until then, crew routing
-follows what the running launch started.
+### Open a panel manually
 
-The panel is off by default and does not apply to pane-free launch plans. To run
-it manually from another pane in the same workspace and project, use
-`captain --session <session-id> panel`.
-A manually run panel shows existing crew; it starts no crew server and is not the destination for `captain focus`.
+From another pane in the same project and workspace, run
+`captain --session ID panel`. This shows existing crew without starting a crew
+server or registering this pane as a destination for `captain focus`.
 
 ## What a session holds
 
@@ -162,6 +167,23 @@ captain --session <session-id> status
 Use the project and workspace belonging to that session for ordinary terminal operations. The captain alone recruits, reassigns, grants flagged commands, answers questions, and dismisses crew. Crew forward delegation requests to it rather than spawning agents.
 
 ## Reference
+
+### Side panel controls
+
+| View | Action | Keys or mouse |
+| --- | --- | --- |
+| Crew or file list | Move selection | ↑/↓, `k`/`j`, or mouse wheel |
+| Changes row | Expand or collapse files | Enter or click; Esc collapses while the changes row or a file is selected |
+| File row | Open diff | Enter or click |
+| Crew row | Select or open | Click to select; Enter or double-click to open |
+| Diff or background report | Scroll a line | ↑/↓, `k`/`j`, or mouse wheel |
+| Diff | Page up or down | PgUp/PgDn or `b`/Space |
+| Diff | Jump to start or end | Home/End or `g`/`G` |
+| Diff | Return to the file list | Esc, `q`, or click the back row |
+| Background report | Return to the crew list | Esc, `x`, or `q` |
+| Native crew terminal | Return to the crew list | Herdr prefix, then Backspace |
+
+### Launch options
 
 | Launch option | Effect |
 | --- | --- |

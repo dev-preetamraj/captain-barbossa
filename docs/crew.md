@@ -405,11 +405,19 @@ Elizabeth", or run:
 captain focus Jack
 ```
 
-Names are case-insensitive; crew IDs and Herdr agent names also work.
-Focusing switches to the crew's tab first when it differs from the captain's,
-follows the registered agent if its pane has moved, and never sends input or
-interrupts its work. An unknown or ambiguous name reports the available
-choices.
+Names are case-insensitive; crew IDs and Herdr agent names also work. Focusing
+does not send input to the crew or interrupt its work. An unknown or ambiguous
+name reports the available choices.
+
+- **Crew on the [side panel server](placement.md#side-panel-crew-server):**
+  `focus` selects the panel's tab and asks the panel to open the crew. Click
+  the panel if another pane still has keyboard focus. If a view is already
+  open, return to the list to let the panel open the requested crew.
+- **Other foreground crew:** `focus` switches to the crew's tab if needed and
+  focuses its registered agent when available. For a protocol crew it selects
+  the tab and prints the viewer pane ID.
+- **Background crew:** `focus` is unavailable. Select the crew in the
+  [panel's Background list](captain.md#open-a-crew-terminal-or-report) to read its report.
 
 ## Switching a running crew's model
 

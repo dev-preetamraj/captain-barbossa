@@ -138,10 +138,8 @@ and is exactly what `captain init` writes. The tables cover:
   more so the 32000-character launch digest cut never reaches them). See
   [memory](memory.md#user-scope).
 - `[lifetime]`: managed-writer startup, termination and shutdown timeouts, plus polling interval.
-- `[panel]`: automatic launch, captain-to-panel split ratio, refresh interval,
-  Git or Herdr snapshot query timeout, and Git safety recheck interval.
-  `enabled = false` by default; set it to `true` to open the
-  [captain side panel](captain.md#side-panel) instead of an automatic dashboard.
+- `[panel]`: automatic launch and display settings for the
+  [captain side panel](captain.md#side-panel). See [side panel settings](#side-panel-settings).
 - `[dashboard]`: automatic launch, refresh interval, pane ratio, context limit,
   and price-file override. See
   [dashboard](dashboard.md).
@@ -163,9 +161,6 @@ passes no model flag, leaving the choice to the native CLI. A tier resolves thro
 the matching `[models.<provider>]` table, including overrides. `pi` has no fixed
 catalog: tiers use a recognized complete provider family or Gemini variants from `pi --list-models`, not a ranking of arbitrary authenticated models. Overrides use the `provider/model` IDs pi prints.
 
-Panel `ratio` applies on the next launch.
-Panel `git_recheck` defaults to 60 seconds and caches both accepted and refused repository safety checks.
-Changing panel `interval`, `query_timeout`, or `git_recheck` requires restarting the panel because it reads them when its loop starts.
 Dashboard `prices_file` expands `~`. Changing `interval` requires restarting the dashboard process, not the captain, because it reads the setting when its loop starts. A failure to open an enabled
 dashboard prints `captain: no dashboard pane: ...` but does not stop the captain.
 
@@ -218,6 +213,20 @@ file that simply does not exist is not an error: that is the normal case.
 | `lifetime.shutdown_timeout` | `5.0` | Shutdown observation timeout in seconds |
 
 Dashboard, placement, model, and plugin defaults are listed on their own pages. `captain init` writes the full commented template without modifying an existing file.
+
+### Side panel settings
+
+| `[panel]` key | Shipped default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Open the side panel at terminal captain launch |
+| `ratio` | `0.7` | Share of the split the captain keeps; the panel gets the rest |
+| `interval` | `1.0` | Seconds between panel refreshes and viewer return checks |
+| `query_timeout` | `0.5` | Seconds allowed per Git or Herdr snapshot query; not the per-file diff timeout |
+| `git_recheck` | `60.0` | Seconds before repeating Git metadata and executable safety checks, including previously refused checks |
+
+`enabled` and `ratio` apply on the next captain launch. The other keys are read
+when the panel starts, so restart the panel to apply changes. The ratio must be
+above 0 and below 1, and all three time values must be positive.
 
 ## See also
 

@@ -15,6 +15,17 @@ Read the affected pane and `captain status` before retrying a blocked action. Th
 | An old Git installation does not update from PyPI | Follow the [manual migration instructions](install.md#install-manually-with-uv), then use `captain update`. |
 | Launch requires an interactive terminal | Run `captain` directly in a terminal, not through a pipe or noninteractive script. Outside Herdr, interactive launch can bootstrap a workspace. |
 
+## Side panel
+
+| Symptom | Next step |
+| --- | --- |
+| The panel does not open | Check that `[panel]` contains the boolean `enabled = true` in the effective [settings](settings.md#side-panel-settings), then relaunch the terminal captain. |
+| Captain refuses to launch with the panel enabled | Read the Herdr error. For a crew server readiness error, check the socket path length; for a missing terminal identity, check Herdr's pane setup. Set `enabled = false` under `[panel]` to launch without a new panel. See [server relaunch behavior](placement.md#resume-a-session-with-the-panel). |
+| A native crew will not open, or the return binding is missing or outdated | Reopen the panel and confirm the [return binding](captain.md#set-up-the-return-binding), or apply the displayed stanza and reload Herdr's config. If `prefix+backspace` is already in use, move the conflicting binding before trying again; Captain does not replace it. |
+| Keys still go to the captain, or the attached CLI is cramped | Click the panel or focus it with Herdr's pane navigation. Widen the panel if the native CLI needs more columns. |
+| Git shows `-` or no expandable changes row | The panel only lists tracked changes against `HEAD` in the captain's project. No tracked changes means no expandable row; a Git timeout or a refused repository safety check makes stats unavailable. See [what the diff includes](captain.md#review-changed-files). |
+| The panel remains open after captain exit | Check the exit message for retained crew before dismissing them. The panel may be how you reach them; see [exit cleanup](placement.md#what-the-captains-exit-frees). |
+
 ## Crew startup and completion
 - **`needs_attention`, or a pane opens without starting work:** inspect the pane. A sign-in, update, or hook-trust screen needs the user's attention. The captain should not type approval into it. Resolve the screen and wait again; use durable mail rather than repeatedly pasting the task.
 - **`[crew-gone]`:** the native agent disappeared after starting its mail, with work unfinished. Inspect its owned changes before dismissal or replacement. This is not a completion report.
