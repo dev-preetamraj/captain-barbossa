@@ -5,7 +5,7 @@ import sys
 from dataclasses import dataclass
 
 from ..coordination.crew import Crew
-from ..foundation import config, runtime
+from ..foundation import config, crew_server, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
 from ..foundation.store import read_json
 from ..native.models import PROVIDERS, chosen_model
@@ -45,6 +45,8 @@ class Recruitment:
     spot: Spot
     model: str
     sources: dict
+    workspace: str
+    endpoint: dict | None = None
 
 
 def crew_agent(flag, directory):
@@ -103,7 +105,13 @@ class Placement:
     def __init__(self, pane, current, dashboard=None):
         self.pane = pane
         self.dashboard = dashboard
-        self.active = [crew.record for crew in Crew.members(current) if not crew.is_dismissed]
+        self.directory = current.directory
+        self._panel = None
+        self.active = [
+            crew.record
+            for crew in Crew.members(current)
+            if not crew.is_dismissed and not crew.record.get("herdr")
+        ]
         self.crew_tabs = []
         self.verified = set()
         for crew in self.active:
@@ -171,10 +179,20 @@ class Placement:
             raise CaptainError("Herdr listed no panes in this workspace.")
         return groups
 
+    @property
+    def panel(self):
+        """Whether this launch runs the side panel; read once, on first use."""
+        if self._panel is None:
+            self._panel = crew_server.panel_launch(self.directory)
+        return self._panel
+
     def tab_order(self):
         """The captain's tab, then this session's crew tabs in recruitment order."""
         captain_tab = self.pane["tab_id"]
-        return [captain_tab, *(tab for tab in self.crew_tabs if tab != captain_tab)]
+        crew_tabs = [tab for tab in self.crew_tabs if tab != captain_tab]
+        if self.panel:
+            return crew_tabs
+        return [captain_tab, *crew_tabs]
 
     def column_stack(self, panes, column, captain):
         """One column's panes top to bottom. The captain is its own column's top pane,
@@ -560,12 +578,24 @@ class Placement:
         return spot
 
     def resolve(self, args, directory):
-        """Every recruitment input from flags, settings and captain.json; never a prompt
-        unless the agent has no answer anywhere. The model resolves before the spot, since
-        a bad model must fail before any pane is touched.
-        """
+        """Resolve under crew.lock so placement and routing share the same roster."""
         agent, model, sources = launch_choices(args, directory)
         placement, placement_source = crew_placement(args)
+        if self.panel:
+            server = crew_server.recruitable(directory)
+            if not server:
+                raise CaptainError("The side panel has no owned crew server; relaunch the captain.")
+            if args.direction or args.split_pane:
+                raise CaptainError("Panel crew use a detached server; omit split flags.")
+            return Recruitment(
+                agent,
+                "tab",
+                Spot(reason="detached panel crew"),
+                model,
+                {**sources, "placement": "side panel detached server"},
+                workspace=server["workspace"],
+                endpoint=server["endpoint"],
+            )
         if placement == "tab":
             if args.direction or args.split_pane:
                 raise CaptainError("--direction and --split-pane apply only to --placement pane.")
@@ -579,6 +609,7 @@ class Placement:
             spot,
             model,
             {**sources, "placement": placement_source},
+            workspace=self.pane["workspace_id"],
         )
 
     def fixed_split(self, direction, split_pane):

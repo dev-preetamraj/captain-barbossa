@@ -187,7 +187,15 @@ def validate_git_config(root):
             "precomposeunicode",
         },
         "remote": {"url", "fetch"},
-        "branch": {"remote", "merge", "vscode-merge-base"},
+        "branch": {
+            "remote",
+            "merge",
+            "vscode-merge-base",
+            "gh-merge-base",
+            "t3-merge-base",
+            "t3-merge-base-ref",
+        },
+        "push": {"autosetupremote"},
         "user": {"name", "email"},
     }
     section = None
@@ -217,6 +225,26 @@ def unsupported_git_metadata(path):
         or path.name in ("config.worktree", "alternates", "http-alternates")
         or path.suffix == ".promisor"
     )
+
+
+def git_metadata_and_executable(root, deadline):
+    """Check Git metadata and executable ownership, but not repository config."""
+    for path in walk_files(root, Path(".git"), deadline, metadata=True):
+        if unsupported_git_metadata(path):
+            fail("unsupported-git", "linked, alternate and partial object stores are unsupported.")
+    executable = GIT.resolve(strict=True)
+    for item in (executable, *executable.parents):
+        info = item.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            fail("unsupported-git", "Git must be a root-owned system executable.")
+    return executable
+
+
+def hardened_git(root, deadline):
+    """Validate the checkout's Git metadata and return the root-owned Git executable."""
+    executable = git_metadata_and_executable(root, deadline)
+    validate_git_config(root)
+    return executable
 
 
 def git_environment():

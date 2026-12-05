@@ -5,6 +5,7 @@ import time
 
 from .. import lifetime
 from ..checkout import results, worktrees
+from ..foundation import crew_server
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, herdr
 from ..foundation.sessions import Session, crew_prefix, newest_mtime, session_directories
 from ..foundation.store import lock, read_json
@@ -53,6 +54,13 @@ def unresolved(directory):
         meta = read_json(path) if path.exists() else {}
         roster = meta.get("crew", {})
         current = Session(directory, meta)
+        if any(
+            record.get("herdr")
+            and record.get("status") != "dismissed"
+            and crew_server.running(record["herdr"]) is not False
+            for record in roster.values()
+        ):
+            return True
         lifetimes = directory / "lifetimes"
         if (
             (lifetimes.exists() or lifetimes.is_symlink()) and lifetime.pending(directory)
@@ -87,7 +95,7 @@ def unresolved(directory):
                 or assignment["ack_seq"] < len(assignment["notices"])
             ):
                 return True
-    except (CaptainError, OSError, ValueError, AttributeError, KeyError, TypeError):
+    except (*HERDR_ERRORS, ValueError, AttributeError, KeyError, TypeError):
         return True
     return False
 
@@ -120,6 +128,14 @@ def prune_sessions(project, days=PRUNE_DAYS, current=None):
                     name.startswith(prefix) for name in names
                 ):
                     continue
+            try:
+                if crew_server.record(directory):
+                    # Crew left on it are only those unresolved() proved not_running.
+                    with lock(directory / "crew.lock"):
+                        crew_server.stop(directory)
+                    crew_server.close_panel(crew_server.launch_record(directory))
+            except HERDR_ERRORS:
+                continue
             shutil.rmtree(directory, ignore_errors=True)
             if not directory.exists():
                 removed.append(directory)

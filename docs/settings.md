@@ -138,6 +138,8 @@ and is exactly what `captain init` writes. The tables cover:
   more so the 32000-character launch digest cut never reaches them). See
   [memory](memory.md#user-scope).
 - `[lifetime]`: managed-writer startup, termination and shutdown timeouts, plus polling interval.
+- `[panel]`: automatic launch and display settings for the
+  [captain side panel](captain.md#side-panel). See [side panel settings](#side-panel-settings).
 - `[dashboard]`: automatic launch, refresh interval, pane ratio, context limit,
   and price-file override. See
   [dashboard](dashboard.md).
@@ -211,6 +213,20 @@ file that simply does not exist is not an error: that is the normal case.
 | `lifetime.shutdown_timeout` | `5.0` | Shutdown observation timeout in seconds |
 
 Dashboard, placement, model, and plugin defaults are listed on their own pages. `captain init` writes the full commented template without modifying an existing file.
+
+### Side panel settings
+
+| `[panel]` key | Shipped default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Open the side panel at terminal captain launch |
+| `ratio` | `0.7` | Share of the split the captain keeps; the panel gets the rest |
+| `interval` | `1.0` | Seconds between panel refreshes and viewer return checks |
+| `query_timeout` | `0.5` | Seconds allowed per Git or Herdr snapshot query; not the per-file diff timeout |
+| `git_recheck` | `60.0` | Seconds before repeating Git metadata and executable safety checks, including previously refused checks |
+
+`enabled` and `ratio` apply on the next captain launch. The other keys are read
+when the panel starts, so restart the panel to apply changes. The ratio must be
+above 0 and below 1, and all three time values must be positive.
 
 ## See also
 

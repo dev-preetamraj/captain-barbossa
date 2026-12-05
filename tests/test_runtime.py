@@ -154,6 +154,26 @@ class HerdrResponseTests(SessionCase):
         saved = store.read_json(self.directory / "session.json")["crew"]["jack"]
         self.assertEqual(saved["status"], "needs_attention")
 
+    def test_interactive_attach_inherits_terminal_without_timeout_or_capture(self):
+        with (
+            patch.object(runtime, "executable", return_value="/bin/herdr"),
+            patch.object(
+                runtime.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
+            ) as run,
+        ):
+            self.assertEqual(runtime.herdr("agent", "attach", "p1", interactive=True), {})
+        run.assert_called_once_with(["/bin/herdr", "agent", "attach", "p1"])
+
+    def test_interactive_attach_failure_is_reported(self):
+        with (
+            patch.object(runtime, "executable", return_value="/bin/herdr"),
+            patch.object(
+                runtime.subprocess, "run", return_value=subprocess.CompletedProcess([], 2)
+            ),
+        ):
+            with self.assertRaisesRegex(runtime.CaptainError, "status 2"):
+                runtime.herdr("agent", "attach", "p1", interactive=True)
+
     def test_herdr_returns_terminal_reads_as_raw_text(self):
         with (
             patch.object(runtime, "executable", return_value="/bin/herdr"),

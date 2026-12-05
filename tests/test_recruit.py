@@ -64,6 +64,25 @@ class RecruitTests(SessionCase):
     def args(self, *args):
         return cli.parser().parse_args(["--session", self.meta["id"], *args])
 
+    def test_recruitment_stores_an_optional_task_label(self):
+        current = sessions.Session(self.directory, self.meta)
+        crew = Crew(
+            "jack",
+            {"name": "Jack", "incarnation_id": "first", "checkout": "shared"},
+            current,
+        )
+        current.meta["crew"][crew.crew_id] = crew.record
+        store.write_json(current.meta_path, current.meta)
+        args = self.args(
+            "crew", "Jack", "--task", "Review panel changes", "--label", "Panel review"
+        )
+
+        assignment = agents.begin_recruitment(crew, self.project, args)
+
+        stored = store.read_json(self.directory / "protocol.json")["assignments"][assignment["id"]]
+        self.assertEqual(stored["label"], "Panel review")
+        self.assertEqual(stored["original_task"], "Review panel changes")
+
     def test_legacy_shared_recruitment_stays_unmanaged_without_migration(self):
         from captain_barbossa import lifetime
         from captain_barbossa.native import native_history

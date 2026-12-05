@@ -240,7 +240,16 @@ def active(state, crew, assignment_id=None, incarnation=None):
 
 
 def begin(
-    crew, project, task, paths=(), actions=(), handoff=None, *, assignment_id=None, verify=None
+    crew,
+    project,
+    task,
+    paths=(),
+    actions=(),
+    handoff=None,
+    *,
+    assignment_id=None,
+    verify=None,
+    label=None,
 ):
     if not isinstance(task, str) or not task.strip():
         raise CaptainError("[empty-goal] Assignment goal must not be empty.")
@@ -322,6 +331,7 @@ def begin(
             "incarnation_id": crew.record["incarnation_id"],
             "crew": crew.display_name,
             "original_task": task,
+            "label": label,
             "paths": paths,
             "actions": actions,
             "state": "working",
@@ -504,10 +514,12 @@ def change(crew, args, project):
             check_text(args.question, "question")
             if assignment["question"]:
                 raise CaptainError("Only one question may be pending.")
+            asked_at = time.time()
             question = {
                 "id": uuid4().hex,
                 "text": args.question,
-                "due_at": time.time() + QUESTION_INTERVAL,
+                "at": asked_at,
+                "due_at": asked_at + QUESTION_INTERVAL,
                 "reasked": False,
                 "escalated": False,
             }
@@ -527,6 +539,7 @@ def change(crew, args, project):
             raise CaptainError("Mail arrived while this report was being filed; retry done.")
         assignment["report"] = args.report
         assignment["state"] = "done"
+        assignment["done_at"] = time.time()
         if receipt:
             assignment["verification"] = receipt
         notice(assignment, "done", args.report)

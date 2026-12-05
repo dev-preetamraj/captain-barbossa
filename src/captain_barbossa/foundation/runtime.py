@@ -35,10 +35,45 @@ def executable(name):
     return path
 
 
-def herdr(*args, timeout=15, expect_output=True, raw=False):
-    result = subprocess.run(
-        [executable("herdr"), *args], capture_output=True, text=True, timeout=timeout
-    )
+def endpoint_args(endpoint: dict | None) -> list[str]:
+    return ["--session", endpoint["name"]] if endpoint else []
+
+
+def herdr(
+    *args,
+    timeout=15,
+    expect_output=True,
+    raw=False,
+    endpoint=None,
+    background=False,
+    envelope=True,
+    interactive=False,
+):
+    command = [executable("herdr"), *endpoint_args(endpoint), *args]
+    environment = {}
+    if endpoint:
+        environment["env"] = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("HERDR_") or key == "HERDR_CONFIG_PATH"
+        }
+    if interactive:
+        if background:
+            raise CaptainError("Interactive Herdr cannot run in the background.")
+        result = subprocess.run(command, **environment)
+        if result.returncode:
+            raise CaptainError(f"Herdr attach exited with status {result.returncode}.")
+        return {}
+    if background:
+        return subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            **environment,
+        )
+    result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, **environment)
     if result.returncode:
         raise CaptainError(result.stderr.strip() or result.stdout.strip() or "Herdr failed.")
     if raw:
@@ -50,7 +85,7 @@ def herdr(*args, timeout=15, expect_output=True, raw=False):
         response = json.loads(result.stdout)
         if "error" in response:
             raise CaptainError(f"Herdr: {response['error']}")
-        payload = response["result"]
+        payload = response["result"] if envelope else response
         if not isinstance(payload, dict):
             raise ValueError("result must be an object")
         for key in ("pane", "root_pane", "agent"):
@@ -79,3 +114,18 @@ def current_pane():
     if not all(pane.get(key) for key in ("workspace_id", "tab_id", "pane_id")):
         raise CaptainError("Could not identify the current Herdr workspace and pane.")
     return pane
+
+
+def created_terminal_id(pane_id, workspace_id, tab_id, endpoint=None):
+    """Read a new pane's terminal ID back when Herdr's create response omitted it."""
+    actual = herdr("pane", "get", pane_id, endpoint=endpoint).get("pane", {})
+    if (actual.get("pane_id"), actual.get("workspace_id"), actual.get("tab_id")) != (
+        pane_id,
+        workspace_id,
+        tab_id,
+    ):
+        raise CaptainError(
+            "Herdr returned an unexpected response for herdr pane get; "
+            "cannot verify the new pane's terminal identity."
+        )
+    return actual.get("terminal_id")

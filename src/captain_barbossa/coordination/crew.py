@@ -96,7 +96,7 @@ class Crew:
 
     @property
     def pane(self):
-        return Pane(self.record["agent"])
+        return Pane(self.record["agent"], self.record.get("herdr"))
 
     def current_state(self):
         """Read current evidence, independent of the wait consumer's event cursor."""
@@ -213,12 +213,13 @@ class Crew:
         )
 
     @classmethod
-    def tab_label(cls, current, tab_id):
-        """Build a tab label showing all active crew: 'Elizabeth' or 'Elizabeth +2'."""
+    def tab_label(cls, current, tab_id, endpoint=None):
         crew_in_tab = [
             crew.display_name
             for crew in cls.members(current)
-            if crew.record.get("tab") == tab_id and not crew.is_dismissed
+            if crew.record.get("tab") == tab_id
+            and (crew.record.get("herdr") or None) == (endpoint or None)
+            and not crew.is_dismissed
         ]
         if not crew_in_tab:
             return None

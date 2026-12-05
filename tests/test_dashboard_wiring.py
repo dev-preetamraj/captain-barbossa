@@ -46,7 +46,14 @@ class LaunchHarness(SessionCase):
         for module in (agents, launch):
             self.enterContext(patch.object(module, "executable", lambda name: f"/bin/{name}"))
         # This harness exists to test the dashboard pane, so opt in to [dashboard] enabled.
-        self.enterContext(patch.object(agents.config, "flag", lambda *names: True))
+        original_flag = agents.config.flag
+        self.enterContext(
+            patch.object(
+                agents.config,
+                "flag",
+                lambda *names: True if names == ("dashboard", "enabled") else original_flag(*names),
+            )
+        )
 
     def _herdr(self, *args, **kwargs):
         self.calls.append(args)

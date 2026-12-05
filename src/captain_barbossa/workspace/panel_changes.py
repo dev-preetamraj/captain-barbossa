@@ -1,0 +1,139 @@
+"""Tracked changes against HEAD for the side panel: bounded, hardened Git reads."""
+
+import os
+import re
+import selectors
+import subprocess
+import time
+from dataclasses import dataclass
+
+from ..foundation.processes import terminate_process_group
+from ..foundation.safe_read import git_command, git_environment, validate_git_config
+
+# One flag set for the counts, the file list and each file's diff, so they agree.
+DIFF = (
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--no-renames",
+    "--ignore-submodules=all",
+)
+LIST_LIMIT = 1024 * 1024
+DIFF_LIMIT = 512 * 1024
+_NUMSTAT = re.compile(r"(\d+|-)\t(\d+|-)\t(.*)", re.DOTALL)
+
+
+@dataclass(frozen=True)
+class FileChange:
+    status: str
+    path: str
+    added: int | None  # None for binary files
+    removed: int | None
+
+
+@dataclass(frozen=True)
+class Changes:
+    added: int
+    removed: int
+    count: int
+    files: tuple[FileChange, ...]  # empty when the list exceeded LIST_LIMIT
+
+
+def run(executable, root, args, timeout, limit):
+    """Git stdout capped at `limit` bytes; the process group is reaped either way."""
+    deadline = time.monotonic() + timeout
+    validate_git_config(root)
+    process = subprocess.Popen(
+        [*git_command(executable), "-C", str(root), *args],
+        env=git_environment(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    chunks, size = [], 0
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while size <= limit:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                if not selector.select(remaining):
+                    continue
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+        if size > limit:
+            terminate_process_group(process)
+        else:
+            process.wait(max(0.0, deadline - time.monotonic()))
+    except BaseException:
+        terminate_process_group(process)
+        raise
+    finally:
+        process.stdout.close()
+    if size <= limit and process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, args)
+    return b"".join(chunks)[:limit], size > limit
+
+
+def head_label(executable, root, timeout):
+    try:
+        label, cut = run(
+            executable, root, ("symbolic-ref", "--quiet", "--short", "HEAD"), timeout, 4096
+        )
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1:
+            raise
+        label, cut = run(executable, root, ("rev-parse", "--short", "HEAD"), timeout, 4096)
+    return "-" if cut else label.decode("utf-8", errors="replace").rstrip("\n")
+
+
+def _count(value):
+    return None if value == "-" else int(value)
+
+
+def parse(data):
+    """Pair `--raw` statuses with `--numstat` counts from one `-z` diff."""
+    statuses, stats, path_next = {}, {}, None
+    for token in data.decode("utf-8", errors="replace").split("\0"):
+        if path_next is not None:
+            statuses[token] = path_next
+            path_next = None
+        elif token.startswith(":"):
+            path_next = token.split(" ")[-1][:1] or "M"
+        elif match := _NUMSTAT.fullmatch(token):
+            stats[match[3]] = _count(match[1]), _count(match[2])
+    files = tuple(
+        FileChange(status, path, *stats.get(path, (None, None)))
+        for path, status in statuses.items()
+    )
+    return Changes(
+        sum(file.added or 0 for file in files),
+        sum(file.removed or 0 for file in files),
+        len(files),
+        files,
+    )
+
+
+def read(executable, root, timeout):
+    data, cut = run(
+        executable, root, (*DIFF, "--raw", "--numstat", "-z", "HEAD", "--"), timeout, LIST_LIMIT
+    )
+    if not cut:
+        return parse(data)
+    # Too many files to list: counts still come from the same diff.
+    text = run(executable, root, (*DIFF, "--shortstat", "HEAD", "--"), timeout, 4096)[0].decode()
+    counts = [re.search(rf"(\d+) {unit}", text) for unit in ("insertion", "deletion", "file")]
+    added, removed, count = (int(match[1]) if match else 0 for match in counts)
+    return Changes(added, removed, count, ())
+
+
+def diff(executable, root, path, timeout):
+    """One tracked file's unified diff against HEAD, cut at DIFF_LIMIT bytes."""
+    data, cut = run(executable, root, (*DIFF, "HEAD", "--", path), timeout, DIFF_LIMIT)
+    return data.decode("utf-8", errors="replace"), cut

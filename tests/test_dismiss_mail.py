@@ -347,6 +347,41 @@ class DismissCrewTests(SessionCase):
         graph = store.read_json(self.directory / "graph.json")
         self.assertIn("c-session-jack", [node["label"] for node in graph["nodes"]])
 
+    def test_dismissing_last_crew_on_dead_server_deletes_it_and_closes_kept_panel(self):
+        server = {"name": "cb-abc"}
+        self.meta["crew"] = {
+            "jack": {"name": "Jack", "agent": "c-session-jack", "pane": "w1:p2", "herdr": server},
+        }
+        store.write_json(self.directory / "session.json", self.meta)
+        store.write_json(
+            self.directory / "crew-server.json",
+            {"endpoint": server, "exited": True, "workspace": "w9", "generation": "g1"},
+        )
+        store.write_json(
+            self.directory / "captain.json",
+            {"generation": "g1", "panel": "w1:p9", "panel_terminal_id": "panel-term"},
+        )
+        calls = []
+
+        def herdr(*args, endpoint=None, **_):
+            calls.append((args, endpoint))
+            if args[:2] == ("pane", "close") and endpoint == server:
+                raise runtime.CaptainError("crew server socket: connection refused")
+            if args[:2] == ("status", "server"):
+                return {"running": False, "status": "not_running"}
+            if args[:2] == ("session", "delete"):
+                return {"deleted": True}
+            if args[:2] == ("pane", "get"):
+                return {"pane": {"pane_id": args[2], "terminal_id": "panel-term"}}
+            return {}
+
+        with patch.object(runtime, "herdr", side_effect=herdr):
+            agents.dismiss_crew(self.args("dismiss", "Jack"), self.pane, self.project)
+        roster = store.read_json(self.directory / "session.json")["crew"]
+        self.assertEqual(roster["jack"]["status"], "dismissed")
+        self.assertTrue(store.read_json(self.directory / "crew-server.json")["deleted"])
+        self.assertIn((("pane", "close", "w1:p9"), None), calls)
+
 
 def git(project, *args):
     return subprocess.run(
@@ -421,6 +456,82 @@ class DismissUnlandedTests(SessionCase):
         self.assertIn("--confirm-unlanded", str(caught.exception))
         self.assertNotEqual(
             store.read_json(self.current.meta_path)["crew"]["jack"].get("status"), "dismissed"
+        )
+
+    def test_dead_captain_workspace_does_not_skip_detached_pane_close(self):
+        self.report("Done.")
+        self.crew.record["herdr"] = "crew-server"
+        store.write_json(self.current.meta_path, self.current.meta)
+        args = cli.parser().parse_args(["--session", self.current.meta["id"], "dismiss", "Jack"])
+        with (
+            patch.object(sessions, "herdr", return_value={"workspaces": []}),
+            patch.object(agents.runtime, "herdr", return_value={}) as herdr,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            agents.dismiss_crew(args, {**self.pane, "workspace_id": "gone"}, self.project)
+        herdr.assert_any_call("pane", "close", "w1:p2", endpoint="crew-server")
+
+    def test_dead_captain_workspace_closes_viewer_and_persists_cleanup_evidence(self):
+        self.report("Done.")
+        self.crew.record.update(herdr="crew-server", lifetime_id="first")
+        store.write_json(self.current.meta_path, self.current.meta)
+        evidence = {
+            "lifetime": {"ok": True, "reason": "stopped"},
+            "history": {"state": "complete"},
+            "worktree": "removed",
+            "result_id": "result",
+            "server": {"ok": False, "reason": "stop failed"},
+        }
+        args = cli.parser().parse_args(["--session", self.current.meta["id"], "dismiss", "Jack"])
+        with (
+            patch.object(sessions, "herdr", return_value={"workspaces": []}),
+            patch.object(agents.runtime, "herdr", return_value={}) as herdr,
+            patch.object(Crew, "is_protocol", property(lambda _: True)),
+            patch.object(protocol, "relay"),
+            patch.object(agents.retirement, "retire", return_value=evidence),
+            patch.object(
+                agents.crew_server, "finish", side_effect=runtime.CaptainError("stop failed")
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            agents.dismiss_crew(args, {**self.pane, "workspace_id": "gone"}, self.project)
+        herdr.assert_any_call("pane", "close", "w1:p2", endpoint="crew-server")
+        record = store.read_json(self.current.meta_path)["crew"]["jack"]
+        self.assertEqual(record["cleanup"], evidence)
+        self.assertEqual(record["status"], "dismissed")
+
+    def test_viewer_on_a_server_retirement_deleted_is_not_closed_or_reported(self):
+        self.report("Done.")
+        server = {"name": "cb-abc"}
+        self.crew.record.update(herdr=server, lifetime_id="first")
+        store.write_json(self.current.meta_path, self.current.meta)
+        evidence = {"lifetime": {"ok": True, "reason": "stopped"}}
+
+        def retire(crew):
+            # The last crew's finish stops and deletes the server, taking its panes along.
+            store.write_json(
+                self.current.directory / "crew-server.json",
+                {"endpoint": server, "workspace": "w9", "exited": True, "deleted": True},
+            )
+            return evidence
+
+        args = cli.parser().parse_args(["--session", self.current.meta["id"], "dismiss", "Jack"])
+        with (
+            patch.object(
+                agents.runtime, "herdr", side_effect=runtime.CaptainError("connection refused")
+            ) as herdr,
+            patch.object(Crew, "is_protocol", property(lambda _: True)),
+            patch.object(protocol, "relay"),
+            patch.object(agents.retirement, "retire", side_effect=retire),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            agents.dismiss_crew(args, self.pane, self.project)
+        self.assertNotIn("viewer pane", errors.getvalue())
+        self.assertNotIn((("pane", "close", "w1:p2"),), [c[:1] for c in herdr.call_args_list])
+        self.assertEqual(
+            store.read_json(self.current.meta_path)["crew"]["jack"]["status"], "dismissed"
         )
 
     def test_a_reported_acknowledged_crew_dismisses_with_dirty_paths(self):

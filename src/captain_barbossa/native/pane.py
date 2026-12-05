@@ -235,7 +235,7 @@ def claude_picker_key(rows, label, focused):
     return "up" if wanted and wanted[0] < focused[0] else "down"
 
 
-def shell_ready_for_input(pane_id, timeout=SHELL_READY_TIMEOUT):
+def shell_ready_for_input(pane_id, timeout=SHELL_READY_TIMEOUT, *, endpoint=None):
     """Whether a brand-new shell pane shows no persistent yes/no question.
 
     Only reports: a shell startup question is left for a human, never answered or
@@ -245,7 +245,16 @@ def shell_ready_for_input(pane_id, timeout=SHELL_READY_TIMEOUT):
     deadline = time.monotonic() + timeout
     while True:
         try:
-            output = runtime.herdr("pane", "read", pane_id, "--lines", "5", raw=True, timeout=10)
+            output = runtime.herdr(
+                "pane",
+                "read",
+                pane_id,
+                "--lines",
+                "5",
+                raw=True,
+                timeout=10,
+                **({"endpoint": endpoint} if endpoint else {}),
+            )
         except HERDR_ERRORS:
             return True
         lines = [line.strip() for line in output.splitlines() if line.strip()]
@@ -259,8 +268,20 @@ def shell_ready_for_input(pane_id, timeout=SHELL_READY_TIMEOUT):
 class Pane:
     """One named native agent's terminal."""
 
-    def __init__(self, agent_name):
+    def __init__(self, agent_name, endpoint=None):
         self.agent_name = agent_name
+        self.endpoint = endpoint
+
+    def herdr(self, *args, **kwargs):
+        if self.endpoint:
+            kwargs["endpoint"] = self.endpoint
+        return runtime.herdr(*args, **kwargs)
+
+    @property
+    def read_command(self):
+        """The Herdr read a user can paste, on this agent's own server."""
+        route = runtime.endpoint_args(self.endpoint)
+        return " ".join(["herdr", *route, "agent", "read", self.agent_name])
 
     def lines(self, keep_status=False, keep_blank=False, source=None):
         """The non-blank tail of the crew's pane, as stripped lines, without the status bar.
@@ -271,13 +292,13 @@ class Pane:
         try:
             if source == "visible":
                 raise CaptainError("agent_not_idle")
-            output = runtime.herdr(
+            output = self.herdr(
                 "agent", "read", self.agent_name, "--lines", str(TAIL_LINES), raw=True, timeout=10
             )
         except CaptainError as exc:
             if not re.search(r"\bagent_not_idle\b", str(exc)):
                 raise
-            output = runtime.herdr(
+            output = self.herdr(
                 "agent",
                 "read",
                 self.agent_name,
@@ -359,7 +380,7 @@ class Pane:
 
     def _composer(self, provider=None):
         """Read the composer once, retaining styling for the suggestion verdict."""
-        output = runtime.herdr(
+        output = self.herdr(
             "agent",
             "read",
             self.agent_name,
@@ -451,20 +472,20 @@ class Pane:
 
     def agent_status(self):
         """Herdr's own view of the agent: idle, working, done, or blocked."""
-        agent = runtime.herdr("agent", "get", self.agent_name, timeout=5).get("agent", {})
+        agent = self.herdr("agent", "get", self.agent_name, timeout=5).get("agent", {})
         return agent.get("agent_status")
 
     def pane_record(self, pane_id):
         """Herdr's record of a pane, readable before its agent is registered by name.
 
         `agent` is absent while no native agent runs in it."""
-        return runtime.herdr("pane", "get", pane_id, timeout=5).get("pane", {})
+        return self.herdr("pane", "get", pane_id, timeout=5).get("pane", {})
 
     def screen(self, pane_id=None):
         """The visible screen's non-blank lines, by pane ID when known."""
         if not pane_id:
             return self.lines(keep_status=True, source="visible")
-        output = runtime.herdr(
+        output = self.herdr(
             "pane",
             "read",
             pane_id,
@@ -507,7 +528,7 @@ class Pane:
     def nudge(self, crew, text=None):
         """Ring an idle crew. A first ring may carry the mail body as a trusted prompt."""
         body = f"{text}\n{inbox_line(crew)}" if text else inbox_line(crew)
-        runtime.herdr(
+        self.herdr(
             "agent",
             "prompt",
             self.agent_name,
@@ -524,15 +545,13 @@ class Pane:
         deadline = time.monotonic() + timeout
         idle_polls = 0
         while time.monotonic() < deadline:
-            pane = runtime.herdr("pane", "get", pane_id, timeout=5).get("pane", {})
+            pane = self.herdr("pane", "get", pane_id, timeout=5).get("pane", {})
             if pane.get("agent") == provider:
                 status = pane.get("agent_status")
                 idle_polls = idle_polls + 1 if status == "idle" else 0
                 if status in ("done", "blocked") or idle_polls >= READY_POLLS:
-                    runtime.herdr("agent", "rename", pane_id, self.agent_name)
-                    actual_name = (
-                        runtime.herdr("agent", "get", pane_id).get("agent", {}).get("name")
-                    )
+                    self.herdr("agent", "rename", pane_id, self.agent_name)
+                    actual_name = self.herdr("agent", "get", pane_id).get("agent", {}).get("name")
                     if actual_name != self.agent_name:
                         raise CaptainError(
                             f"Agent rename failed for pane {pane_id}: "
@@ -625,7 +644,7 @@ class Pane:
         if not screen:
             raise CaptainError(
                 f"Claude Code did not open its /model picker. Read the pane before "
-                f"retrying: herdr agent read {self.agent_name}"
+                f"retrying: {self.read_command}"
             )
         if not claude_picker_focused(claude_picker_rows(screen)):
             # A picker that has just opened may still be painting its focus marker.
@@ -646,7 +665,7 @@ class Pane:
                 raise CaptainError(
                     f"Claude Code's picker is drawing no focused row, so none of them can be "
                     f"pressed. Read the pane and close the picker with esc: "
-                    f"herdr agent read {self.agent_name}"
+                    f"{self.read_command}"
                 )
             if focused[1] == label:
                 if not self.await_(
@@ -657,13 +676,13 @@ class Pane:
                     raise CaptainError(
                         f"Claude Code's picker offered no session-only switch on its "
                         f"'{label}' row, so it was never pressed. Read the pane and close "
-                        f"the picker with esc: herdr agent read {self.agent_name}"
+                        f"the picker with esc: {self.read_command}"
                     )
                 baseline = self.claude_session_count()
-                runtime.herdr("agent", "send-keys", self.agent_name, CLAUDE_PICKER_SESSION_KEY)
+                self.herdr("agent", "send-keys", self.agent_name, CLAUDE_PICKER_SESSION_KEY)
                 self.claude_confirm(label, timeout)
                 return baseline
-            runtime.herdr(
+            self.herdr(
                 "agent", "send-keys", self.agent_name, claude_picker_key(rows, label, focused)
             )
             moved = self.claude_picker_moved(focused)
@@ -671,13 +690,13 @@ class Pane:
                 raise CaptainError(
                     f"Claude Code's picker kept focus on its '{focused[1]}' row instead of "
                     f"moving towards '{label}', so nothing was pressed. Read the pane and "
-                    f"close the picker with esc: herdr agent read {self.agent_name}"
+                    f"close the picker with esc: {self.read_command}"
                 )
             rows, focused = moved, claude_picker_focused(moved)
         raise CaptainError(
             f"Claude Code's picker never focused a '{label}' row, stopping on "
             f"'{focused[1]}'. Nothing was pressed; read the pane and close the picker "
-            f"with esc: herdr agent read {self.agent_name}"
+            f"with esc: {self.read_command}"
         )
 
     def claude_confirm(self, label, timeout):
@@ -709,21 +728,21 @@ class Pane:
             raise CaptainError(
                 "Claude Code's confirm could not be read: no 'Yes, switch to' option is on "
                 "the pane, so nothing was confirmed. Read the pane and press esc to go back: "
-                f"herdr agent read {self.agent_name}"
+                f"{self.read_command}"
             )
         if option.group("name").casefold() != label:
             raise CaptainError(
                 f"Claude Code's confirm asks to switch to {option.group('name')}, not "
                 f"'{label}', so nothing was confirmed. Read the pane and press esc to go "
-                f"back: herdr agent read {self.agent_name}"
+                f"back: {self.read_command}"
             )
         if not option.group("mark"):
             raise CaptainError(
                 f"Claude Code's confirm has its Yes option unfocused, so nothing was "
                 f"confirmed. Read the pane and press esc to go back: "
-                f"herdr agent read {self.agent_name}"
+                f"{self.read_command}"
             )
-        runtime.herdr("agent", "send-keys", self.agent_name, "enter")
+        self.herdr("agent", "send-keys", self.agent_name, "enter")
 
     def claude_picker_moved(self, off):
         """The picker's rows once its focus has left the `off` row, or none on timeout."""
@@ -768,13 +787,13 @@ class Pane:
                 raise CaptainError(
                     f"Codex's /model picker has more rows off-screen ({scroll_marker}); "
                     f"{model} is not in the visible rows. Scroll the picker in Codex to "
-                    f"check for it: herdr agent read {self.agent_name}"
+                    f"check for it: {self.read_command}"
                 )
             raise CaptainError(
                 f"Codex did not list {model} in its /model picker. Read the pane and close "
-                f"the picker with esc: herdr agent read {self.agent_name}"
+                f"the picker with esc: {self.read_command}"
             )
-        runtime.herdr("agent", "send-keys", self.agent_name, digit)
+        self.herdr("agent", "send-keys", self.agent_name, digit)
         # Choosing a model opens a reasoning-level list; Enter keeps the highlighted default.
         if self.await_(effort, timeout):
-            runtime.herdr("agent", "send-keys", self.agent_name, "enter")
+            self.herdr("agent", "send-keys", self.agent_name, "enter")

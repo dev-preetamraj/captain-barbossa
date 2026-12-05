@@ -22,6 +22,9 @@ captain --agent codex
 
 The current tab becomes **Captain Barbossa** and the native CLI starts with captain instructions. Its input, login, and conversation remain native. An omitted agent follows `[captain] agent`; the shipped empty setting asks you to choose.
 
+Want to follow along from one tab? [Enable the side panel](captain.md#side-panel)
+before launching to see crew, reports, and changed files beside the captain.
+
 ## Recruit a reviewer
 
 Ask the captain:
@@ -36,7 +39,7 @@ The captain's instructions default delegated read-only work to background crew. 
 captain crew --background --agent codex --task "Review the current changes"
 ```
 
-The first available name is normally Jack. Background crew use Codex or pi and run one read-only turn. A direct `captain crew` command without `--background` or a background profile instead opens a foreground pane. Ask for a visible reviewer if you want one; writable assignments normally use a pane.
+The first available name is normally Jack. Background crew use Codex or pi and run one read-only turn. A direct `captain crew` command without `--background` or a background profile instead opens a foreground pane. Ask for a foreground reviewer if you want a native terminal; writable assignments normally use one.
 
 ## Wait and acknowledge
 

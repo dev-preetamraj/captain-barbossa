@@ -150,6 +150,49 @@ class CleanupEvidenceTests(SessionCase):
         self.assertFalse(self.verdict().ok)
         self.assertTrue(lifetime.pending(self.session.directory))
 
+    def test_dead_server_confirms_closure_only_after_writer_shutdown(self):
+        self.crew["herdr"] = "crew-server"
+        store.write_json(self.session.meta_path, self.session.meta)
+        lifetime.bind(self.session, self.ref, self.crew)
+        with lifetime.claim(self.session, self.ref):
+            pass
+        with (
+            patch.object(lifetime.runtime, "herdr", side_effect=CaptainError("connection refused")),
+            patch("captain_barbossa.foundation.crew_server.running", return_value=False) as running,
+            patch.object(lifetime.time, "monotonic", side_effect=[0, 100]),
+        ):
+            self.assertFalse(lifetime.close(self.session, self.ref).ok)
+            running.assert_not_called()
+        self.stopped()
+        with (
+            patch.object(lifetime.runtime, "herdr", side_effect=CaptainError("connection refused")),
+            patch("captain_barbossa.foundation.crew_server.running", return_value=False) as running,
+        ):
+            self.assertTrue(lifetime.close(self.session, self.ref).ok)
+            running.assert_called_once_with("crew-server")
+        self.assertEqual(lifetime.read(self.session, self.ref)["close_state"], "closed")
+
+    def test_unreachable_server_does_not_authorize_cleanup(self):
+        self.crew["herdr"] = "crew-server"
+        store.write_json(self.session.meta_path, self.session.meta)
+        lifetime.bind(self.session, self.ref, self.crew)
+        self.stopped()
+        for status in (
+            True,
+            CaptainError("unknown status"),
+            OSError("unreachable"),
+            subprocess.TimeoutExpired("herdr", 5),
+        ):
+            with (
+                self.subTest(status=status),
+                patch.object(
+                    lifetime.runtime, "herdr", side_effect=CaptainError("connection refused")
+                ),
+                patch("captain_barbossa.foundation.crew_server.running", side_effect=[status]),
+            ):
+                self.assertEqual(lifetime.close(self.session, self.ref).reason, "close-unconfirmed")
+                self.assertFalse(self.verdict().ok)
+
     def test_close_failure_revokes_but_never_proves_exit(self):
         lifetime.bind(self.session, self.ref, self.crew)
         self.stopped()

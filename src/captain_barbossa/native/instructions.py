@@ -204,6 +204,7 @@ Run, for writable or explicitly foreground crew:
     --model cheap|mid|strong|<model> [--verify TARGET] (needs --allow test)
 Keep crew prompts short: a few lines with goal, hard constraints, and expected report.
 Trust the crew; omit background paragraphs, step lists, and restated context.
+Pass --label '2–4 words' on crew and assign for the side panel.
 Name the files each crew owns. Give simultaneous writers disjoint files; serialize
 same-file work and wait for the current owner's report before reassigning a file.
 Declare --owns PATH and --allow ACTION when recruiting; read/search are implicit.

@@ -6,8 +6,10 @@
 Captain Barbossa launches a native agent CLI (Claude Code, Codex, pi, Grok) as a
 **captain** inside a [Herdr](https://herdr.dev) workspace. The captain recruits
 further native agents as **crew** in new Herdr panes or tabs, so a team of
-native agent sessions can work on the same project at once. There is no
-daemon, custom UI, or tmux layer: everything runs through Herdr, plus a small
+native agent sessions can work on the same project at once. The optional
+[side panel](docs/captain.md#side-panel) puts crew, background reports, and
+tracked diffs beside the captain without replacing the native CLIs. Captain uses
+Herdr rather than a separate coordination daemon or tmux layer, plus a small
 graph memory stored outside the repo and a curated repo scope committed with it.
 
 ![Captain coordinating crew in separate Herdr panes](docs/assets/captain-barbossa-demo.png)
@@ -375,8 +377,7 @@ captain focus Jack
 
 Names are case-insensitive; crew IDs and Herdr agent names also work.
 `focus` has no flags and never sends input or interrupts work. See
-[crew.md](docs/crew.md)
-for pane moves and name resolution.
+[Focusing crew](docs/crew.md#focusing-crew) for native panes and side panel views.
 
 ## Switching a running crew's model
 
@@ -652,7 +653,8 @@ Read the affected pane before retrying or approving anything.
 | `captain quiet --task TEXT [--diff worktree\|staged] [--write PATH] [--read DIR] [--model MODEL] [--timeout SECONDS]` | One headless model turn; repeat `--write` for multiple files |
 | `captain status [--all]` | Print a table of this session's crew |
 | `captain dashboard [--interval SECONDS] [--refresh-prices] [--once]` | Refresh a crew token-usage table, or print one frame |
-| `captain focus NAME` | Focus crew's pane and tab |
+| `captain panel` | Open a side panel in this pane |
+| `captain focus NAME` | Focus a foreground crew's tab or request its side panel view |
 | `captain session` | Print the current session id |
 | `captain --rename NAME [--if-unnamed]` | Name the current session (the captain titles unnamed ones) |
 | `captain --resume [NAME\|ID]` | List current-project sessions, or resume one from its project |

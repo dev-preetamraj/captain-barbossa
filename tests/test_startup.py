@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -148,6 +149,41 @@ class StartupTests(SessionCase):
         # A launcher that deleted itself made a failed startup unrecoverable; it now
         # survives, and dismiss_crew is what eventually unlinks crew-<id>.sh.
         self.assertTrue((self.directory / "crew-jack.sh").exists())
+
+    def test_recovery_commands_target_recorded_server(self):
+        endpoint = {"name": "crew server's name"}
+        server = {"endpoint": endpoint, "workspace": "hidden"}
+        args = self.args(
+            "crew", "jack", "--agent", "codex", "--task", "build", "--placement", "tab"
+        )
+
+        def api(*call, **kwargs):
+            self.assertEqual(kwargs.get("endpoint"), endpoint)
+            if call[:2] == ("pane", "run"):
+                raise runtime.CaptainError("agent_not_ready")
+            return {
+                "root_pane": {"pane_id": "w1:p2", "tab_id": "w1:t1", "terminal_id": "crew-terminal"}
+            }
+
+        with (
+            patch.object(agents.crew_server, "panel_launch", return_value=True),
+            patch.object(agents.crew_server, "recruitable", side_effect=[server, {}]) as route,
+            patch.object(runtime, "herdr", side_effect=api),
+            patch.object(agents, "executable", return_value="/bin/codex"),
+            patch.object(agents, "shell_ready_for_input", return_value=True),
+            patch.object(Pane, "startup_screen", return_value=None),
+            self.assertRaises(runtime.CaptainError) as raised,
+        ):
+            agents.create_crew(args, self.pane, self.project)
+        route.assert_called_once_with(self.directory)
+        saved = store.read_json(self.directory / "session.json")["crew"]["jack"]
+        self.assertEqual(saved["herdr"], endpoint)
+        self.assertEqual(saved["workspace"], "hidden")
+        prefix = f"herdr --session {shlex.quote(endpoint['name'])}"
+        message = str(raised.exception)
+        self.assertIn(f"{prefix} pane get w1:p2", message)
+        self.assertIn(f"{prefix} agent rename w1:p2 {saved['agent']}", message)
+        self.assertIn(f"{prefix} agent get {saved['agent']}", message)
 
     def test_startup_waits_for_the_expected_native_agent(self):
         states = [
