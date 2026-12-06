@@ -159,6 +159,7 @@ class CleanupEvidenceTests(SessionCase):
         with (
             patch.object(lifetime.runtime, "herdr", side_effect=CaptainError("connection refused")),
             patch("captain_barbossa.foundation.crew_server.running", return_value=False) as running,
+            patch.object(lifetime, "_carried", return_value=True),
             patch.object(lifetime.time, "monotonic", side_effect=[0, 100]),
         ):
             self.assertFalse(lifetime.close(self.session, self.ref).ok)
@@ -347,6 +348,7 @@ class CleanupEvidenceTests(SessionCase):
             patch.object(
                 lifetime.runtime, "herdr", side_effect=CaptainError("pane_not_found")
             ) as herdr,
+            patch.object(lifetime, "_carried", return_value=True),
             patch.object(lifetime.time, "monotonic", side_effect=[0, 100]),
         ):
             self.assertFalse(retirement.stop(self.session, self.ref).ok)

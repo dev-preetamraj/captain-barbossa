@@ -98,7 +98,7 @@ The captain itself is never denied. Denials are checked before assignment grants
 
 Run `captain plugin status [NAME]` to inspect expiry, negotiated versions, the last failure, configured allowance, and requested bytes. Run `captain plugin sync [NAME]` to refresh a mirror. Expired snapshots, invalid content, and whole-section budget omissions can explain missing context.
 
-A version mismatch skips an optional plugin or blocks launch for a required one. Upgrade the incompatible side, unregister it, or explicitly opt out for a new session with `--no-plugins`; retained crew denials still apply where recorded.
+A version mismatch skips an optional plugin or blocks launch for a required one. Upgrade the incompatible side, unregister it, or explicitly opt out for a new session with `--no-plugins`; retained crew denials still apply where recorded. A required plugin with no cached `hello` also blocks launch; run `captain plugin sync NAME`.
 
 ## Writing a plugin
 

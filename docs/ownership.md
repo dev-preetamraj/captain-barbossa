@@ -44,6 +44,8 @@ The native gate checks assignment-scoped grants and flags risky effects. Writers
 
 Claude uses auto permission mode with hooks. Supported pane-mode Codex declares hooks that the user must trust in Codex itself; older or untrusted versions retain native prompt and sandbox limitations. Protocol-mode Codex routes approvals through its managed owner. Pi uses a managed extension and fails closed on a missing hook, timeout, nonzero exit, or malformed output. Grok has no equivalent hook gate.
 
+Native edit tools treat filenames literally, including brackets in a path such as `app/[slug]/page.tsx`. For Git writes, list paths explicitly: `git add`, `git rm`, `git restore` (including `--staged`), `git checkout --`, and path-limited `git commit` flag wildcard and magic pathspecs as `flagged-loss` even when quoted.
+
 A denial is a resolved decision, not an invitation to type `y` into the pane. When a plugin forbids a crew command, that denial is checked before grants.
 
 ## When a call is denied: ask, then grant

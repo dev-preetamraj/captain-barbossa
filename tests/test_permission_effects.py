@@ -218,6 +218,42 @@ class DeletionTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.judge(command).code, "flagged-loss")
 
+    def test_git_writes_require_plain_pathspecs(self):
+        nested = self.root / "src" / "nested" / "clean.py"
+        nested.parent.mkdir()
+        nested.write_text("indexed\n")
+        subprocess.run(["git", "add", str(nested)], cwd=self.root, check=True)
+        nested.write_text("uncommitted\n")
+        owned = ("src/clean.py", "src/dirty.py", "src/new.py")
+        grant = {"owned": owned, "actions": ("edit", "commit")}
+        for verb in ("restore", "checkout", "rm", "add", "restore --staged", "commit -m 'fix *'"):
+            with self.subTest(verb=verb):
+                self.assertEqual(self.judge(f"git {verb} -- src/clean.py", **grant).code, "granted")
+            for pathspec in ("src/*.py", "src/*clean.py", ":(icase)src/clean.py", r"src/clean\.py"):
+                with self.subTest(verb=verb, pathspec=pathspec):
+                    result = self.judge(f"git {verb} -- {shlex.quote(pathspec)}", **grant)
+                    self.assertEqual(result.code, "flagged-loss")
+                    self.assertEqual(result.paths, ())
+
+    def test_brackets_in_native_edit_paths_are_literal(self):
+        name, sibling = "app/[slug]/page.tsx", "app/s/page.tsx"
+        for relative in (name, sibling):
+            path = self.root / relative
+            path.parent.mkdir(parents=True)
+            path.write_text("uncommitted\n")
+        root, path = str(self.root), str(self.root / name)
+
+        def native(tool, owned, **extra):
+            return decide(Request(tool, root, root, owned, ("edit",), paths=(path,), **extra))
+
+        for tool in ("Edit", "Write"):
+            with self.subTest(tool=tool):
+                self.assertEqual(native(tool, (sibling,), held=(path,)).code, "flagged-crew")
+                self.assertEqual(native(tool, (name,)).code, "granted")
+        result = native("Write", (name, sibling), claimed=(name,))
+        self.assertEqual(result.code, "flagged-loss")
+        self.assertEqual(result.paths, (path,))
+
     def test_files_this_assignment_created_may_be_deleted(self):
         created = (str(self.root / "src" / "new.py"),)
         self.assertEqual(self.judge("rm src/new.py", recoverable=created).code, "granted")

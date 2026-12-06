@@ -9,6 +9,7 @@ import io
 import os
 import signal
 import subprocess
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -162,6 +163,33 @@ class CloseSessionPanesTests(SessionCase):
         self.assertEqual(protocol.active_assignment(crew)["id"], assignment["id"])
         self.assertEqual(protocol.active_assignment(crew)["state"], "done")
         self.assertEqual(store.read_json(mail)["state"], "bounced")
+
+    def test_an_old_watcher_leaves_the_resumed_launchs_crew_alone(self):
+        self.captain_record()
+        calls = []
+        with patch.object(agents.runtime, "herdr", side_effect=lambda *a, **_: calls.append(a)):
+            launch.close_session_panes(self.current.meta["id"], self.project, "stale")
+        self.assertEqual(calls, [])
+        crew = store.read_json(self.current.meta_path)["crew"]
+        self.assertNotIn("status", crew["jack"])
+
+    def test_publishing_a_launch_waits_for_an_in_flight_cleanup(self):
+        self.captain_record()
+        done = threading.Event()
+        publisher = threading.Thread(
+            target=lambda: (
+                launch._publish_launch(self.current, {"generation": "new"}),
+                done.set(),
+            )
+        )
+        with sessions.crew_meta(self.current.directory):
+            publisher.start()
+            self.assertFalse(done.wait(0.3))
+        publisher.join(5)
+        self.assertTrue(done.is_set())
+        self.assertEqual(
+            store.read_json(self.current.directory / "captain.json"), {"generation": "new"}
+        )
 
     def await_marker(self, marker):
         deadline = time.monotonic() + 15

@@ -457,6 +457,11 @@ def binding():
     for name, entry in registered().items():
         hello = _read(directory(name) / "hello.json")
         if hello is None:
+            if entry.get("required") is True:
+                raise CaptainError(
+                    f"plugin {name} is required but has no cached hello; "
+                    f"run captain plugin sync {name}"
+                )
             continue
         found = negotiate(name, hello)
         denials += [list(rule) for rule in found.denials if list(rule) not in denials]
@@ -623,7 +628,8 @@ def add(name, command, required):
     if resolved is None:
         raise CaptainError(f"No executable at {command}.")
     resolved = str(Path(resolved).resolve())
-    found = negotiate(name, checked(invoke({"command": resolved}, request("hello", {}))))
+    hello = checked(invoke({"command": resolved}, request("hello", {})))
+    found = negotiate(name, hello)
     if found.mismatch:
         raise CaptainError(f"plugin {name} not added: {found.mismatch}")
     path = _settings_path()
@@ -637,6 +643,7 @@ def add(name, command, required):
     )
     joint = "" if not before else ("\n" if before.endswith("\n") else "\n\n")
     _rewrite(path, before + joint + block, expected)
+    write_json(private_dir(directory(name)) / "hello.json", hello)  # survives a failed first sync
     print(f"Added plugin {name} ({resolved}).")
     try:
         sync(name)

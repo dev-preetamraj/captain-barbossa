@@ -131,7 +131,10 @@ class StaleReservationsTests(SessionCase):
 
     def test_dead_workspace_releases_a_managed_writer_only_once_stopped(self):
         ref = self.managed()
-        with self.assertRaisesRegex(runtime.CaptainError, "cleanup-pending"):
+        with (
+            patch.object(lifetime, "_carried", return_value=True),
+            self.assertRaisesRegex(runtime.CaptainError, "cleanup-pending"),
+        ):
             self.dismiss_in_dead_workspace()
         self.assertEqual(
             store.read_json(self.old.meta_path)["crew"]["jack"]["status"], "cleanup_pending"
@@ -147,9 +150,18 @@ class StaleReservationsTests(SessionCase):
         self.assertEqual(store.read_json(self.old.meta_path)["crew"]["jack"]["status"], "dismissed")
         self.recruit()
 
+    def test_missing_receipt_and_group_release_paths_after_restart(self):
+        ref = self.managed()
+        with patch.object(lifetime, "_carried", return_value=False):
+            self.dismiss_in_dead_workspace()
+        self.assertEqual(lifetime.read(self.old, ref)["state"], "claimed")
+        self.assertEqual(store.read_json(self.old.meta_path)["crew"]["jack"]["status"], "dismissed")
+        self.recruit()
+
     def test_live_workspace_without_the_pane_requires_shutdown_proof(self):
         ref = self.managed()
         with (
+            patch.object(lifetime, "_carried", return_value=True),
             patch.object(sessions, "herdr", return_value={"workspaces": [{"workspace_id": "w1"}]}),
             patch.object(
                 lifetime.runtime, "herdr", side_effect=runtime.CaptainError("pane_not_found")
