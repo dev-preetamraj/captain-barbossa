@@ -316,7 +316,6 @@ class UnlandedWorkSurvivesExitTests(SessionCase):
         self.assertNotIn(".DS_Store", "; ".join(reasons))
 
     def test_a_failed_commit_query_is_unverifiable_not_unreachable(self):
-        assignment = {"paths": ["src"], "report": "landed deadbeef1"}
         failed = subprocess.CompletedProcess([], 128, "", "boom")
         real = protocol._git
 
@@ -324,15 +323,90 @@ class UnlandedWorkSurvivesExitTests(SessionCase):
             return failed if args[0] == "rev-parse" and "--verify" in args else real(project, *args)
 
         with patch.object(protocol, "_git", side_effect=fake):
-            reasons = protocol.unlanded(self.project, assignment)
-        text = "; ".join(reasons)
-        self.assertIn("[git-failed] cannot verify commit deadbeef1", text)
-        self.assertNotIn("unreachable-commit", text)
+            self.assertEqual(
+                self.report_reasons("Committed deadbeef1."),
+                ["[git-failed] cannot verify commit deadbeef1"],
+            )
 
-    def test_an_absent_commit_is_unreachable(self):
-        assignment = {"paths": ["src"], "report": "landed deadbeef1"}
-        reasons = protocol.unlanded(self.project, assignment)
-        self.assertIn("[unreachable-commit] deadbeef1", "; ".join(reasons))
+    def test_a_failed_query_is_unverifiable_even_without_commit_wording(self):
+        real = protocol._git
+        for failure in (None, subprocess.CompletedProcess([], 128, "", "boom")):
+
+            def fake(project, *args, failure=failure):
+                verify = args[0] == "rev-parse" and "--verify" in args
+                return failure if verify else real(project, *args)
+
+            with self.subTest(failure=failure), patch.object(protocol, "_git", side_effect=fake):
+                self.assertEqual(
+                    self.report_reasons("migration revision b0b7f458af1b"),
+                    ["[git-failed] cannot verify commit b0b7f458af1b"],
+                )
+
+    def test_commit_wording_must_directly_precede_the_id(self):
+        for report in (
+            "No commit requested; migration revision b0b7f458af1b",
+            "Applied migration b0b7f458af1b; not committed.",
+            "Not committed b0b7f458af1b",
+            "no commit: b0b7f458af1b",
+            "Not **committed**: b0b7f458af1b",
+            "Not a commit: b0b7f458af1b",
+            "No `commit` b0b7f458af1b",
+        ):
+            with self.subTest(report=report):
+                self.assertEqual(self.report_reasons(report), [])
+
+    def test_hyphen_joined_commit_ids_are_both_checked(self):
+        self.assertEqual(
+            self.report_reasons("Commits deadbeef1-cafeba12"),
+            ["[unreachable-commit] deadbeef1, cafeba12"],
+        )
+
+    def test_an_absent_claimed_commit_is_unreachable(self):
+        for report in (
+            "Committed deadbeef1.",
+            "Committed **deadbeef1**.",
+            "**Commit:** `deadbeef1`",
+            "Committed as deadbeef1.",
+            "SHA: DEADBEEF1",
+        ):
+            with self.subTest(report=report):
+                self.assertEqual(self.report_reasons(report), ["[unreachable-commit] deadbeef1"])
+
+    def test_unresolved_hex_ids_do_not_count_without_commit_wording_on_their_line(self):
+        report = (
+            "committed abc1234\n"
+            "b0b7f458af1b migration revision\n"
+            "Migration revision 3f9a1c7be204 (down 8d2e4b6f0a13)\n"
+            "content hash b0b7f458af1b\n"
+            "a1b2c3d4e5f6 -> b0b7f458af1b (head), add bills\n"
+            "b0b7f458af1b add bills\n"
+            "$ git log --oneline\n"
+            "deadbeef1 fix thing"
+        )
+        self.assertEqual(self.report_reasons(report), ["[unreachable-commit] abc1234"])
+
+    def test_uuid_parts_and_32_character_ids_do_not_count_even_on_commit_lines(self):
+        report = "Commit 550e8400-e29b-41d4-a716-446655440000; assignment " + "a1" * 16
+        self.assertEqual(self.report_reasons(report), [])
+
+    def test_multiple_claims_on_one_line_are_checked_even_if_seen_before(self):
+        report = "abc1234d migration revision\nCommit hashes: abc1234d, fedcba98"
+        self.assertEqual(self.report_reasons(report), ["[unreachable-commit] abc1234d, fedcba98"])
+
+    def test_a_resolvable_hash_in_a_log_row_is_checked_without_commit_wording(self):
+        tree = subprocess.check_output(["git", "write-tree"], text=True).strip()
+        git = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com"]
+        commit = subprocess.check_output([*git, "commit-tree", tree, "-m", "change"], text=True)
+        commit = commit.strip()
+        report = f"$ git log --oneline\n{commit} fix thing"
+        self.assertEqual(self.report_reasons(report), [f"[unreachable-commit] {commit}"])
+        subprocess.run(["git", "update-ref", "refs/heads/retained", commit], check=True)
+        self.assertEqual(self.report_reasons(report), [])
+
+    def report_reasons(self, report):
+        return protocol.unlanded(
+            self.project, {"paths": ["src"], "report": report}, ignore_uncommitted=True
+        )
 
     def crew(self):
         return Crew("jack", self.current.meta["crew"]["jack"], self.current)

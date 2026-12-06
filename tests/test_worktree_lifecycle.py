@@ -66,8 +66,9 @@ class WorktreeLifecycleTests(SessionCase):
             self.assertEqual(worktrees.git(self.project, "status"), b"ok")
         self.assertEqual(run.call_args.args[1], [*safe_read.git_command(safe_read.GIT), "status"])
         self.assertEqual(run.call_args.kwargs["env"], safe_read.git_environment())
-        for name in ("alternates", "http-alternates", "config.worktree"):
+        for name in ("alternates", "http-alternates"):
             self.assertTrue(safe_read.unsupported_git_metadata(Path(".git") / name))
+        self.assertFalse(safe_read.unsupported_git_metadata(Path(".git/config.worktree")))
         self.assertFalse(safe_read.unsupported_git_metadata(Path(".git/objects/pack/a.promisor")))
         self.assertTrue(safe_read.unsupported_git_metadata(Path(".git/commondir")))
         self.assertFalse(safe_read.unsupported_git_metadata(Path(".git/worktrees/crew/gitdir")))
@@ -192,6 +193,21 @@ class WorktreeLifecycleTests(SessionCase):
         results.discard(self.session, manifest["id"], "discard requested")
         with self.assertRaises(CaptainError):
             retirement.dispose(self.session, record["id"])
+
+    def test_collection_validates_the_linked_checkouts_worktree_config(self):
+        record = worktrees.create(self.session, self.reserve()["id"])
+        root = Path(record["execution_root"])
+        marker = root.parent / "filter-ran"
+        self.git("config", "extensions.worktreeConfig", "true")
+        (Path(record["worktree_git_dir"]) / "config.worktree").write_text(
+            f'[filter "x"]\nclean = "touch \'{marker}\'; cat"\n'
+        )
+        (root / ".gitattributes").write_text("file filter=x\n")
+        (root / "file").write_text("BASE\n")
+        worktrees.validate_repository(self.project)
+        with self.assertRaisesRegex(CaptainError, "unsupported section: filter"):
+            results.collect(self.session, record["id"], ["."])
+        self.assertFalse(marker.exists())
 
     def test_rejects_stale_record_and_forged_reciprocal_pointer(self):
         record = worktrees.create(self.session, self.reserve()["id"])

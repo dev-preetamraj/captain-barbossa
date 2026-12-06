@@ -71,11 +71,18 @@ HOOKS_NOT_LIVE = (
     "permission gate and Stop hook are off and the crew falls back to native prompts. "
     "The user must review and trust the hooks in the pane."
 )
-# A report's commit hashes: hex with a digit and a letter, so prose numbers stay out. Length 32
-# is skipped because every captain id is a uuid4 hex of exactly that length.
+# Hex needs a digit and a letter so prose numbers stay out; skip 32-character IDs and full UUIDs.
 COMMIT_TOKEN = re.compile(
-    r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])(?:[0-9a-f]{7,31}|[0-9a-f]{33,40})\b"
+    r"(?<!\w)(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])"
+    r"(?:[0-9a-f]{7,31}|[0-9a-f]{33,40})(?!\w)"
 )
+UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+# Wording claims only the id right after it; Markdown, punctuation, "as"/"hash" and earlier ids may sit between.
+COMMIT_CLAIM = re.compile(
+    r"\b(?:commits?|committed|sha(?:-?1)?)\b"
+    r"(?:[\s*_`:()\[\],.-]|\b(?:as|hash(?:es)?|ids?|and)\b|\b[0-9a-f]{7,40}\b)*$"
+)
+NEGATED = re.compile(r"\b(?:not|no)\s+(?:(?:an?|the)\s+)?[*_`]*$")
 QUESTION_INTERVAL = 300
 # Submissions of one mail a protocol crew's native may refuse before it bounces.
 RELAY_ATTEMPTS = 3
@@ -415,6 +422,18 @@ def _git(project, *args):
     return result
 
 
+def _report_commit_candidates(report):
+    tokens = {}
+    for line in report.splitlines():
+        line = UUID.sub(lambda m: " " * len(m.group()), line.lower())
+        for match in COMMIT_TOKEN.finditer(line):
+            claim = COMMIT_CLAIM.search(line[: match.start()])
+            claimed = bool(claim) and not NEGATED.search(line[: claim.start()])
+            token = match.group()
+            tokens[token] = claimed or tokens.get(token, False)
+    return tokens
+
+
 def unlanded(project, assignment, *, ignore_uncommitted=False):
     """Acknowledged reports may retain dirty paths, but still require verifiable commits."""
     # Paths outside the checkout are not Git's to vouch for; dismiss names them instead.
@@ -439,18 +458,20 @@ def unlanded(project, assignment, *, ignore_uncommitted=False):
         if changed and not ignore_uncommitted:
             reasons.append(f"[uncommitted] {', '.join(sorted(changed))}")
     missing, unverified = [], []
-    for token in dict.fromkeys(COMMIT_TOKEN.findall(assignment.get("report") or "")):
+    for token, claimed in _report_commit_candidates(assignment.get("report") or "").items():
         found = _git(project, "rev-parse", "--verify", "--quiet", f"{token}^{{commit}}")
         if found is None or found.returncode not in (0, 1):
             unverified.append(token)
-        elif found.returncode:
-            missing.append(token)
-        else:
-            refs = _git(project, "for-each-ref", "--count=1", "--contains", found.stdout.strip())
-            if refs is None or refs.returncode:
-                unverified.append(token)
-            elif not refs.stdout.strip():
+            continue
+        if found.returncode:
+            if claimed:
                 missing.append(token)
+            continue
+        refs = _git(project, "for-each-ref", "--count=1", "--contains", found.stdout.strip())
+        if refs is None or refs.returncode:
+            unverified.append(token)
+        elif not refs.stdout.strip():
+            missing.append(token)
     if unverified:
         reasons.append(f"[git-failed] cannot verify commit {', '.join(unverified)}")
     if missing:
