@@ -175,6 +175,8 @@ def validate_registration(record, *, deadline=None):
         or (admin / common_pointer).resolve() != common
     ):
         raise CaptainError("Worktree registration is not reciprocal.")
+    # Git run in the linked root also reads its own config.worktree.
+    safe_read.validate_git_config(root)
     _budget(deadline)
 
 

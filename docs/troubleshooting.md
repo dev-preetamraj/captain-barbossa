@@ -46,15 +46,20 @@ and indexed attributes) from selecting filter, diff or merge drivers. This also 
 on older Git versions without `GIT_ATTR_SOURCE`; binary detection remains automatic.
 
 Includes, other filter and custom diff/merge drivers, `diff.external`, arbitrary `core.worktree`,
-bare repositories and extensions other than SHA-1/SHA-256 object format are still
+bare repositories and extensions other than SHA-1/SHA-256 object format and
+`extensions.worktreeConfig` are still
 refused: they can execute commands, redirect reads or change storage semantics.
 When only the diff is refused or fails, the panel retains the branch and displays
 a short label such as `Git timed out`, `Git safety refusal` or `Git read failed`
 instead of change counts, never raw exception text. A project outside Git shows
 `No Git repository` in place of the branch and hides the changes section and totals.
 An unreadable branch shows `Branch unavailable`. Reading the branch does not run
-filter or diff drivers. Alternate object stores, extra `config.worktree` files and symlinked or
-special files in inspected Git metadata are also refused. Disabled hook, LFS cache,
+filter or diff drivers. With `extensions.worktreeConfig` enabled, the current checkout's
+`config.worktree` is validated by the same rules and copied into the private Git view,
+where its settings override the shared config. Other worktrees' config files are
+neither read nor applied. An isolated crew checkout's own `config.worktree` is checked
+the same way before result collection or cleanup runs Git there. Alternate object stores and symlinked or special files in
+inspected Git metadata are still refused. Disabled hook, LFS cache,
 submodule and rerere directories are not scanned.
 
 Linked checkouts work when their `.git` pointer has reciprocal registration under

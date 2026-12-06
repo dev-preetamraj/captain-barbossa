@@ -155,6 +155,13 @@ def walk_files(root, path, deadline, *, metadata=False):
                         and entry.name in ("hooks", "lfs", "modules", "rr-cache")
                     ):
                         continue
+                    # Worktree config is read separately, only for the selected checkout.
+                    if (
+                        metadata
+                        and entry.name == "config.worktree"
+                        and (current == path or current.parent == path / "worktrees")
+                    ):
+                        continue
                     try:
                         mode = entry.stat(follow_symlinks=False).st_mode
                     except FileNotFoundError:
@@ -184,11 +191,11 @@ def decode_text(data):
 
 
 def _git_location(root):
-    """Locate metadata without following arbitrary external gitdir pointers."""
+    """(parent, common gitdir, this checkout's gitdir), never following external pointers."""
     root = Path(root)
     with _open(root, Path(".git")) as fd:
         if stat.S_ISDIR(os.fstat(fd).st_mode):
-            return root, Path(".git")
+            return root, Path(".git"), Path(".git")
     data, cut = read_bytes(root, Path(".git"), limit=4096)
     pointer = decode_text(data).strip()
     if cut or not pointer.startswith("gitdir: "):
@@ -203,7 +210,8 @@ def _git_location(root):
         ):
             if (root / pointer[8:]).resolve(strict=True) != admin:
                 fail("unsupported-git", "submodule gitdir contains a symlink.")
-            return common.parent, admin.relative_to(common.parent)
+            gitdir = admin.relative_to(common.parent)
+            return common.parent, gitdir, gitdir
     common = admin.parent.parent
     if admin.parent.name != "worktrees" or common.name != ".git":
         fail("unsupported-git", "linked worktree is not registered in an ordinary repo.")
@@ -212,15 +220,41 @@ def _git_location(root):
         data, cut = read_bytes(parent, admin.relative_to(parent) / name, limit=4096)
         if cut or decode_text(data).strip() != expected:
             fail("unsupported-git", "linked worktree registration is not reciprocal.")
-    return parent, Path(".git")
+    return parent, Path(".git"), admin.relative_to(parent)
 
 
-def validate_git_config(root, *, metadata_only=False):
-    checkout = Path(root)
-    root, gitdir = _git_location(checkout)
+def _git_bool(data, key, value):
+    """The key's last value as Git parses it; only canonical spellings skip the Git run."""
+    if value is not None:
+        return value
+    result = subprocess.run(
+        [
+            *git_command(GIT),
+            "config",
+            "--null",
+            "--no-includes",
+            "--file",
+            "-",
+            "--type=bool",
+            "--get-all",
+            key,
+        ],
+        input=data,
+        capture_output=True,
+        cwd="/",
+        env=git_environment(),
+        timeout=TIMEOUT,
+    )
+    if result.returncode:
+        fail("unsupported-git", f"Invalid {key} boolean.")
+    return result.stdout.split(b"\0")[-2] == b"true"
+
+
+def _validate_config(root, gitdir, checkout, name, *, metadata_only=False):
     submodule = gitdir.parts[:2] == (".git", "modules")
     worktree_seen = False
-    data, cut = read_bytes(root, gitdir / "config", limit=1024 * 1024)
+    booleans = {"core.bare": False, "extensions.worktreeconfig": False}
+    data, cut = read_bytes(root, gitdir / name, limit=1024 * 1024)
     if cut:
         fail("unsupported-git", "Git config exceeds 1048576 bytes.")
     decode_text(data)
@@ -261,39 +295,56 @@ def validate_git_config(root, *, metadata_only=False):
             driver and not metadata_only and not disabled_lfs
         ):
             fail("unsupported-git", f"Git config contains an unsupported section: {section}.")
-        if (
-            key == "core.worktree"
-            or (key == "diff.external" and not metadata_only)
-            or (key == "core.bare" and value not in ("false", "no", "off", "0"))
-        ):
+        if key == "core.worktree" or (key == "diff.external" and not metadata_only):
             fail("unsupported-git", f"Git config contains an unsupported setting: {key}.")
-        if section == "extensions" and not (
+        if key in booleans:
+            # One noncanonical value means Git must validate all occurrences of this key.
+            if booleans[key] is not None:
+                booleans[key] = {"true": True, "false": False}.get(value)
+        elif section == "extensions" and not (
             key == "extensions.objectformat" and value in ("sha1", "sha256")
         ):
             fail("unsupported-git", f"Git config contains an unsupported extension: {key}.")
-    if submodule and not worktree_seen:
+    if _git_bool(data, "core.bare", booleans["core.bare"]):
+        fail("unsupported-git", "Git config contains an unsupported setting: core.bare.")
+    if submodule and name == "config" and not worktree_seen:
         fail("unsupported-git", "submodule config has no reciprocal core.worktree.")
-    return data
+    return data, _git_bool(data, "extensions.worktreeconfig", booleans["extensions.worktreeconfig"])
+
+
+def _git_configs(root, parent, common, admin, *, metadata_only=False):
+    config, enabled = _validate_config(parent, common, root, "config", metadata_only=metadata_only)
+    worktree = None
+    if enabled:
+        try:
+            worktree, _ = _validate_config(
+                parent, admin, root, "config.worktree", metadata_only=metadata_only
+            )
+        except FileNotFoundError:
+            pass
+    return config, worktree
+
+
+def validate_git_config(root, *, metadata_only=False):
+    root = Path(root)
+    config, _ = _git_configs(root, *_git_location(root), metadata_only=metadata_only)
+    return config
 
 
 @contextmanager
 def private_git(root, *, metadata_only=False):
     """Isolate executable metadata; object links retain a read-only swap race."""
     root = Path(root)
-    config = validate_git_config(root, metadata_only=metadata_only)
-    parent, common = _git_location(root)
-    admin = common
-    if parent != root and common == Path(".git"):
-        pointer, cut = read_bytes(root, Path(".git"), limit=4096)
-        if cut:
-            fail("unsupported-git", "invalid linked worktree pointer.")
-        admin = Path(os.path.abspath(root / decode_text(pointer).strip()[8:])).relative_to(parent)
+    parent, common, admin = _git_location(root)
+    config, worktree_config = _git_configs(root, parent, common, admin, metadata_only=metadata_only)
     head, cut = read_bytes(parent, admin / "HEAD", limit=4096)
     if cut:
         fail("unsupported-git", "Git HEAD exceeds 4096 bytes.")
     with tempfile.TemporaryDirectory(prefix="captain-git-") as directory:
         private = Path(directory)
         (private / "config").write_bytes(config)
+        if worktree_config is not None:
+            (private / "config.worktree").write_bytes(worktree_config)
         (private / "HEAD").write_bytes(head)
         (private / "info").mkdir()
         # Highest precedence, including over nested attributes and index fallbacks.
@@ -328,20 +379,20 @@ def private_git(root, *, metadata_only=False):
 def unsupported_git_metadata(path):
     return (
         path.name in ("commondir", "gitdir") and path.parts[:2] != (".git", "worktrees")
-    ) or path.name in ("config.worktree", "alternates", "http-alternates")
+    ) or path.name in ("alternates", "http-alternates")
 
 
 def git_metadata_and_executable(root, deadline):
     """Check Git metadata and executable ownership, but not repository config."""
     checkout = root
-    root, gitdir = _git_location(checkout)
+    root, gitdir, _ = _git_location(checkout)
     if gitdir != Path(".git"):
         validate_git_config(checkout, metadata_only=True)
     for path in walk_files(root, gitdir, deadline, metadata=True):
         if unsupported_git_metadata(path):
             fail(
                 "unsupported-git",
-                "alternate object stores and extra worktree config are unsupported.",
+                "alternate object stores and unregistered Git directories are unsupported.",
             )
     executable = GIT.resolve(strict=True)
     for item in (executable, *executable.parents):

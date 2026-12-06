@@ -471,6 +471,14 @@ point is bounced with a reason instead of being left queued, and the command
 names each bounced message.
 Once its report is acknowledged, the captain dismisses it without asking, with no uncommitted-work refusal.
 Git verification failures and unreachable reported commits still block dismissal.
+A hash that resolves to a commit is checked wherever it appears in the report:
+if no Git ref contains that commit, dismissal is blocked. An unresolved hash
+blocks dismissal only when `commit`, `committed`, or `SHA` directly precedes it
+on the same line (Markdown, punctuation, "as" or "hash" may sit between), never
+after "not" or "no" (an article or Markdown may sit between). Other unresolved
+content hashes and migration revisions are ignored, as are full UUIDs and
+32-character IDs anywhere in the report. If
+Git cannot answer for a hash, dismissal is blocked whatever the wording.
 The captain asks the user only before dismissing unreported crew.
 Dismissal is permanent, so commit only when the user explicitly requested it.
 Without an acknowledged report, uncommitted work can require `--confirm-unlanded`.
