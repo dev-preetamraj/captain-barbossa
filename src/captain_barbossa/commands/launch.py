@@ -16,7 +16,7 @@ from ..coordination.crew import Crew
 from ..foundation import config, crew_server, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, executable
 from ..foundation.sessions import crew_meta, read_session, session
-from ..foundation.store import private_dir, read_json, state_root, temp_root, write_json
+from ..foundation.store import lock, private_dir, read_json, state_root, temp_root, write_json
 from ..lifecycle import recovery, retirement
 from ..lifecycle.retention import prune_sessions
 from ..memory import add_memory
@@ -89,10 +89,18 @@ def _finish_panel(current, generation):
             print(f"captain: crew server cleanup pending: {exc}", file=sys.stderr)
 
 
+def _publish_launch(current, record):
+    """Same lock as close_session_panes, so an old exit watcher never sees a half-handover."""
+    with lock(current.directory / "crew.lock"):
+        write_json(current.directory / "captain.json", record)
+
+
 def close_session_panes(session_id, project, generation=None):
     """Close this session's recorded panes, keeping crew with unlanded work for the user."""
     current = read_session(project, session_id)
     with crew_meta(current.directory) as meta:
+        if generation is not None and not _launch_record(current, generation):
+            return  # a newer launch owns the roster now
         try:
             _close_crew_panes(current._replace(meta=meta), project)
         finally:
@@ -410,8 +418,8 @@ def launch(args, pane, project):
             except Exception as exc:  # a dashboard pane must never cost the captain its launch
                 print(f"captain: no dashboard pane: {exc}", file=sys.stderr)
         kept = _kept_panel(current, previous) if not panel else {}
-        write_json(
-            current.directory / "captain.json",
+        _publish_launch(
+            current,
             {
                 "provider": provider,
                 "pane": pane["pane_id"],
@@ -435,6 +443,6 @@ def launch(args, pane, project):
         if panel and previous:
             # The old panel stays open, so its record must stay where exit cleanup reads it.
             with contextlib.suppress(OSError):
-                write_json(current.directory / "captain.json", previous)
+                _publish_launch(current, previous)
         raise
     os.execvpe(binary, command, env)

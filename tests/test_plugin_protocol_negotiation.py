@@ -140,6 +140,23 @@ class ProtocolNegotiationTests(SessionCase):
         self.assertIn("example", str(caught.exception))
         self.assertIn("context", str(caught.exception))
 
+    def test_required_plugin_without_a_cached_hello_blocks_launch(self):
+        register(self.plugin, required=("example",))
+        with self.assertRaises(plugins.CaptainError) as caught:
+            plugins.binding()
+        self.assertIn("no cached hello", str(caught.exception))
+
+    def test_add_keeps_the_first_hello_when_the_first_sync_fails(self):
+        self.plugin.script(hello=hello(commands=[("example", "approve")]))
+        error = plugins.PluginError("sync_failed", "boom")
+        with (
+            patch.object(plugins, "sync", side_effect=error),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            plugins.add("example", str(self.plugin.path), required=True)
+        self.assertEqual(plugins.binding()["denials"], [["example", "approve"]])
+
     def test_launch_renegotiates_from_the_cached_hello_without_a_subprocess(self):
         register(self.plugin)
         plugins.sync("example")

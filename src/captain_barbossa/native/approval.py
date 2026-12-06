@@ -940,6 +940,8 @@ def _git(args):
             arg in ("-q", "--quiet", "-W", "--worktree") for arg in rest[:index]
         ):
             paths = tuple(rest[index + 1 :])
+            if _git_pathspec_pattern(paths):
+                return _Use("flagged-loss")
             return _Use(action="edit", writes=paths, overwrites=paths)
         return _Use("flagged-loss")
     if sub in ("rm", "mv"):
@@ -955,6 +957,11 @@ def _git(args):
     if sub == "commit":
         return _git_commit(rest)
     return _Use("unknown-command")
+
+
+def _git_pathspec_pattern(paths):
+    # Git pathspec wildcards can match across directory separators.
+    return any(path.startswith(":") or set(path) & (GLOB | {"\\"}) for path in paths)
 
 
 def _git_apply(args):
@@ -974,8 +981,10 @@ def _git_restore(args):
     options = {arg for arg in args[:split] if arg.startswith("-") and arg != "-"}
     if options - RESTORE_STAGED_FLAGS or not options & STAGED:
         return None
-    operands = [arg for arg in args[:split] if arg not in options] + args[split + 1 :]
-    return _Use(action="commit", writes=tuple(operands) or (".",))
+    paths = [arg for arg in args[:split] if arg not in options] + args[split + 1 :]
+    if _git_pathspec_pattern(paths):
+        return _Use("flagged-loss")
+    return _Use(action="commit", writes=tuple(paths) or (".",))
 
 
 def _git_move(sub, args):
@@ -991,6 +1000,8 @@ def _git_move(sub, args):
         else:
             paths.append(arg)
     if sub == "rm":
+        if _git_pathspec_pattern(paths):
+            return _Use("flagged-loss")
         return _Use(action="edit", deletes=tuple(paths)) if paths else _Use("unparsed")
     if len(paths) < 2:
         return _Use("unparsed")
@@ -1004,24 +1015,29 @@ def _gh(args):
 
 
 def _git_add(args):
-    if any(arg in ("-A", "--all", "-u", "--update") for arg in args):
-        return _Use(action="commit", writes=(".",))
-    paths = [arg for arg in args if arg != "--"]
-    if any(arg.startswith("-") for arg in paths):
+    split = args.index("--") if "--" in args else len(args)
+    options = {arg for arg in args[:split] if arg.startswith("-")}
+    if options - {"-A", "--all", "-u", "--update"}:
         return _Use("unknown-command")
-    # No pathspec stages nothing knowable, so it is treated as the whole tree.
-    return _Use(action="commit", writes=tuple(paths) or (".",))
+    paths = [arg for arg in args[:split] if arg not in options] + args[split + 1 :]
+    if _git_pathspec_pattern(paths):
+        return _Use("flagged-loss")
+    # With whole-tree flags or no explicit paths, require ownership of the whole tree.
+    return _Use(action="commit", writes=(".",) if options or not paths else tuple(paths))
 
 
 def _git_commit(args):
     paths, rest = [], list(args)
     while rest:
         arg = rest.pop(0)
+        if arg == "--":
+            paths.extend(rest)
+            break
         if arg in COMMIT_VALUE_FLAGS:
             if not rest:
                 return _Use("unparsed")
             rest.pop(0)
-        elif arg.startswith(("--message=", "--file=")) or arg in COMMIT_FLAGS or arg == "--":
+        elif arg.startswith(("--message=", "--file=")) or arg in COMMIT_FLAGS:
             continue
         elif arg == "--amend":
             return _Use("flagged-history")
@@ -1032,6 +1048,8 @@ def _git_commit(args):
             return _Use("unknown-command")
         else:
             paths.append(arg)
+    if _git_pathspec_pattern(paths):
+        return _Use("flagged-loss")
     # The index may hold other crew's hunks, so only an explicit owned pathspec is allowed.
     return _Use(action="commit", writes=tuple(paths) or (".",))
 
@@ -1278,10 +1296,15 @@ def _escape(request, path):
     return protected(posixpath.relpath(path, project).split("/"))
 
 
+def _targets(request, cwd, value):
+    """Native edit tools pass filenames, not shell words."""
+    return (value,) if request.tool in EDIT_TOOLS else _expand(cwd, value)
+
+
 def _refusal(request, cwd, writes):
     """outside-grant, or flagged-boundary when a refused target crosses the boundary."""
     for value in writes:
-        for match in _expand(cwd, value):
+        for match in _targets(request, cwd, value):
             if match is None:
                 continue
             path = _resolve(cwd, match)
@@ -1331,7 +1354,7 @@ def _judge_deletes(request, cwd, deletes, overwrites=()):
     claimed = [_resolve(project, item) for item in request.claimed]
     waiting = []
     for value, whole in (*((v, False) for v in deletes), *((v, True) for v in overwrites)):
-        for match in _expand(cwd, value):
+        for match in _targets(request, cwd, value):
             if match is None:
                 return "flagged-loss", ()
             path = _resolve(cwd, match)
@@ -1426,7 +1449,9 @@ def _copy_writes(cwd, use):
 
 
 def _owns(request, cwd, writes, recursive_copy=False):
-    targets = [match for path in writes if path != NULL_DEVICE for match in _expand(cwd, path)]
+    targets = [
+        match for path in writes if path != NULL_DEVICE for match in _targets(request, cwd, path)
+    ]
     if None in targets:
         return False
     # Existing trees can contain writable symlink descendants we cannot bound.

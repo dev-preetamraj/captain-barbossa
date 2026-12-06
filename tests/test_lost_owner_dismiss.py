@@ -133,8 +133,74 @@ class LostOwnerDismissTests(SessionCase):
         with absent:
             self.assertEqual(self.verdict(ref, "group").reason, "guard-reported-error")
         self.record(guard_error=False, group=None)
-        with absent:
+        with absent, patch.object(lifetime.runtime, "herdr", return_value={"pane": {}}):
             self.assertEqual(self.verdict(ref, "group").reason, "exit-unknown")
+
+    def test_missing_group_and_receipt_recover_only_after_terminal_and_process_absence(self):
+        self.crew["herdr"] = "crew-server"
+        store.write_json(self.session.meta_path, self.session.meta)
+        ref = self.prepare(["native"])
+        with lifetime.claim(self.session, ref):
+            pass
+        self.record(close_state="failed")
+        with (
+            patch.object(lifetime, "_carried", return_value=False),
+            patch.object(
+                lifetime.runtime, "herdr", side_effect=CaptainError("pane_not_found")
+            ) as herdr,
+        ):
+            verdict = retirement.stop(self.session, ref)
+        self.assertTrue(verdict.ok, verdict.reason)
+        self.assertEqual(lifetime.read(self.session, ref)["close_state"], "closed")
+        self.assertEqual(herdr.call_args.kwargs["endpoint"], "crew-server")
+        self.assertFalse(self.verdict(ref, "native").ok)
+        self.assertFalse(self.verdict(ref, "worktree").ok)
+
+    def test_a_replacement_terminal_on_the_recorded_pane_counts_as_the_old_one_absent(self):
+        ref = self.prepare(["native"])
+        lifetime.revoke(self.session, ref)
+        self.record(state="claimed", group=None)
+        pane = lifetime.read(self.session, ref)["pane"]
+        for live, ok in (({"terminal_id": pane["terminal_id"] + "-new"}, True), (pane, False)):
+            with (
+                self.subTest(live=live),
+                patch.object(lifetime, "_carried", return_value=False),
+                patch.object(lifetime.runtime, "herdr", return_value={"pane": live}),
+            ):
+                self.assertEqual(self.verdict(ref, "group").ok, ok)
+
+    def test_missing_group_recovery_retains_live_or_uncertain_evidence(self):
+        ref = self.prepare(["native"])
+        lifetime.revoke(self.session, ref)
+        self.record(state="claimed", group=None)
+        for carrier, terminal in (
+            (True, CaptainError("pane_not_found")),
+            (CaptainError("sweep failed"), CaptainError("pane_not_found")),
+            (False, {}),
+            (False, CaptainError("transport unavailable")),
+        ):
+            with (
+                self.subTest(carrier=carrier, terminal=terminal),
+                patch.object(
+                    lifetime,
+                    "_carried",
+                    side_effect=carrier if isinstance(carrier, Exception) else None,
+                    return_value=carrier,
+                ),
+                patch.object(
+                    lifetime.runtime,
+                    "herdr",
+                    side_effect=terminal if isinstance(terminal, Exception) else None,
+                    return_value=terminal,
+                ),
+            ):
+                self.assertFalse(self.verdict(ref, "group").ok)
+        with (
+            store.lock(lifetime._path(self.session, ref, ".owner")),
+            patch.object(lifetime, "_carried", return_value=False),
+            patch.object(lifetime.runtime, "herdr", side_effect=CaptainError("pane_not_found")),
+        ):
+            self.assertFalse(self.verdict(ref, "group").ok)
 
     def test_legacy_claim_without_group_releases_shared_scope_only_with_no_carrier(self):
         ref = self.prepare(["native"])

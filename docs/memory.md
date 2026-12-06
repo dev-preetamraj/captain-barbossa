@@ -206,12 +206,13 @@ stored labels, not the full text spilled into note files.
 Session directories accumulate as sessions end. `captain memory prune` (also
 run automatically, silently, and best-effort at every launch) removes
 directories where nothing has been touched for `--older-than` days (7 by
-default) and Herdr reports no live agent in their panes; when Herdr is
-unreachable, only directories twice that age are removed. Both the durable and
-the legacy temp root are pruned. A session that still holds unresolved work is
-kept at any age: an unfinished assignment or an unacknowledged outcome of a crew
-that is not dismissed, protocol state that cannot be read, unresolved artifacts,
-an unsettled managed lifetime, or native-history cleanup not recorded `complete`.
+default) and Herdr reports no live agent in their panes. Pruning is skipped
+if Herdr is unreachable or returns an invalid agent list. Both the durable
+and the legacy temp root are pruned. A session that still holds unresolved
+work is kept at any age:
+an unfinished assignment or an unacknowledged outcome of a crew that is not
+dismissed, protocol state that cannot be read, unresolved artifacts, an
+unsettled managed lifetime, or native-history cleanup not recorded `complete`.
 
 ### Crew native-history cleanup
 

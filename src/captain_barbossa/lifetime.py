@@ -862,6 +862,22 @@ def _observe(path):
 _NO_ESCAPE = {("subreaper", "none-surviving"), ("descendant-scan", "none-observed")}
 
 
+def _terminal_absent(record):
+    """A transport failure is not evidence that the bound terminal disappeared."""
+    pane = record.get("pane")
+    if not isinstance(pane, dict) or not pane.get("pane_id") or not pane.get("terminal_id"):
+        return False
+    try:
+        found = runtime.herdr("pane", "get", pane["pane_id"], timeout=5, endpoint=pane.get("herdr"))
+    except runtime.HERDR_ERRORS as exc:
+        return bool(re.search(r"\bpane_not_found\b", str(exc))) or bool(
+            pane.get("herdr") and crew_server.running(pane["herdr"]) is False
+        )
+    # A restarted Herdr can reuse the pane ID for a different terminal.
+    live = found.get("pane", {}).get("terminal_id")
+    return bool(live) and live != pane["terminal_id"]
+
+
 def _lost_owner(record, scope):
     """A claim whose owner flock is free: its owner died without a receipt.
 
@@ -871,16 +887,20 @@ def _lost_owner(record, scope):
     """
     if record.get("guard_error"):
         return Verdict(False, "guard-reported-error")
-    if "group" not in record and scope == "group":
-        # Claimed before groups were recorded. ponytail: a member that scrubbed its argv
-        # and environment evades this sweep; it ages out with those launches.
+    group = record.get("group")
+    if group is None and scope == "group":
+        # No group ID: claimed before groups were recorded, or a lost launch handshake that
+        # can never deliver a receipt. ponytail: a member that scrubbed its argv and
+        # environment evades the sweep; legacy launches age out.
         try:
             if _carried(record["incarnation_id"]):
                 return Verdict(False, "incarnation-process-alive")
+            if "group" not in record:
+                return Verdict(True, "owner-lost-no-carrier")
+            if _terminal_absent(record):
+                return Verdict(True, "owner-lost-terminal-absent")
         except (OSError, CaptainError, subprocess.SubprocessError):
             return Verdict(False, "exit-unknown")
-        return Verdict(True, "owner-lost-no-carrier")
-    group = record.get("group")
     if type(group) is not int or group <= 1:
         return Verdict(False, "exit-unknown")
     try:

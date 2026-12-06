@@ -142,21 +142,34 @@ class PruneTests(SessionCase):
         acquire.assert_called_once_with(resumed / "session.lock")
         self.assertTrue(resumed.is_dir())
 
-    def test_unreachable_herdr_only_prunes_beyond_twice_the_cutoff(self):
+    def test_unreachable_herdr_skips_pruning_at_any_age(self):
         young = self.make_session("a" * 32, 10)
-        old = self.make_session("b" * 32, 20)
+        old = self.make_session("b" * 32, 20, captain_pane="w1:p4", captain_terminal="term_idle")
         for failure in (
             CaptainError("herdr is not installed"),
             OSError("herdr socket is gone"),
             subprocess.TimeoutExpired("herdr", 10),
         ):
-            with self.subTest(failure=failure):
-                with patched_herdr(side_effect=failure):
-                    self.assertIsNone(retention.live_agents())
-        with patched_herdr(side_effect=CaptainError("herdr is not installed")):
-            removed = retention.prune_sessions(self.project, days=7)
-        self.assertEqual(removed, [old])
-        self.assertTrue(young.is_dir())
+            with self.subTest(failure=failure), patched_herdr(side_effect=failure):
+                self.assertEqual(retention.prune_sessions(self.project, days=7), [])
+                self.assertTrue(young.is_dir())
+                self.assertTrue(old.is_dir())
+
+    def test_malformed_herdr_agent_list_skips_pruning(self):
+        stale = self.make_session("a" * 32, 30)
+        for response in (
+            {},
+            {"agents": None},
+            {"agents": {}},
+            agent_list({}),
+            agent_list({"pane_id": "w1:p4"}),
+            agent_list({"terminal_id": "", "name": " "}),
+            agent_list({"terminal_id": "term_live"}, {"name": []}),
+            agent_list(None),
+        ):
+            with self.subTest(response=response), patched_herdr(return_value=response):
+                self.assertEqual(retention.prune_sessions(self.project), [])
+                self.assertTrue(stale.is_dir())
 
     def test_ignores_entries_that_are_not_session_directories(self):
         stray = self.sessions / "not-a-session"

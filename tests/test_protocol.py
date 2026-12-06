@@ -649,21 +649,43 @@ class ProtocolTests(SessionCase):
             with self.assertRaises(CaptainError):
                 self.command("done", report="forged")
 
-    def test_done_hands_over_unread_mail_in_the_refusal_itself(self):
-        """`done` pre-empts Stop delivery, so its refusal carries the body itself."""
+    def test_done_hands_over_unread_mail_before_refusing(self):
+        """`done` pre-empts Stop delivery, so it prints the body itself."""
         asked = self.command("ask", question="Which path?")
         # Mid-turn, so the busy crew holds the ring and the body has not landed.
         with patch.object(Pane, "nudge_block", return_value="agent not idle"):
             protocol.deliver(self.crew, "src", question_id=asked["question_id"])
-        with self.assertRaises(CaptainError) as refusal:
+        out = io.StringIO()
+        with (
+            contextlib.redirect_stderr(out),
+            self.assertRaisesRegex(CaptainError, "run done again"),
+        ):
             self.command("done", report="src/a.py changed; tests pass; nothing left")
-        self.assertIn("src", str(refusal.exception))
-        self.assertIn("Crew name: Jack.", str(refusal.exception))
-        self.assertNotIn("inbox", str(refusal.exception))
+        self.assertIn("src", out.getvalue())
+        self.assertIn("Crew name: Jack.", out.getvalue())
         # The refusal stamped the receipt, so the retry needs no manual read.
         self.assertEqual(protocol.unread(self.crew), [])
         self.command("done", report="src/a.py changed; tests pass; nothing left")
         self.assertEqual(self.saved()["state"], "done")
+
+    def test_done_prints_mail_before_a_receipt_mirror_failure(self):
+        with patch.object(Pane, "nudge_block", return_value="agent not idle"):
+            protocol.deliver(self.crew, "Please check the migration notes.")
+        out = io.StringIO()
+
+        def fail_mirror(*args):
+            self.assertEqual(protocol.unread(self.crew), [])
+            self.assertIn("Please check the migration notes.", out.getvalue())
+            flush.assert_called_once()
+            raise OSError("receipt mirror failed")
+
+        with (
+            contextlib.redirect_stderr(out),
+            patch.object(out, "flush", wraps=out.flush) as flush,
+            patch.object(protocol, "mirror", side_effect=fail_mirror),
+            self.assertRaisesRegex(OSError, "receipt mirror failed"),
+        ):
+            self.command("done", report="src/a.py changed; tests pass; nothing left")
 
     def test_wait_returns_the_acked_done_idle_instead_of_raising_on_the_next_pass(self):
         self.command("done", report="src/a.py changed; checks pass; nothing left")

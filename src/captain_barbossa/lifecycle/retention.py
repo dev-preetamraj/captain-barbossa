@@ -15,15 +15,27 @@ PRUNE_DAYS = 7
 
 
 def live_agents():
-    """Terminal IDs and agent names Herdr reports, or None when Herdr cannot be reached."""
+    """Terminal IDs and agent names Herdr reports, or None if liveness is unknown."""
     try:
-        agents = herdr("agent", "list", timeout=10).get("agents") or []
+        response = herdr("agent", "list", timeout=10)
     except HERDR_ERRORS:
         return None
-    return (
-        {agent.get("terminal_id") for agent in agents if agent.get("terminal_id")},
-        {agent.get("name") for agent in agents if agent.get("name")},
-    )
+    agents = response.get("agents") if isinstance(response, dict) else None
+    if not isinstance(agents, list):
+        return None
+    terminal_ids, names = set(), set()
+    for agent in agents:
+        if not isinstance(agent, dict):
+            return None
+        terminal_id, name = agent.get("terminal_id"), agent.get("name")
+        if terminal_id is None and name is None:
+            return None
+        for value, identities in ((terminal_id, terminal_ids), (name, names)):
+            if value is not None:
+                if not isinstance(value, str) or not value.strip():
+                    return None
+                identities.add(value)
+    return terminal_ids, names
 
 
 def session_terminal_id(directory):
@@ -104,30 +116,30 @@ def prune_sessions(project, days=PRUNE_DAYS, current=None):
     """Remove session directories older than `days` that hold no live Herdr agent and no
     unresolved work, in both the durable and the legacy temp root.
 
-    Herdr being unreachable makes liveness unknowable, so the cutoff doubles rather
-    than guessing. Returns the directories removed.
+    Skip pruning if Herdr does not provide valid liveness data. Returns the directories removed.
     """
     directories = [path for path in session_directories(project) if path.name != current]
     if not directories:
         return []
     agents = live_agents()
-    cutoff = time.time() - days * 86400 * (2 if agents is None else 1)
+    if agents is None:
+        return []
+    terminal_ids, names = agents
+    cutoff = time.time() - days * 86400
     removed = []
     for directory in directories:
-        if newest_mtime(directory) >= time.time() - days * 86400:
+        if newest_mtime(directory) >= cutoff:
             continue
         with lock(directory / "session.lock"):
             activity = newest_mtime(directory)
             if activity >= cutoff or unresolved(directory):
                 continue
-            if agents is not None:
-                terminal_ids, names = agents
-                prefix = crew_prefix(directory.name)
-                terminal_id = session_terminal_id(directory)
-                if (terminal_id and terminal_id in terminal_ids) or any(
-                    name.startswith(prefix) for name in names
-                ):
-                    continue
+            prefix = crew_prefix(directory.name)
+            terminal_id = session_terminal_id(directory)
+            if (terminal_id and terminal_id in terminal_ids) or any(
+                name.startswith(prefix) for name in names
+            ):
+                continue
             try:
                 if crew_server.record(directory):
                     # Crew left on it are only those unresolved() proved not_running.

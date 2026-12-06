@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -648,7 +649,7 @@ def done_summary(assignment):
 
 
 def deliver_before_done(crew):
-    """Hand over mail that arrived mid-turn, as the refusal itself, then refuse.
+    """Hand over mail that arrived mid-turn before refusing the report.
 
     Called outside the protocol lock, because the receipt takes it.
     """
@@ -667,13 +668,11 @@ def deliver_before_done(crew):
     # A body the ring already typed reached the crew; receipt it rather than re-serve it.
     landed = landed_bodies(crew)
     pending = [message for message in messages if message["id"] not in landed]
-    body = render(crew.session.directory, pending)
+    if pending:
+        print(render(crew.session.directory, pending), file=sys.stderr, flush=True)
     receipt(crew.session.directory, crew.crew_id, [message["id"] for message in messages])
-    if not pending:
-        return
-    raise CaptainError(
-        f"{body}\n\nThat mail arrived before this report. Act on it, then run done again."
-    )
+    if pending:
+        raise CaptainError("That mail arrived before this report. Act on it, then run done again.")
 
 
 def mail_dir(directory, crew_id):
