@@ -22,6 +22,7 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
   __init__.py     package version from installed metadata
   defaults.toml   every shipped default, read as package data by config
   foundation/     layer 0
+    checkout_identity.py canonical project discovery and immutable checkout bindings
     config.py       settings layering, typed lookup, range checks
     crew_server.py  owned headless Herdr server for panel crew: start, reuse, stop, panel close
     processes.py    bounded subprocess runs (process-group reaping), declared Makefile targets
@@ -47,6 +48,7 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     pi_history.py   crew-only pi session-boundary/identity extension and plugin denial gate
     usage.py        tokens and cost from native session files or protocol owner snapshots
   checkout/       layer 2
+    captain_worktrees.py project-owned captain checkout registry, creation and launch leases
     execution.py    crew execution roots and the active project (cwd guard)
     results.py      isolated result snapshots, preview, apply and discard
     worktrees.py    isolated crew checkout identity, creation and cleanup
@@ -73,7 +75,10 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     prompts.py      keyboard selectors for agent and placement choices
     text.py         text formatting shared by the dashboard, side panel and viewers
     viewer.py       in-panel native attach and wrapped background report views
+    worktree_launch.py verified captain-checkout workspace dispatch and generation re-entry
+    worktree_resume.py saved checkout resume and abandoned launch generation replacement
   lifecycle/      layer 4
+    captain_removal.py inactive and queued captain-checkout removal, idle workspace shutdown
     recovery.py     read-only memory, assignment and pending-delivery digest for `recover`
     retention.py    pruning old sessions with no live agent or unresolved work
     retirement.py   crew retirement (including owner shutdown), worktree disposal and artifact commands
@@ -233,6 +238,7 @@ Key facts:
 - The package is on PyPI as `captain-barbossa`. Every push to `main` must bump
   `version` in `pyproject.toml` (semver); users update with
   `captain update` (`uv tool upgrade captain-barbossa`), so an unbumped push is invisible.
+- Every version bump moves `CHANGELOG.md`'s Unreleased entries under a new `## [X.Y.Z] - YYYY-MM-DD` heading.
 - Run the full gate before pushing:
   `uv run --locked pre-commit run --all-files --hook-stage pre-push`.
 - Keep changes to the requested scope. Add a focused regression test for changed

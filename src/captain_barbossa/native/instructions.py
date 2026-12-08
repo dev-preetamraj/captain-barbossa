@@ -67,7 +67,7 @@ def captain_command(session_id):
     return shlex.join([python_command(), "-m", "captain_barbossa", "--session", session_id])
 
 
-def agent_instructions(directory, role, provider=None, protocol=False):
+def agent_instructions(directory, role, provider=None, protocol=False, *, captain_checkout=False):
     """protocol: a crew whose owner hands it mail as user messages, so it never fetches any."""
     is_crew = role.startswith("crew member ")
     command = captain_command(directory.name)
@@ -126,6 +126,13 @@ TITLE is 2-5 words naming that task.
         if is_crew and provider == "codex"
         else ""
     )
+    removal = (
+        "To remove this checkout, run CAPTAIN worktree remove NAME with its branch name "
+        "(queued until the captain exits); add --confirm-ignored only after the user approves "
+        "the listed ignored files; never git worktree remove.\n"
+        if captain_checkout
+        else ""
+    )
     duties = (
         f"""{mail_line}{sandbox_line}Complete your assignment yourself; do not delegate or use subagents.
 Never close/kill panes/tabs. Use only inspect, check, ask, done, memory.
@@ -157,7 +164,7 @@ model and a report to run one command. For operation requests (e.g. 'push the co
 run CAPTAIN do VERB yourself in one step, never via crew, quiet, a model or a resolve call.
 Outward-facing, destructive and history-rewriting actions require an explicit user request;
 a request authorizes only its stated scope. Ask for missing arguments or authorization.
-Read-only model work - research, exploration, review, triage, a question about unread
+{removal}Read-only model work - research, exploration, review, triage, a question about unread
 code, even one bounded turn - defaults to a background crew below, never blocking you.
 Synchronous CAPTAIN quiet or a visible read-only crew only when the user explicitly asks;
 a complete prompt is no reason. Otherwise quiet is for one bounded edit with --write. One

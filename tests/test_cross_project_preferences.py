@@ -168,7 +168,7 @@ class CrossProjectPreferenceTests(SessionCase):
                 with contextlib.redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(cli.main(["--session", self.current.meta["id"], "recover"]), 0)
                 digest = json.loads(output.getvalue())
-                self.assertEqual(list(digest), ["preferences", "unavailable"])
+                self.assertEqual(list(digest), ["preferences", "checkout", "unavailable"])
                 self.assertEqual(digest["preferences"], [["commits", "style", "conventional"]])
                 self.assertEqual(json.loads(self.launch_state()), digest)
 

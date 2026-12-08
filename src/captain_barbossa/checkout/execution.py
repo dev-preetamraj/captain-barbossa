@@ -3,8 +3,9 @@
 import os
 from pathlib import Path
 
+from ..foundation import checkout_identity
 from ..foundation.runtime import CaptainError
-from ..foundation.sessions import read_session
+from ..foundation.sessions import checkout_root, read_session
 from ..foundation.store import project_root
 from . import worktrees
 
@@ -13,7 +14,7 @@ def root(session, record, *, deadline=None):
     project = Path(session.meta["project"]).resolve()
     identifier = record.get("worktree_id")
     if not identifier:
-        return project
+        return checkout_identity.resolve(session.meta)
     registered = worktrees.read(session, identifier, deadline=deadline)
     for key in ("incarnation_id", "assignment_id"):
         if registered[key] != record.get(key):
@@ -39,7 +40,7 @@ def current(project, session_id=None, *, deadline=None):
     """Resolve only the launch-bound incarnation; never trust an environment path."""
     identifier = os.environ.get("CAPTAIN_WORKTREE_ID")
     if not identifier:
-        return Path(project).resolve()
+        return checkout_root(project, session_id)
     session = read_session(project, session_id or os.environ.get("CAPTAIN_SESSION"))
     crew_id = os.environ.get("CAPTAIN_CREW")
     record = session.meta.get("crew", {}).get(crew_id, {})

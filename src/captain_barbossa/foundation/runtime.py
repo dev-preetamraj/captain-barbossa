@@ -36,7 +36,7 @@ def executable(name):
 
 
 def endpoint_args(endpoint: dict | None) -> list[str]:
-    return ["--session", endpoint["name"]] if endpoint else []
+    return ["--session", endpoint["name"]] if endpoint and "name" in endpoint else []
 
 
 def herdr(
@@ -57,6 +57,8 @@ def herdr(
             for key, value in os.environ.items()
             if not key.startswith("HERDR_") or key == "HERDR_CONFIG_PATH"
         }
+        if endpoint.get("socket_path"):
+            environment["env"]["HERDR_SOCKET_PATH"] = endpoint["socket_path"]
     if interactive:
         if background:
             raise CaptainError("Interactive Herdr cannot run in the background.")

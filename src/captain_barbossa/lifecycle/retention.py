@@ -2,9 +2,11 @@
 
 import shutil
 import time
+from contextlib import nullcontext
+from pathlib import Path
 
 from .. import lifetime
-from ..checkout import results, worktrees
+from ..checkout import captain_worktrees, results, worktrees
 from ..foundation import crew_server
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, herdr
 from ..foundation.sessions import Session, crew_prefix, newest_mtime, session_directories
@@ -64,6 +66,8 @@ def unresolved(directory):
     try:
         path = directory / "session.json"
         meta = read_json(path) if path.exists() else {}
+        if captain_worktrees.referenced(meta, captain_worktrees.inventory(Path(meta["project"]))):
+            return True
         roster = meta.get("crew", {})
         current = Session(directory, meta)
         if any(
@@ -113,6 +117,13 @@ def unresolved(directory):
 
 
 def prune_sessions(project, days=PRUNE_DAYS, current=None):
+    registry = captain_worktrees.directory(project)
+    guard = lock(registry / "registry.lock") if registry.exists() else nullcontext()
+    with guard:
+        return _prune_sessions(project, days, current)
+
+
+def _prune_sessions(project, days, current):
     """Remove session directories older than `days` that hold no live Herdr agent and no
     unresolved work, in both the durable and the legacy temp root.
 

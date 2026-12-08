@@ -13,7 +13,7 @@ from .. import lifetime
 from ..checkout import execution, results, worktrees
 from ..coordination import background, background_state, protocol, protocol_owner
 from ..coordination.crew import Crew, CrewState
-from ..foundation import config, crew_server, processes, runtime
+from ..foundation import checkout_identity, config, crew_server, processes, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, check_text, executable
 from ..foundation.sessions import agent_name, crew_meta, is_durable, read_session, session
 from ..foundation.store import (
@@ -427,7 +427,9 @@ def dismiss_blocker(crew, assignment, project, confirmed=False, *, allow_unrepor
     reported = assignment["state"] == "done" and not unacked
     if confirmed or crew.record.get("worktree_id"):
         return
-    reasons = protocol.unlanded(project, assignment, ignore_uncommitted=reported)
+    reasons = protocol.unlanded(
+        execution.root(crew.session, crew.record), assignment, ignore_uncommitted=reported
+    )
     if reasons:
         raise CaptainError(
             f"{crew.display_name}'s owned work has not landed: {'; '.join(reasons)}. "
@@ -659,6 +661,12 @@ def relayout_crew(args, pane, project):
 
 
 def begin_recruitment(crew, project, args):
+    checkout = execution.root(crew.session, {})
+    if crew.record["checkout"] == "worktree" and checkout != Path(project).resolve():
+        raise CaptainError(
+            "[worktree-nested] Isolated crew is unavailable in a captain checkout; "
+            "use --checkout shared."
+        )
     if crew.record["checkout"] == "worktree" and not config.flag("crew", "isolation_enabled"):
         raise CaptainError(
             "[worktree-disabled] Crew isolation is disabled; use --checkout shared or "
@@ -682,7 +690,7 @@ def begin_recruitment(crew, project, args):
             write_json(crew.session.meta_path, crew.session.meta)
         else:
             assignment_id = None
-            crew.record["execution_root"] = str(Path(project).resolve())
+            crew.record["execution_root"] = str(checkout)
         return protocol.begin(
             crew,
             project,
@@ -778,13 +786,17 @@ def choose_checkout(args, project, directory, profile_source=None):
     checkout = explicit or config.text("crew", "checkout")
     if checkout not in ("auto", "shared", "worktree"):
         raise CaptainError("[crew] checkout must be auto, shared or worktree.")
-    git = Path(project) / ".git"
+    meta_path = directory / "session.json"
+    content = (
+        checkout_identity.resolve(read_json(meta_path)) if meta_path.exists() else Path(project)
+    )
+    git = content / ".git"
     if explicit:
         source = profile_source or "--checkout"
     else:
         where = config.source("crew", "checkout")
         source = f"[crew] checkout from {where}" if where else "[crew] checkout"
-    owns = protocol.owned_paths(project, args.owns or ())
+    owns = protocol.owned_paths(content, args.owns or ())
     if any(Path(path).is_absolute() for path in owns):
         if checkout == "worktree":
             raise CaptainError(
@@ -817,6 +829,11 @@ def choose_checkout(args, project, directory, profile_source=None):
         else:
             checkout, reason = "shared", "owns disjoint from active crew"
         source = f"{source} auto: {reason}"
+    if checkout == "worktree" and content != Path(project).resolve():
+        raise CaptainError(
+            "[worktree-nested] Isolated crew is unavailable in a captain checkout; "
+            "use --checkout shared."
+        )
     if checkout == "worktree" and (git.is_symlink() or not git.is_dir()):
         raise CaptainError(
             "[unsupported-checkout] Isolated crew currently requires an ordinary Git checkout; "

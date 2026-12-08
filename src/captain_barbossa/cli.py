@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from . import __version__
+from .checkout import captain_worktrees
 from .checkout.execution import active_project
 from .commands import do, inspection
 from .commands.agents import (
@@ -27,9 +28,10 @@ from .commands.update_check import upgrade
 from .coordination import events, protocol
 from .coordination.crew import Crew
 from .coordination.events import mail_context, receipt_for
-from .foundation import config
+from .foundation import checkout_identity, config
 from .foundation.runtime import HERDR_ERRORS, CaptainError, current_pane
 from .foundation.sessions import (
+    checkout_session,
     find_session,
     project_sessions,
     read_session,
@@ -37,12 +39,12 @@ from .foundation.sessions import (
     session_card,
 )
 from .foundation.store import project_root
-from .lifecycle import recovery
+from .lifecycle import captain_removal, recovery
 from .lifecycle.retention import PRUNE_DAYS
 from .lifecycle.retirement import artifact_command
 from .memory import REPO_RELATIONS, RULEBOOK_FILES, memory
 from .native.models import PROVIDERS, TIER_NAMES, models_for, tiers_for
-from .workspace import dashboard
+from .workspace import dashboard, worktree_launch, worktree_resume
 from .workspace.layout import HERDR_DIRECTIONS
 from .workspace.onboarding import bootstrap
 from .workspace.prompts import PLACEMENTS, pick_session
@@ -79,6 +81,13 @@ def parser(*, plan=False):
         help="reuse graph memory for this session",
     )
     root.add_argument("--prompt", help="initial captain prompt")
+    root.add_argument(
+        "--worktree", metavar="NAME", help="new captain checkout and branch in a new workspace"
+    )
+    root.add_argument("--base", metavar="REF", help="local base for --worktree (default: main)")
+    root.add_argument(
+        "--worktree-path", metavar="PATH", help="explicit new checkout folder outside the repo"
+    )
     sessions = root.add_mutually_exclusive_group()
     sessions.add_argument(
         "--resume",
@@ -133,9 +142,16 @@ def parser(*, plan=False):
         ("status", "mirror freshness, expiry and last failure as JSON"),
     ):
         plugin_actions.add_parser(action, help=text).add_argument("name", nargs="?")
-    worktree = commands.add_parser("worktree", help="retained isolated crew checkouts")
+    worktree = commands.add_parser(
+        "worktree", help="captain checkout list and isolated crew cleanup"
+    )
     worktree_actions = worktree.add_subparsers(dest="worktree_command", required=True)
     worktree_actions.add_parser("list")
+    remove = worktree_actions.add_parser("remove", help="remove a registered captain checkout")
+    remove.add_argument("name", help="captain checkout branch name or registry id")
+    remove.add_argument(
+        "--confirm-ignored", action="store_true", help="allow listed ignored content deletion"
+    )
     cleanup = worktree_actions.add_parser("cleanup")
     cleanup.add_argument("worktree_id")
     crew = commands.add_parser("crew", help="create a native crew after agent and pane/tab choices")
@@ -423,10 +439,29 @@ def print_session(args):
 
 
 def resume_target(args):
-    """Choose the session to resume and chdir to its project; None after only listing."""
+    """Choose a session and validate its saved checkout before changing cwd."""
     current = active_project()
     if args.resume:
-        row = find_session(current, args.resume)
+        try:
+            row = find_session(current, args.resume)
+        except CaptainError:
+            pending = next(
+                (
+                    record
+                    for record in captain_worktrees.inventory(current)
+                    if record["creator_session"] == args.resume
+                ),
+                None,
+            )
+            if pending is None:
+                raise
+            if pending["phase"] in ("removing", "removed") or pending.get("removal_request"):
+                raise CaptainError("Captain checkout is removed or pending removal.")
+            checkout = captain_worktrees.validate(pending, branch=False)
+            os.chdir(str(checkout))
+            args.session = pending["creator_session"]
+            args.pending_checkout = pending
+            return current
     else:
         rows = project_sessions(current)
         if not rows:
@@ -443,7 +478,8 @@ def resume_target(args):
         row = next(row for row in rows if row[2] == chosen)
     if not os.path.isdir(row[0]):
         raise CaptainError(f"Project {row[0]} of session {row[2]} is not a directory here.")
-    os.chdir(row[0])
+    saved = read_session(Path(row[0]), row[2])
+    os.chdir(str(checkout_identity.resolve(saved.meta)))
     args.session = row[2]
     return Path(row[0])
 
@@ -532,7 +568,16 @@ def is_launch_plan(argv):
         if "=" in option:
             continue
         if any(
-            name.startswith(option) for name in ("--agent", "--session", "--prompt", "--rename")
+            name.startswith(option)
+            for name in (
+                "--agent",
+                "--session",
+                "--prompt",
+                "--rename",
+                "--worktree",
+                "--base",
+                "--worktree-path",
+            )
         ):
             index += 1
         # Like argparse, --resume takes the next word as its target unless it is an option.
@@ -555,8 +600,43 @@ def main(argv=None):
     except LaunchPlanError as exc:
         print(json.dumps({"version": 1, "error": {"code": exc.code, "message": str(exc)}}))
         return 1
+    checkout_context = checkout_session.set(args.session)
     try:
         guard_crew(args)
+        if (args.base is not None or args.worktree_path is not None) and args.worktree is None:
+            raise LaunchPlanError(
+                "invalid-arguments", "--base and --worktree-path require --worktree."
+            )
+        if args.worktree is not None:
+            if (
+                args.command
+                or args.session
+                or args.resume is not None
+                or args.rename is not None
+                or args.if_unnamed
+                or os.environ.get("CAPTAIN_ROLE")
+                or os.environ.get(worktree_launch.MARKER)
+            ):
+                raise LaunchPlanError(
+                    "invalid-arguments",
+                    "--worktree starts a new captain; no subcommand, session or live captain.",
+                )
+            worktree_launch.start(args, active_project())
+            return 0
+        if os.environ.get(worktree_launch.MARKER):
+            if args.command or args.resume is not None or args.rename is not None:
+                raise CaptainError("A checkout launch marker is only valid for native launch.")
+            project = project_root()
+            try:
+                pane = current_pane()
+                worktree_launch.enter(args, pane, project, launch=launch)
+            except BaseException as exc:
+                if os.environ.get(worktree_launch.MARKER):
+                    worktree_launch.entry_failed(project, exc)
+                else:
+                    worktree_launch.failed(read_session(project, args.session), exc)
+                raise
+            return 0
         # LaunchPlanError so launch-plan reports these as its JSON error too.
         if args.if_unnamed and args.rename is None:
             raise LaunchPlanError("invalid-arguments", "--if-unnamed needs --rename.")
@@ -574,7 +654,24 @@ def main(argv=None):
             project = resume_target(args)
             if project is None:
                 return 0
-            launch(args, current_pane(), project)
+            saved = (
+                worktree_resume.restore(project, args.pending_checkout)
+                if getattr(args, "pending_checkout", None)
+                else read_session(project, args.session)
+            )
+            checkout_session.set(args.session)
+            previous_project = os.environ.get("CAPTAIN_PROJECT")
+            os.environ["CAPTAIN_PROJECT"] = str(project)
+            try:
+                if saved.meta.get("captain_checkout"):
+                    worktree_resume.resume(args, saved)
+                else:
+                    launch(args, current_pane(), project)
+            finally:
+                if previous_project is None:
+                    os.environ.pop("CAPTAIN_PROJECT", None)
+                else:
+                    os.environ["CAPTAIN_PROJECT"] = previous_project
             return 0
         if args.command is None:
             bootstrap(args)
@@ -584,11 +681,32 @@ def main(argv=None):
         if args.command == "session":
             print_session(args)
             return 0
+        if args.command == "worktree" and args.worktree_command == "list":
+            project = project_root()
+            crew = (
+                artifact_command(args, read_session(project, args.session)) if args.session else []
+            )
+            print(json.dumps({"captain": captain_worktrees.inventory(project), "crew": crew}))
+            return 0
+        if args.command == "worktree" and args.worktree_command == "remove":
+            project = project_root()
+            current = read_session(project, args.session) if args.session else None
+            print(
+                json.dumps(
+                    captain_removal.remove(
+                        project,
+                        args.name,
+                        confirm_ignored=args.confirm_ignored,
+                        current=current,
+                    )
+                )
+            )
+            return 0
         if args.command in ("result", "worktree"):
             print(json.dumps(artifact_command(args, read_session(active_project(), args.session))))
             return 0
         if args.command == "recover":
-            project = active_project()
+            project = project_root()
             current = read_session(project, args.session)
             digest = recovery.digest(current, project)
             if current.meta.get("plugins"):
@@ -703,4 +821,6 @@ def main(argv=None):
         return 1
     except KeyboardInterrupt:
         return 130
+    finally:
+        checkout_session.reset(checkout_context)
     return 0

@@ -1,10 +1,10 @@
 """A read-only captain recovery digest from existing memory and protocol readers."""
 
 from .. import lifetime, memory
-from ..checkout import results, worktrees
+from ..checkout import captain_worktrees, results, worktrees
 from ..coordination import protocol
 from ..coordination.crew import Crew
-from ..foundation import config
+from ..foundation import checkout_identity, config
 from ..foundation.runtime import CaptainError
 from ..foundation.sessions import session_name
 from ..foundation.store import read_json
@@ -27,17 +27,53 @@ def preferences():
         return f"unavailable: {exc}"
 
 
+def checkout_summary(current, project):
+    meta = current.meta
+    binding = meta.get("checkout")
+    if not isinstance(binding, dict):
+        binding = {"path": meta.get("project")}
+    result = {"path": binding.get("path"), "state": "unmanaged" if "checkout" in meta else "legacy"}
+    try:
+        identifier = meta.get("captain_checkout")
+        if identifier:
+            record = captain_worktrees.read(project, identifier)
+            result.update(
+                {
+                    key: record.get(key)
+                    for key in (
+                        "id",
+                        "phase",
+                        "branch",
+                        "generation",
+                        "workspace_id",
+                        "failure_reason",
+                        "removal_request",
+                        "removal_state",
+                        "removal_error",
+                        "removal_ignored",
+                    )
+                }
+            )
+            phase = record["phase"]
+            result["state"] = phase if phase in ("failed", "removing", "removed") else "retained"
+            result["retained"] = phase != "removed" or bool(record.get("removal_request"))
+        result["available"] = checkout_identity.resolve(meta).is_dir()
+    except (CaptainError, KeyError, OSError, TypeError, ValueError) as exc:
+        result["unavailable"] = str(exc)
+    return result
+
+
 def digest(current, project):
     """The preferences, then the session; any failed read leaves the preferences and why.
 
     Launch and `recover` share this guard, so unreadable state costs neither the launch
     nor a preference. First, so truncating the serialised digest never cuts one.
     """
-    found = preferences()
+    base = {"preferences": preferences(), "checkout": checkout_summary(current, project)}
     try:
-        return {"preferences": found, **session_digest(current, project)}
-    except (CaptainError, KeyError, TypeError) as exc:
-        return {"preferences": found, "unavailable": str(exc)}
+        return {**base, **session_digest(current, project)}
+    except (CaptainError, KeyError, OSError, TypeError) as exc:
+        return {**base, "unavailable": str(exc)}
 
 
 def session_digest(current, project):

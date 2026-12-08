@@ -86,8 +86,11 @@ enforces repo scope for crew. Only the captain reads session and project
 memory, which holds other crew's assignments.
 
 `$XDG_STATE_HOME` is honored in place of `~/.local/state` when set. Git
-repositories use the captain checkout root as project identity; other directories
-use the launch directory. Crew inherit their captain's
+repositories and their validated linked worktrees use the main checkout root as
+project identity, preserving its namespace hash; other directories use the launch
+directory. Repo memory and rulebook inputs follow the session's bound checkout,
+not main. Legacy sessions without a checkout binding keep their saved project root.
+Crew inherit their captain's
 project and session; only explicitly saved project facts carry into other sessions. Set
 `CAPTAIN_MEMORY_ROOT` before starting captain to redirect both roots at once
 (used for test isolation and custom retention); it must point outside the
@@ -156,10 +159,17 @@ captain memory path --scope project
 Captain launches, `--resume` and `--session` inject this recovery digest into the
 captain's system prompt automatically; run `captain recover` after compaction. The
 captain saves user requests, scope and decisions to session memory unasked, so a
-resumed captain knows them. The JSON digest holds user preferences first, then the
-session title, crew reports from done assignments, session, project and repo
-memory, active assignments and owned
-paths, pending questions, wait deliveries, queued crew mail, lifetimes, worktrees, and result artifacts. List sections and each non-user memory scope include at most 25 entries with full stored text; `omitted` counts remaining entries. User preferences are loaded separately in full.
+resumed captain knows them. The JSON digest starts with user preferences, then
+`checkout`: the recorded path, whether it is available, and any registration,
+launch failure, or removal evidence. If the checkout is gone, you can still read
+its session from the main checkout with `captain --session ID recover`.
+
+The digest also includes the session title, completed reports, session, project
+and repo memory, active assignments and owned paths, pending questions, wait
+deliveries, queued crew mail, lifetimes, crew worktrees, and result artifacts.
+List sections and each non-user memory scope include at most 25 entries with full
+stored text; `omitted` counts remaining entries. User preferences are loaded
+separately in full.
 Saved deliveries retain their IDs; queued notices have `delivery_id: null` until
 `wait` surfaces them. Recovery reads stored state only, without Herdr, native-event
 polling, acknowledgements or writes. Use `wait --all --json --timeout 0` for fresh
@@ -213,6 +223,11 @@ work is kept at any age:
 an unfinished assignment or an unacknowledged outcome of a crew that is not
 dismissed, protocol state that cannot be read, unresolved artifacts, an
 unsettled managed lifetime, or native-history cleanup not recorded `complete`.
+Retained captain checkout registrations and pending removal also pin their creator
+session and every session bound to their checkout. Unreadable registry evidence
+keeps sessions conservatively. Registry references are checked under the same lock
+used to reserve a new launch; removed checkouts without pending removal no longer
+pin otherwise eligible sessions.
 
 ### Crew native-history cleanup
 

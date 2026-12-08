@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ..coordination.background_state import FAILED
 from ..coordination.crew import CODEX_TITLE_PROMPT
-from ..foundation import config, runtime
+from ..foundation import checkout_identity, config, runtime
 from ..foundation.safe_read import TIMEOUT, git_metadata_and_executable, read_bytes
 from ..foundation.sessions import Session
 from ..foundation.store import read_json
@@ -156,7 +156,7 @@ def diff(session: Session, path: str, query_timeout=None, git_recheck=None):
     )
     git_recheck = config.number("panel", "git_recheck") if git_recheck is None else git_recheck
     meta = _json(session.meta_path) or _mapping(session.meta)
-    project = Path(str(meta.get("project") or "."))
+    project = checkout_identity.resolve(meta)
     root, executable = _checked(project, query_timeout, git_recheck)
     if executable is None:
         raise runtime.CaptainError("Git is unavailable for this checkout.")
@@ -278,7 +278,7 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
     now = time.time()
     meta = _json(session.meta_path) or _mapping(session.meta)
     directory = session.directory
-    project = Path(str(meta.get("project") or "."))
+    project = checkout_identity.resolve(meta)
     protocol = _json(directory / "protocol.json")
     active = _mapping(protocol.get("active"))
     assignments = _mapping(protocol.get("assignments"))

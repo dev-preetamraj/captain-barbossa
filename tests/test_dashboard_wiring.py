@@ -37,7 +37,7 @@ class LaunchHarness(SessionCase):
         self.splits = 0
         self.enterContext(patch.object(runtime, "herdr", self._herdr))
         self.enterContext(patch.object(launch, "check_for_update", lambda: None))
-        self.enterContext(patch.object(agents.instructions, "agent_instructions", lambda *a: "x"))
+        self.enterContext(patch.object(agents.instructions, "agent_instructions", return_value="x"))
         self.enterContext(patch.object(agents.sys.stdin, "isatty", lambda: True))
         self.execs = []
         self.enterContext(

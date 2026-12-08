@@ -77,10 +77,12 @@ its instructions ask for a 2-5 word title of the first task via
 never replaces a name, so your rename always wins; a session not titled yet,
 including one from before titles, shows `-` until its next launch titles it.
 `captain --resume` opens a searchable picker of this project's sessions (title, last
-activity, crew; no id) and resumes the choice from that project root, like
-`captain --session ID`; without a terminal it prints the plain list, or reports none.
+activity, crew; no id). Without a terminal it prints the plain list, or reports none.
 `captain --resume NAME|ID` skips the picker; a name shared by several sessions is
-an error, so use the id. Neither flag combines with a subcommand.
+an error, so use the ID. Resume starts in the saved checkout and refuses a missing
+or replaced one. For a Captain-managed worktree, use `--resume` to return to its
+workspace or recreate it if Herdr confirms it is gone. Rename and resume do not
+combine with a subcommand.
 
 ## Pane-free launch plans
 
@@ -96,7 +98,8 @@ credentials. The host applies these to its own environment. `--session ID`
 requires the exact existing pi session file recorded by the captain extension;
 unlike terminal restarts, it resumes that native chat or fails, never starts a
 fresh one. An omitted model on resume preserves pi's saved model. This does not
-make Herdr-backed crew recruitment pane-free.
+make Herdr-backed crew recruitment pane-free. `launch-plan` refuses managed
+captain checkouts; use `captain --resume` for those sessions.
 
 ## Starting a captain
 
@@ -131,6 +134,31 @@ See [settings.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/d
 for launch defaults and
 [troubleshooting.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/troubleshooting.md)
 for launch failures.
+
+## Starting a captain in a worktree
+
+From an interactive shell, not from a running captain:
+
+```sh
+captain --worktree feature/search --agent codex
+```
+
+This creates a new branch from local `main` and opens a separate Herdr workspace
+in its checkout. Use `--base REF` for another local base, or `--worktree-path PATH`
+for a new folder outside the main checkout. By default the folder is under the
+sibling `<repo>.worktrees/` directory. Uncommitted changes are not copied. The
+panel and shared crew use the new checkout, while project memory and the session
+namespace are shared with the main checkout.
+
+`captain worktree list` shows Captain-managed checkouts. To remove a clean one
+while keeping its branch, run `captain worktree remove NAME` from outside it.
+This also works if the checkout was created but the launch never entered its
+session. Removal refuses unsafe Git configuration or a `HEAD` that no local
+branch or tag contains. When the captain requests removal of its own checkout,
+removal is queued until it exits. `--confirm-ignored` authorizes deleting ignored
+files, not tracked changes or non-ignored untracked files. See the
+[captain guide](docs/captain.md#start-a-captain-in-a-new-worktree) for launch,
+resume, and removal safeguards.
 
 ## Recruiting crew
 
@@ -172,7 +200,8 @@ untracked files. Give simultaneous shared-checkout writers disjoint files and
 serialize edits to the same file. When `[crew] isolation_enabled = true`,
 `--checkout auto|shared|worktree` selects shared work or a detached Git worktree;
 `auto` isolates writable recruits with no owned paths or overlapping ownership.
-Isolated results include only owned paths. Review them with `captain result show`,
+If the captain is already in a linked worktree, use `--checkout shared` instead
+of isolating a recruit. Isolated results include only owned paths. Review them with `captain result show`,
 then use `result apply` to copy them into the captain checkout unstaged or
 `result discard --reason TEXT`; retained checkouts appear under `captain worktree`.
 
@@ -577,9 +606,10 @@ captain memory prune --older-than 30
 The default scope is session; project facts survive into future sessions. New
 sessions live in the durable state root, so a reopened session still holds its
 assignments and undelivered outcomes; one created by an older captain in OS temp
-storage is opened where it is. The durable project namespace is keyed by the captain
-checkout. Crew share that session/project memory. Repo
-facts are shared with the team through version control, so the code fixes their
+storage is opened where it is. The main checkout and its validated linked
+worktrees share one project namespace. Crew share their captain's session and
+project memory. Repo facts come from the bound checkout and are shared with the
+team through version control, so the code fixes their
 shape: an explicit `--scope repo` only, a relation from the closed set
 `decided|method|convention`, a required `--because` rationale, deterministic
 sorted bytes that re-add as a no-op, and `--supersede` to change one rather than
@@ -638,7 +668,7 @@ Read the affected pane before retrying or approving anything.
 | `captain interrupt NAME [--reason TEXT]` | Stop a crew's current turn; cancels a background run |
 | `captain wait NAME [--timeout SECONDS] [--json] [--ack DELIVERY_ID]` | Read and acknowledge a crew notification |
 | `captain wait --all [--timeout SECONDS] [--json]` | Read all crew's pending deliveries; acknowledge per name/ID |
-| `captain recover` | JSON recovery digest (user preferences, title, reports, memory, assignments) with explicit omission counts; no acknowledgements. Launch, `--resume` and `--session` already inject it; use after compaction |
+| `captain recover` | Read-only JSON recovery digest with preferences, checkout and removal status, reports, memory, assignments, and omission counts; use after compaction |
 | `captain model NAME cheap\|mid\|strong\|<model>` | Switch a running crew's model |
 | `captain models [--agent claude\|codex\|pi\|grok]` | List model IDs, aliases, and tier resolutions |
 | `captain tell NAME MESSAGE [--assignment ID]` | Append a follow-up to an active assignment |
@@ -657,7 +687,7 @@ Read the affected pane before retrying or approving anything.
 | `captain focus NAME` | Focus a foreground crew's tab or request its side panel view |
 | `captain session` | Print the current session id |
 | `captain --rename NAME [--if-unnamed]` | Name the current session (the captain titles unnamed ones) |
-| `captain --resume [NAME\|ID]` | List current-project sessions, or resume one from its project |
+| `captain --resume [NAME\|ID]` | Pick or list project sessions, or resume one in its saved checkout |
 | `captain update` | Upgrade the installed tool |
 | `captain init [--global]` | Write a commented `.captain/settings.toml` template |
 | `captain relayout` | Repack auto-placed crew into the configured tab shapes |
@@ -665,8 +695,10 @@ Read the affected pane before retrying or approving anything.
 | `captain result collect WORKTREE_ID` | Snapshot an isolated crew's owned paths |
 | `captain result show\|apply RESULT_ID` | Review or apply an isolated result unstaged |
 | `captain result discard RESULT_ID --reason TEXT` | Explicitly discard an isolated result |
-| `captain worktree list` | List retained isolated checkouts |
-| `captain worktree cleanup WORKTREE_ID` | Clean up a retained isolated checkout |
+| `captain --worktree NAME [--base REF] [--worktree-path PATH]` | Create a new captain branch, checkout, and workspace |
+| `captain worktree list` | List project captain and selected-session crew checkouts in separate JSON arrays |
+| `captain worktree cleanup WORKTREE_ID` | Clean up a retained isolated crew checkout |
+| `captain worktree remove NAME [--confirm-ignored]` | Remove a registered captain checkout or queue self-removal at exit; keep the branch |
 | `captain memory add SUBJECT RELATION TARGET [--scope session\|project\|repo\|user] [--because WHY] [--supersede]` | Save a memory relationship |
 | `captain memory forget SUBJECT RELATION --scope user` | Drop a cross-project preference |
 | `captain memory init [--from PATH] [--apply]` | Seed repo memory from the project rulebook |

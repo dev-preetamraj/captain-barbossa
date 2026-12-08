@@ -15,6 +15,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import checkout_identity
 from .runtime import CaptainError
 
 
@@ -23,11 +24,17 @@ def project_root():
     adds the check that the cwd belongs to it."""
     if os.environ.get("CAPTAIN_PROJECT"):
         return Path(os.environ["CAPTAIN_PROJECT"]).resolve()
-    cwd = Path.cwd().resolve()
-    for directory in (cwd, *cwd.parents):
-        if (directory / ".git").exists():
-            return directory
-    return cwd
+    checkout = checkout_identity.enclosing()
+    project = checkout_identity.canonical(checkout)
+    if checkout != project:
+        for root in (state_root(), temp_root()):
+            namespace = read_storage(root, checkout)
+            if namespace.exists() and any(namespace.iterdir()):
+                raise CaptainError(
+                    f"Existing worktree-local captain state at {namespace}; "
+                    "resolve it explicitly before using the canonical project namespace."
+                )
+    return project
 
 
 def private_dir(path):

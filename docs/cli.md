@@ -25,17 +25,24 @@ Global flags precede the subcommand. Captain-only operations remain unavailable 
 | Command or option | Purpose |
 | --- | --- |
 | `captain [--agent claude\|codex\|pi\|grok] [--prompt TEXT] [--session ID] [--no-dashboard] [--no-plugins]` | Start a terminal captain |
+| `--worktree NAME` | Create a new branch and checkout and start a captain in its own Herdr workspace |
+| `--base REF` | Local base for `--worktree`; defaults to local `main` |
+| `--worktree-path PATH` | New folder for `--worktree`, outside the main checkout |
 | `--session ID` | Select session state for a launch or command |
 | `--rename NAME [--if-unnamed]` | Name the selected session, optionally only if unnamed |
-| `--resume [NAME_OR_ID]` | Pick, list, or resume a project session; no subcommand |
+| `--resume [NAME_OR_ID]` | Pick or list project sessions, or resume one in its saved checkout; no subcommand |
 | `--version` | Print installed version |
 | `session` | Print current session ID |
-| `recover` | Read the stored recovery digest without polling or acknowledging |
-| `launch-plan --agent pi [--model MODEL] [--effort LEVEL] [--session ID]` | Print a pane-free pi RPC launch plan; new sessions need a model choice |
+| `recover` | Read the stored JSON digest, including checkout and removal status, without polling or acknowledging |
+| `launch-plan --agent pi [--model MODEL] [--effort LEVEL] [--session ID]` | Print a pane-free pi RPC launch plan; new sessions need a model choice. For managed captain checkouts, use `--resume` instead |
 | `init [--global]` | Create a project or home settings template without overwriting |
 | `update` | Upgrade the uv tool; refuses while protocol owners run |
 
 Omitted terminal agent/model choices use `[captain]` settings. An empty agent setting prompts; an empty model keeps the native default. `--no-plugins` disables launch plugin context and crew denials; `--no-dashboard` skips an enabled dashboard.
+
+`--worktree` starts a new session from an interactive shell. It cannot be combined
+with a subcommand, `--session`, `--resume`, or `--rename`. See the
+[captain worktree guide](captain.md#start-a-captain-in-a-new-worktree).
 
 ### Deterministic work
 
@@ -104,8 +111,14 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 | `result show RESULT_ID` | Review an isolated result |
 | `result apply RESULT_ID` | Apply owned-path results unstaged |
 | `result discard RESULT_ID --reason TEXT` | Discard a result with an explicit reason |
-| `worktree list` | List retained isolated checkouts |
-| `worktree cleanup WORKTREE_ID` | Clean up a retained checkout subject to safety checks |
+| `worktree list` | Read-only JSON: `captain` lists project registrations; `crew` lists checkouts for the selected session or is empty without one |
+| `worktree cleanup WORKTREE_ID` | Clean up a retained isolated crew checkout subject to safety checks |
+| `worktree remove NAME [--confirm-ignored]` | Remove a registered captain checkout by branch or ID, or queue self-removal at exit; keep the branch |
+
+Removal can also handle a registered checkout whose launch never entered its
+session. It still refuses unsafe Git configuration and a `HEAD` not reachable
+from a local branch or tag. `--confirm-ignored` authorizes deletion of ignored
+files only. See [removal safeguards](captain.md#remove-a-captain-checkout).
 
 `--confirm-unlanded` records the user's acceptance of Git-reported unlanded work. `--force` is for explicitly authorized dismissal without a report: it skips report, acknowledgement, and unlanded checks, not managed shutdown or isolated-result safety.
 

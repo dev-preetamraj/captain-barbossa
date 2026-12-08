@@ -194,12 +194,13 @@ def project_assignments(project, state, directory):
 def held_by_other(project, state, directory, assignment_id, root, paths):
     """Whether another unfinished assignment owns any of paths (the flagged-crew test)."""
     return any(
-        overlaps(a, b)
+        overlaps(
+            (Path(root) / a).resolve(), (Path(other.get("execution_root", project)) / b).resolve()
+        )
         for other in project_assignments(project, state, directory)
         if other["id"] != assignment_id and other["state"] != "done"
         for a in paths
         for b in other["paths"]
-        if Path(a).is_absolute() or Path(other.get("execution_root", project)).resolve() == root
     )
 
 
@@ -320,12 +321,12 @@ def begin(
             raise CaptainError("[verify-needs-test] --verify runs a target; grant --allow test.")
         for other in project_assignments(project, state, crew.session.directory):
             if other["state"] != "done" and any(
-                overlaps(a, b)
+                overlaps(
+                    (execution_root / a).resolve(),
+                    (Path(other.get("execution_root", project)) / b).resolve(),
+                )
                 for a in paths
                 for b in other["paths"]
-                # Absolute paths are the same file from every execution root.
-                if Path(a).is_absolute()
-                or Path(other.get("execution_root", project)).resolve() == execution_root
             ):
                 raise CaptainError(
                     f"[owned-path-conflict] Owned paths overlap active assignment {other['id']}."
@@ -598,14 +599,21 @@ def verified(crew, assignment_id):
     ):
         return None
     target = assignment["verify"]
-    root = str(Path(assignment["execution_root"]).resolve())
+    try:
+        checkout = str(
+            root(crew.session, crew.record)
+            if "checkout" in crew.session.meta
+            else Path(assignment["execution_root"]).resolve()
+        )
+    except (CaptainError, OSError) as exc:
+        return {"target": target, "exit": None, "seconds": 0, "output": None, "refused": str(exc)}
     # The judged argv is the argv run; begin's target check rules out an option.
     command = ["make", target]
     gate = decide(
         Request(
             "Bash",
-            root,
-            root,
+            checkout,
+            checkout,
             tuple(assignment["paths"]),
             tuple(assignment["actions"]),
             command=shlex.join(command),
@@ -614,7 +622,7 @@ def verified(crew, assignment_id):
     refused = None if gate.verdict == Verdict.ALLOW_ONCE else gate.code
     if lifetime.revoked(crew.session, crew.record):
         refused = "action-not-granted"
-    refused = refused or recipe_flag(root, [target])
+    refused = refused or recipe_flag(checkout, [target])
     if refused:
         return {"target": target, "exit": None, "seconds": 0, "output": None, "refused": refused}
     log = crew.session.directory / "verify" / f"{assignment_id}.log"
@@ -622,7 +630,7 @@ def verified(crew, assignment_id):
     started = time.monotonic()
     try:
         # Leave time for process cleanup and the receipt within the crew's 10-minute call.
-        ran = capture(root, command, timeout=540)
+        ran = capture(checkout, command, timeout=540)
         code, output = ran.returncode, ran.stdout + ran.stderr
     except (CaptainError, OSError) as exc:
         code, output = None, str(exc)

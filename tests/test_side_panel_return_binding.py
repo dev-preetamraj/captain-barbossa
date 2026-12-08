@@ -51,6 +51,44 @@ class ReturnBindingTests(unittest.TestCase):
         confirm.assert_not_called()
         self.herdr.assert_called_once_with("server", "reload-config")
 
+    def test_interpreter_alias_does_not_require_reconfirmation(self):
+        bin_dir = self.root / "tool bin"
+        bin_dir.mkdir()
+        python = bin_dir / "python"
+        python.touch()
+        python3 = bin_dir / "python3"
+        python3.symlink_to(python.name)
+        with patch.object(sys, "executable", str(python)):
+            before = self.legacy_config(binding.command())
+        self.path.write_bytes(before)
+
+        confirm = Mock()
+        with patch.object(sys, "executable", str(python3)):
+            self.assertTrue(binding.installed())
+            self.assertTrue(binding.install(confirm))
+        confirm.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), before)
+        self.herdr.assert_not_called()
+
+    def test_different_interpreter_or_arguments_still_require_confirmation(self):
+        python = self.root / "python"
+        python.touch()
+        python3 = self.root / "python3"
+        python3.touch()
+        with patch.object(sys, "executable", str(python3)):
+            old = binding.command()
+        with patch.object(sys, "executable", str(python)):
+            for command in (old, binding.command().replace(" -I ", " ")):
+                with self.subTest(command=command):
+                    before = self.legacy_config(command)
+                    self.path.write_bytes(before)
+                    confirm = Mock(return_value=False)
+                    self.assertFalse(binding.installed())
+                    self.assertFalse(binding.install(confirm))
+                    self.assertIn("Update existing", confirm.call_args.args[0])
+                    self.assertEqual(self.path.read_bytes(), before)
+        self.herdr.assert_not_called()
+
     def test_command_uses_isolated_python_and_stable_root_entry_point(self):
         argv = shlex.split(binding.command())
         self.assertEqual(
