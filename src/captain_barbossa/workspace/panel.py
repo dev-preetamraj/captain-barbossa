@@ -10,6 +10,7 @@ from threading import Thread
 from ..foundation import config
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
 from . import panel_diff, panel_input
+from .panel_changes import UNTRACKED
 from .text import cell, money, tokens, wrap_report
 
 # Focus keys besides crew names: the changes row and one changed file.
@@ -262,7 +263,7 @@ def _list_body(snapshot, cols, active, focus, opened=False, window=None):
     if expandable:
         diff = (Span("▾ " if opened else "▸ ", "tertiary"), *diff)
     rows = [
-        _line(cols, (Span("Tracked vs HEAD · staged + unstaged", "tertiary"),)),
+        _line(cols, (Span("Changes vs HEAD", "tertiary"),)),
         _line(cols, (Span(project),), Span(branch, "secondary")),
         _line(
             cols,
@@ -503,7 +504,7 @@ def _open_diff(read_diff, snapshot, key, screen, interval, mouse):
     if change is None or read_diff is None:
         return None
     try:
-        text, cut = read_diff(change.path)
+        text, cut = read_diff(change.path, untracked=change.status == UNTRACKED)
     except (CaptainError, OSError, ValueError) as exc:
         _message(screen, f"{exc}\n\nEsc to return", interval=interval, mouse=mouse)
         return None
@@ -834,7 +835,9 @@ def _start(screen, session, interval, query_timeout, git_recheck):
             lambda name: viewer.open(session, name, screen, interval, mouse=mouse),
             requested=lambda: viewer.requested(session),
             interval=interval,
-            read_diff=lambda path: panel_state.diff(session, path, query_timeout, git_recheck),
+            read_diff=lambda path, untracked: panel_state.diff(
+                session, path, query_timeout, git_recheck, untracked=untracked
+            ),
             mouse=mouse,
         )
 

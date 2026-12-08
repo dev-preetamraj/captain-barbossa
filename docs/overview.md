@@ -13,7 +13,7 @@ The captain is the agent you talk to. It recruits crew, assigns tasks and paths,
 Captain and crew use Claude Code, Codex, pi, or Grok with their own authentication. Terminal sessions run in [Herdr](https://herdr.dev); a pi RPC launch plan also supports a pane-free captain host. Foreground crew have native terminal interfaces; supported read-only background crew have no pane.
 
 The optional [side panel](captain.md#side-panel) lets you open crew terminals
-and background reports, check session usage, and review tracked changes without
+and background reports, check session usage, and review changes without
 leaving the captain's tab.
 
 Crew share your checkout by default, including dirty, staged, and untracked files. Give simultaneous writers disjoint files. Optional isolated worktrees keep writable results separate until reviewed and applied.

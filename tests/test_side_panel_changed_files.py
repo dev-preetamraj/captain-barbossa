@@ -14,7 +14,7 @@ from captain_barbossa.commands import inspection
 from captain_barbossa.foundation import safe_read
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.foundation.sessions import Session
-from captain_barbossa.workspace import panel, panel_changes, panel_state
+from captain_barbossa.workspace import panel, panel_changes, panel_diff, panel_state
 from captain_barbossa.workspace.panel_changes import FileChange
 from captain_barbossa.workspace.panel_state import CrewRow, Snapshot
 
@@ -71,7 +71,6 @@ class ChangedFilesGitTests(unittest.TestCase):
         (self.root / "blob").write_bytes(b"\0\2")
         (self.root / "new.txt").write_text("added\n")
         self.git("add", "new.txt")
-        (self.root / "untracked.txt").write_text("not listed\n")
 
     def executable(self):
         return safe_read.hardened_git(self.root, time.monotonic() + 5)
@@ -135,7 +134,7 @@ class ChangedFilesGitTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.git("config", key, value)
                 label, added, removed, count, _ = panel_state._git(self.root, 2.0, 0)
-                self.assertEqual((label, added, removed, count), (branch, 3, 2, 4))
+                self.assertEqual((label, added, removed, count), (branch, 5, 2, 5))
                 self.assertIn("kept.txt", inspection.git_text(self.root, "status"))
                 self.assertIn(b"kept.txt", worktrees.git(self.root, "status", "--porcelain"))
                 self.assertFalse(marker.exists())
@@ -147,7 +146,7 @@ class ChangedFilesGitTests(unittest.TestCase):
         self.assertIn("kept.txt", inspection.git_text(linked, "status"))
         self.assertFalse(marker.exists())
         (self.root / ".git/hooks/ignored-link").symlink_to(self.root.parent / "missing")
-        self.assertEqual(panel_state._git(self.root, 2.0, 0)[1:4], (3, 2, 4))
+        self.assertEqual(panel_state._git(self.root, 2.0, 0)[1:4], (5, 2, 5))
         admin = self.root / ".git/worktrees/linked/gitdir"
         admin.write_text(str(self.root / "not-the-linked-checkout"))
         self.assertEqual(panel_state._git(linked, 2.0, 0), ("-", None, None, None, ()))
@@ -163,7 +162,6 @@ class ChangedFilesGitTests(unittest.TestCase):
                 (root / "new.txt").write_text("staged\n")
                 self.git("-C", str(root), "add", "new.txt")
                 (root / "new.txt").write_text("staged\nunstaged\n")
-                (root / "untracked.txt").write_text("not listed\n")
                 self.assertEqual(
                     panel_state._git(root, 2.0, 0),
                     ("fresh", 2, 0, 1, (FileChange("A", "new.txt", 2, 0),)),
@@ -247,6 +245,92 @@ class ChangedFilesGitTests(unittest.TestCase):
             changes = panel_changes.read(self.executable(), self.root, 2.0)
         self.assertEqual((changes.added, changes.removed, changes.count), (3, 2, 4))
         self.assertEqual(changes.files, ())
+
+    def read(self):
+        return panel_changes.read(self.executable(), self.root, 2.0)
+
+    def test_untracked_files_in_nested_directories_are_each_listed(self):
+        (self.root / "a/b").mkdir(parents=True)
+        (self.root / "a/one.txt").write_text("1\n")
+        (self.root / "a/b/two.txt").write_text("1\n2")
+        (self.root / "new.txt").write_text("a\nb\nc\n")
+        _, added, removed, count, files = panel_state._git(self.root, 2.0, 60.0)
+        self.assertEqual(
+            files,
+            (
+                FileChange("?", "a/b/two.txt", 2, 0),
+                FileChange("?", "a/one.txt", 1, 0),
+                FileChange("?", "new.txt", 3, 0),
+            ),
+        )
+        self.assertEqual((added, removed, count), (6, 0, 3))
+
+    def test_ignored_files_are_not_listed(self):
+        (self.root / ".gitignore").write_text("*.log\nbuild/\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "ignore")
+        (self.root / "debug.log").write_text("x\n")
+        (self.root / "build").mkdir()
+        (self.root / "build/out.txt").write_text("x\n")
+        changes = self.read()
+        self.assertEqual((changes.count, changes.files), (0, ()))
+
+    def test_binary_untracked_file_shows_no_counts(self):
+        (self.root / "image.bin").write_bytes(b"\0\1\2")
+        (self.root / "latin.txt").write_bytes(b"caf\xe9\n")
+        changes = self.read()
+        self.assertEqual(
+            changes.files,
+            (FileChange("?", "image.bin", None, None), FileChange("?", "latin.txt", None, None)),
+        )
+        self.assertEqual((changes.added, changes.count), (0, 2))
+        text, cut = panel_changes.diff(
+            self.executable(), self.root, "image.bin", 2.0, untracked=True
+        )
+        self.assertEqual(panel_diff.parse(text, cut)[0].body, "binary file")
+
+    def test_untracked_symlink_is_listed_but_its_target_is_never_read(self):
+        outside = self.root.parent / "secret.txt"
+        outside.write_text("top secret\n")
+        (self.root / "link").symlink_to(outside)
+        changes = self.read()
+        self.assertEqual(changes.files, (FileChange("?", "link", None, None),))
+        self.assertEqual(changes.added, 0)
+        text, cut = panel_changes.diff(self.executable(), self.root, "link", 2.0, untracked=True)
+        self.assertNotIn("secret", text)
+        self.assertEqual(panel_diff.parse(text, cut)[0].body, "binary file")
+
+    def test_untracked_diff_is_all_added(self):
+        (self.root / "new.txt").write_text("one\ntwo\n")
+        text, cut = panel_state.diff(
+            Session(Path(self.temp.name), {"project": str(self.root), "crew": {}}),
+            "new.txt",
+            2.0,
+            60.0,
+            untracked=True,
+        )
+        self.assertEqual((text, cut), ("@@ -0,0 +1,2 @@\n+one\n+two\n", False))
+
+    def test_untracked_diff_is_cut_at_a_line_boundary(self):
+        (self.root / "new.txt").write_text("\n" * 100)
+        with patch.object(panel_changes, "DIFF_LIMIT", 50):
+            text, cut = panel_changes.diff(
+                self.executable(), self.root, "new.txt", 2.0, untracked=True
+            )
+        self.assertTrue(cut)
+        self.assertLessEqual(len(text.encode()), 50)
+        self.assertTrue(text.endswith("\n"))
+        self.assertTrue(all(line == "+" for line in text.splitlines()[1:]))
+
+    def test_too_many_untracked_paths_refuses_to_read(self):
+        (self.root / "a.txt").write_text("x\n")
+        with patch.object(panel_changes, "LIST_LIMIT", 2):
+            with self.assertRaisesRegex(
+                panel_changes.UntrackedLimitError, "Too many untracked files"
+            ):
+                self.read()
+            self.assertEqual(panel_state._git(self.root, 2.0, 0)[1:], (None, None, None, ()))
+        self.assertEqual(panel_state._GIT_ERRORS[str(self.root)], "Too many untracked files")
 
     def test_file_diff_is_cut_at_the_byte_limit(self):
         (self.root / "kept.txt").write_text("changed line\n" * 200)
@@ -522,7 +606,7 @@ class ChangedFilesNavigationTests(unittest.TestCase):
         read = Mock(return_value=(text, False))
         keys = [curses.KEY_UP, 10, ord("j"), ord("j"), ord("j"), ord("j"), 10, ord("j"), 27]
         frames = Recorder(self.snapshot, keys=keys, read_diff=read).run()
-        read.assert_called_once_with("docs/panel.md")
+        read.assert_called_once_with("docs/panel.md", untracked=False)
         diff = frames[-2]
         self.assertEqual(diff[1].text, f"  M panel.md{'+6 −3':>26}  ")
         self.assertEqual(diff[2].text.strip(), "docs/")
@@ -540,9 +624,15 @@ class ChangedFilesNavigationTests(unittest.TestCase):
         clicks = [(0, 4, 3, 0, curses.BUTTON1_CLICKED), (0, 4, 38, 0, curses.BUTTON1_CLICKED)]
         with patch.object(panel.curses, "getmouse", side_effect=clicks):
             drawn = frames.run()
-        read.assert_called_once_with(CHANGES[0].path)
+        read.assert_called_once_with(CHANGES[0].path, untracked=False)
         self.assertEqual(drawn[-2][38].name, panel.BACK)
         self.assertTrue(drawn[-1][3].selected)
+
+    def test_enter_on_an_untracked_file_reads_its_diff_as_untracked(self):
+        snapshot = replace(self.snapshot, changes=(FileChange("?", "new.txt", 1, 0),))
+        read = Mock(return_value=("@@ -0,0 +1 @@\n+a\n", False))
+        Recorder(snapshot, keys=[curses.KEY_UP, 10, ord("j"), 10], read_diff=read).run()
+        read.assert_called_once_with("new.txt", untracked=True)
 
     def test_a_diff_read_failure_stays_on_the_list(self):
         read = Mock(side_effect=CaptainError("Git is unavailable for this checkout."))
