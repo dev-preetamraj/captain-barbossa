@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.60.0] - 2026-12-08
+
 ### Changed
 
 - The captain splits writable work across as many parallel writer crew as it cleanly
