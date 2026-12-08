@@ -177,6 +177,32 @@ class WorktreeConfigIsolationTests(unittest.TestCase):
         with self.assertRaisesRegex(CaptainError, "symlink"):
             self.query(self.linked, "status", "--porcelain")
 
+    def untracked(self, root):
+        return self.query(root, "ls-files", "--others", "--exclude-standard").split()
+
+    def test_info_exclude_hides_ignored_files_in_plain_and_linked_checkouts(self):
+        (self.root / ".git/info/exclude").write_text("local.txt\n")
+        for root in (self.root, self.linked):
+            with self.subTest(root=root):
+                (root / "local.txt").write_text("x\n")
+                (root / "shown.txt").write_text("x\n")
+                self.assertEqual(self.untracked(root), [b"shown.txt"])
+
+    def test_info_exclude_symlink_is_not_followed(self):
+        target = self.base / "outside"
+        target.write_text("local.txt\n")
+        exclude = self.root / ".git/info/exclude"
+        exclude.unlink(missing_ok=True)
+        exclude.symlink_to(target)
+        (self.root / "local.txt").write_text("x\n")
+        with safe_read.private_git(self.root) as env:
+            listed = subprocess.check_output(
+                [str(safe_read.GIT), "ls-files", "--others", "--exclude-standard"],
+                cwd=self.root,
+                env=env,
+            )
+        self.assertEqual(listed.split(), [b"local.txt"])
+
     def test_private_view_revalidates_current_worktree_config(self):
         safe_read.hardened_git(self.linked, time.monotonic() + 5)
         self.linked_config.write_text("[include]\npath = /tmp/untrusted\n")

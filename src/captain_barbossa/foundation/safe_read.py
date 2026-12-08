@@ -350,6 +350,12 @@ def private_git(root, *, metadata_only=False):
         # Highest precedence, including over nested attributes and index fallbacks.
         # Unlike GIT_ATTR_SOURCE, this also works on Git older than 2.43.
         (private / "info/attributes").write_text("* !filter !diff !merge\n")
+        try:
+            exclude, cut = read_bytes(parent, common / "info/exclude")
+        except (OSError, CaptainError):
+            exclude, cut = b"", True
+        if not cut:
+            (private / "info/exclude").write_bytes(exclude)
         (private / "objects/info").mkdir(parents=True)
         for name in ("refs", "packed-refs"):
             (private / name).symlink_to(parent / common / name)
