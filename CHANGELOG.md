@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.59.0] - 2026-12-08
+
 ### Added
 
 - `captain --worktree NAME` starts a captain on a new branch in its own checkout and
