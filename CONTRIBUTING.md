@@ -153,8 +153,9 @@ Cut feature branches from `main`.
   so `uat` needs no version bump. `uat` is disposable and may be reset to
   `main` at any time.
 - When it looks good, merge the feature branch into `main` with a version bump
-  in `pyproject.toml` (and `uv.lock`), then tag the merge commit `vX.Y.Z` and
-  push the tag to publish to PyPI. The workflow refuses a tag that does not
+  in `pyproject.toml` (and `uv.lock`), move the Unreleased entries in `CHANGELOG.md`
+  under a new `## [X.Y.Z] - YYYY-MM-DD` heading in that commit, then tag the merge
+  commit `vX.Y.Z` and push the tag to publish to PyPI. The workflow refuses a tag that does not
   match the version in `pyproject.toml`.
 
 Both paths run through `.github/workflows/release.yml`, which builds, runs the
