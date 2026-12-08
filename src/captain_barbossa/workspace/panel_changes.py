@@ -1,4 +1,4 @@
-"""Tracked changes against HEAD for the side panel: bounded, hardened Git reads."""
+"""Changes against HEAD for the side panel, untracked files included: bounded, hardened reads."""
 
 import os
 import re
@@ -8,7 +8,8 @@ import time
 from dataclasses import dataclass
 
 from ..foundation.processes import terminate_process_group
-from ..foundation.safe_read import git_command, private_git
+from ..foundation.runtime import CaptainError
+from ..foundation.safe_read import check_deadline, decode_text, git_command, private_git, read_bytes
 
 # One flag set for the counts, the file list and each file's diff, so they agree.
 DIFF = (
@@ -21,7 +22,12 @@ DIFF = (
 )
 LIST_LIMIT = 1024 * 1024
 DIFF_LIMIT = 512 * 1024
+UNTRACKED = "?"
 _NUMSTAT = re.compile(r"(\d+|-)\t(\d+|-)\t(.*)", re.DOTALL)
+
+
+class UntrackedLimitError(ValueError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -140,22 +146,84 @@ def _base(executable, root, timeout):
     return base.decode("ascii").strip()
 
 
-def read(executable, root, timeout):
-    base = _base(executable, root, timeout)
+def _read_text(root, path):
+    try:
+        data, cut = read_bytes(root, path, DIFF_LIMIT)
+        if cut:
+            data = data[: data.rfind(b"\n") + 1]
+        return decode_text(data), cut
+    except (CaptainError, OSError):
+        return None, False
+
+
+def _lines(text):
+    lines = text.split("\n")
+    if not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def _tracked(executable, root, base, timeout):
     data, cut = run(
         executable, root, (*DIFF, "--raw", "--numstat", "-z", base, "--"), timeout, LIST_LIMIT
     )
     if not cut:
-        return parse(data)
+        return parse(data), False
     # Too many files to list: counts still come from the same diff.
     text = run(executable, root, (*DIFF, "--shortstat", base, "--"), timeout, 4096)[0].decode()
     counts = [re.search(rf"(\d+) {unit}", text) for unit in ("insertion", "deletion", "file")]
     added, removed, count = (int(match[1]) if match else 0 for match in counts)
-    return Changes(added, removed, count, ())
+    return Changes(added, removed, count, ()), True
 
 
-def diff(executable, root, path, timeout):
-    """One tracked file's unified diff against HEAD, cut at DIFF_LIMIT bytes."""
+def _untracked(executable, root, timeout):
+    data, cut = run(
+        executable,
+        root,
+        ("ls-files", "--others", "--exclude-standard", "-z", "--"),
+        timeout,
+        LIST_LIMIT,
+    )
+    if cut:
+        raise UntrackedLimitError("Too many untracked files to read.")
+    deadline = time.monotonic() + timeout
+    paths = [path for path in data.decode("utf-8", errors="replace").split("\0") if path]
+    entries, added = [], 0
+    for path in paths:
+        check_deadline(deadline)
+        # A file past DIFF_LIMIT undercounts.
+        text, _ = _read_text(root, path)
+        count = None if text is None else text.count("\n") + bool(text and not text.endswith("\n"))
+        added += count or 0
+        entries.append(FileChange(UNTRACKED, path, count, None if count is None else 0))
+    return tuple(entries), added, len(paths)
+
+
+def read(executable, root, timeout):
+    base = _base(executable, root, timeout)
+    tracked, tracked_cut = _tracked(executable, root, base, timeout)
+    entries, added, count = _untracked(executable, root, timeout)
+    files = (*tracked.files, *entries) if not tracked_cut else ()
+    return Changes(
+        tracked.added + added,
+        tracked.removed,
+        tracked.count + count,
+        files,
+    )
+
+
+def diff(executable, root, path, timeout, *, untracked=False):
+    """One file's diff against HEAD, cut at DIFF_LIMIT; untracked files diff as all added."""
+    if untracked:
+        text, cut = _read_text(root, path)
+        if text is None:
+            return "Binary files differ\n", cut
+        lines = _lines(text)
+        body = (f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{line}\n" for line in lines)).encode()
+        if len(body) > DIFF_LIMIT:
+            body = body[: body.rfind(b"\n", 0, DIFF_LIMIT) + 1]
+            cut = True
+        return body.decode(), cut
     base = _base(executable, root, timeout)
     data, cut = run(executable, root, (*DIFF, base, "--", path), timeout, DIFF_LIMIT)
     return data.decode("utf-8", errors="replace"), cut

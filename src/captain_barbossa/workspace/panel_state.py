@@ -87,6 +87,8 @@ def _usage(path):
 
 
 def _git_error_label(error):
+    if isinstance(error, panel_changes.UntrackedLimitError):
+        return "Too many untracked files"
     if isinstance(error, subprocess.TimeoutExpired) or "Inspection timeout:" in str(error):
         return "Git timed out"
     if isinstance(error, PermissionError):
@@ -149,7 +151,7 @@ def _git(project, timeout, recheck):
     return branch, changes.added, changes.removed, changes.count, changes.files
 
 
-def diff(session: Session, path: str, query_timeout=None, git_recheck=None):
+def diff(session: Session, path: str, query_timeout=None, git_recheck=None, *, untracked=False):
     """One changed file's bounded diff text and whether it was cut."""
     query_timeout = (
         config.number("panel", "query_timeout") if query_timeout is None else query_timeout
@@ -161,7 +163,7 @@ def diff(session: Session, path: str, query_timeout=None, git_recheck=None):
     if executable is None:
         raise runtime.CaptainError("Git is unavailable for this checkout.")
     try:
-        return panel_changes.diff(executable, root, path, TIMEOUT)
+        return panel_changes.diff(executable, root, path, TIMEOUT, untracked=untracked)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise runtime.CaptainError(f"Could not read the diff of {path}.") from exc
 

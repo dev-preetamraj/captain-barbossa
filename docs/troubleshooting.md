@@ -23,7 +23,7 @@ Read the affected pane and `captain status` before retrying a blocked action. Th
 | Captain refuses to launch with the panel enabled | Read the Herdr error. For a crew server readiness error, check the socket path length; for a missing terminal identity, check Herdr's pane setup. Set `enabled = false` under `[panel]` to launch without a new panel. See [server relaunch behavior](placement.md#resume-a-session-with-the-panel). |
 | A native crew will not open, or the return binding is missing or outdated | Reopen the panel and confirm the [return binding](captain.md#set-up-the-return-binding), or apply the displayed stanza and reload Herdr's config. If `prefix+backspace` is already in use, move the conflicting binding before trying again; Captain does not replace it. |
 | Keys still go to the captain, or the attached CLI is cramped | Click the panel or focus it with Herdr's pane navigation. Widen the panel if the native CLI needs more columns. |
-| Git shows an error or no expandable changes row | Read the displayed failure reason (for example, timeout or repository safety refusal). The panel only lists tracked changes against `HEAD`, staged and unstaged combined, in the captain's project. No tracked changes means no expandable row. See [what the diff includes](captain.md#review-changed-files). |
+| Git shows an error or no expandable changes row | Read the displayed failure reason (for example, timeout or repository safety refusal). The panel lists changes against `HEAD` in the captain's project: staged, unstaged and untracked, with ignored files hidden. No changes means no expandable row. See [what the diff includes](captain.md#review-changed-files). |
 | Crew status is `unknown` | Native/owner evidence is missing or unreachable, not proof of idleness. `seen Ns` shows how old the last good observation is; check the crew's native terminal or owner. |
 | An open diff looks stale | Press `r` to reread it; the header shows the read time. |
 | The panel remains open after captain exit | Check the exit message for retained crew before dismissing them. The panel may be how you reach them; see [exit cleanup](placement.md#what-the-captains-exit-frees). |
@@ -68,9 +68,7 @@ gitdir is inside the containing superproject's `.git/modules/` and its `core.wor
 points back to that checkout; that submodule's metadata and config are checked.
 Other external or nonreciprocal pointers remain refused.
 
-A repository without its first commit shows its branch and tracked changes against
-the empty tree for its object format, including staged and unstaged changes to
-tracked files. Untracked files remain excluded.
+A repository without its first commit shows its branch and changes against the empty tree for its object format, including staged, unstaged and untracked files.
 
 The metadata safety scan has no entry-count or query-time budget,
 so large object stores can take longer to check; Git queries remain bounded.

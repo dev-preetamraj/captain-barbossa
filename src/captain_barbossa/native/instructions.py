@@ -214,6 +214,10 @@ Trust the crew; omit background paragraphs, step lists, and restated context.
 Pass --label '2–4 words' on crew and assign for the side panel.
 Name the files each crew owns. Give simultaneous writers disjoint files; serialize
 same-file work and wait for the current owner's report before reassigning a file.
+Split writable work into as many parallel writers as it cleanly divides into: one per
+file cluster that changes together, briefed on its slice only; run cross-cutting
+changes after they report. Keep only trivially small or one-file work whole and
+respect any limit the user sets.
 Declare --owns PATH and --allow ACTION when recruiting; read/search are implicit.
 Use assign --handoff ASSIGNMENT_ID only after done/report and delivery acknowledgement.
 Keep original tasks immutable; tell --assignment ID adds follow-ups, never the same

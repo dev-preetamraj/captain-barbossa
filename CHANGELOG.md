@@ -6,6 +6,19 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.60.0] - 2026-12-08
+
+### Changed
+
+- The captain splits writable work across as many parallel writer crew as it cleanly
+  divides into, one per cluster of files that change together.
+
+### Fixed
+
+- The side panel lists untracked files, counts their lines in the totals and opens them
+  as an all-added diff; its header reads "Changes vs HEAD".
+- Hardened Git reads honor `.git/info/exclude`, so locally ignored files stay hidden.
+
 ## [0.59.0] - 2026-12-08
 
 ### Added

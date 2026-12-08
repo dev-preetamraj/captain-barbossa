@@ -63,6 +63,7 @@ the read-only background default is a captain instruction, not automatic CLI con
 
 Crew share the captain working tree by default, including dirty, staged, and
 untracked files. Give writers disjoint paths and serialize same-file work.
+By default the captain splits writable work into as many parallel writers as it cleanly divides into, one per cluster of files that change together, and runs cross-cutting changes after they report.
 Overlapping active ownership in a shared checkout fails with `[owned-path-conflict]`.
 
 Isolation ships disabled. With `[crew] isolation_enabled = true`, `--checkout auto`
