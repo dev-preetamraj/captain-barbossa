@@ -9,6 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from .runtime import HERDR_ERRORS, CaptainError
+from .sessions import checkout_root
 from .store import project_root
 
 SETTINGS_PATH = Path(".captain") / "settings.toml"
@@ -49,11 +50,12 @@ def merge(base, overlay):
 def project_settings():
     """The project's settings path, or None when no project can be resolved."""
     try:
-        return project_root() / SETTINGS_PATH
+        project = project_root()
     except HERDR_ERRORS:
         # Reading settings must not be what reports an undiscoverable project: the
         # command itself does that, and model lookups happen well before it.
         return None
+    return checkout_root(project) / SETTINGS_PATH
 
 
 _home_layer = {}
@@ -66,14 +68,25 @@ def home_settings():
     return _home_layer
 
 
-@lru_cache(maxsize=1)
 def settings():
-    """defaults.toml under the home file under the project's; both user files are optional."""
+    """Cache by checkout, so changing session context never reuses another overlay."""
+    return _settings(project_settings(), Path.home() / SETTINGS_PATH)
+
+
+@lru_cache(maxsize=1)
+def _settings(project, home):
     global _home_layer
-    _home_layer = read(Path.home() / SETTINGS_PATH)
+    _home_layer = read(home)
     merged = merge(defaults(), _home_layer)
-    project = project_settings()
     return merge(merged, read(project)) if project else merged
+
+
+def _uncached_settings():
+    return _settings.__wrapped__(project_settings(), Path.home() / SETTINGS_PATH)
+
+
+settings.cache_clear = _settings.cache_clear
+settings.__wrapped__ = _uncached_settings
 
 
 def source(*names):
@@ -177,7 +190,7 @@ def template():
 
 def init_settings(args):
     """Create a settings template; never modify an existing file."""
-    path = (Path.home() if args.home else project_root()) / SETTINGS_PATH
+    path = (Path.home() if args.home else checkout_root(project_root())) / SETTINGS_PATH
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(template(), encoding="utf-8")

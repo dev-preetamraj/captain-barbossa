@@ -25,6 +25,7 @@ that import is ever dropped.
 import atexit
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -90,3 +91,34 @@ class SessionCase(unittest.TestCase):
             )
         )
         self.pane = {"workspace_id": "w1", "tab_id": "w1:t1", "pane_id": "w1:p1"}
+
+
+class GitProjectCase(SessionCase):
+    """SessionCase whose project is a Git repository on main with one empty commit.
+
+    CAPTAIN_PROJECT is dropped so the checkout is found from the working directory.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.root
+        os.environ.pop("CAPTAIN_PROJECT")
+        self.git("init", "-b", "main")
+        self.git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=t@example.test",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "base",
+        )
+
+    def git(self, *args, root=None):
+        return subprocess.run(
+            ["git", "-C", str(root or self.project), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()

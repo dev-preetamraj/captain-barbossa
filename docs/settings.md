@@ -22,9 +22,19 @@ template cannot drift apart. Editing the installed copy is not the way to change
 setting (an upgrade replaces it): write the key in one of the two files above.
 
 The project root is the stable identity the rest of the CLI uses: `$CAPTAIN_PROJECT`
-when a captain set it, otherwise the enclosing Git repository, otherwise the current
-directory. Crew share its project settings, session namespace, and memory identity;
-their execution checkout may be shared or isolated.
+when a captain set it, otherwise the enclosing Git repository's main checkout,
+otherwise the current directory. Validated linked worktrees share the main checkout's
+project memory, session namespace and coordination locks. Existing worktree-local
+state is reported rather than silently migrated. Submodules and separate-git-dir
+checkouts keep their own checkout-local project identity; they are not canonicalized
+to another checkout.
+
+New sessions bind their execution checkout once. Project settings, repo memory and
+rulebook inputs come from that checkout, even when a command runs from main. Shared
+crew use it too; isolated crew are refused in a linked captain checkout. Missing or
+replaced bound checkouts are refused, never redirected to main. Sessions predating
+this binding continue to use their saved project root. Discovery does not make a
+hand-made worktree owned or removable by captain.
 
 `captain plugin add` writes `[plugins.NAME]` registrations to `~/.captain/settings.toml`.
 Captain reads registrations and plugin context allowances from that file only.

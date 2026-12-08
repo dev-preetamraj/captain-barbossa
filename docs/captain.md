@@ -20,6 +20,100 @@ Launch from an interactive Herdr terminal in your project. The tab becomes **Cap
 
 Outside Herdr, the interactive bootstrap can offer to create a workspace. Captain keeps the provider's native input, authentication, history, and permissions.
 
+A new session started in an existing linked Git worktree binds that checkout while
+sharing main's project identity. The panel, shared crew, approvals, verification,
+dismissal checks, exit cleanup, `inspect`, `do`, `quiet`, and pi RPC launch-plan cwd
+all follow the binding. Coordination stays in the canonical project namespace.
+Settings and repo memory also follow the checkout; see [Settings](settings.md).
+
+## Start a captain in a new worktree
+
+```sh
+captain --worktree feature/search --agent codex
+captain --worktree fix/parser --base release --agent pi --no-dashboard
+captain --worktree experiment --worktree-path /path/outside/repo/experiment
+```
+
+Run this from an interactive shell, inside or outside Herdr, not from a running
+captain. Each invocation creates a new branch and a new checkout, then opens and
+focuses its own Herdr workspace. The captain occupies the first root pane with
+that checkout as its cwd, so the workspace sidebar reflects its branch. Normal
+agent, prompt, plugin and dashboard options are forwarded to the inner launch.
+This option cannot be combined with subcommands, `--session`, `--resume` or rename.
+
+The base defaults to local `main`. If it is missing, specify `--base REF`; captain
+never fetches or falls back to HEAD. The base commit is pinned before creation.
+A dirty source is allowed, but tracked edits, staged changes, untracked and ignored
+files are not copied. Existing branches and occupied or symlinked paths are refused.
+Ordinary repositories and their validated linked worktrees can create captain
+checkouts; bare, submodule and separate-git-dir layouts cannot.
+
+The default folder is beside the main checkout:
+`<repo>.worktrees/<readable-name>-<opaque-id>/`. Slashes in a branch name do not
+create nested folders. Use `--worktree-path PATH` for an explicit new folder outside
+the repository, including when the default parent is unwritable.
+
+Creation uses local Git with hooks disabled, inherited Git environment and
+system/user Git configuration excluded, and external filter/driver configurations
+refused. LFS filters are disabled; no network or setup commands run.
+
+A separate project-level captain-checkout registry records the base, branch,
+checkout identity, creator session, launch generation and verified workspace/root
+terminal. If creation or launch fails or is interrupted, Captain keeps the
+reservation and any branch or checkout already created. Repeating `--worktree NAME`
+refuses the retained reservation instead of repeating `git worktree add -b`.
+Pending removal also blocks creation of the same branch or at the same path.
+Creation does not claim hand-made worktrees.
+
+`captain worktree list` is read-only and returns separate `captain` and `crew` JSON
+arrays. Captain registrations are project-wide and include failed and removed
+entries. The `crew` array is empty unless you select a session, for example with
+`captain --session ID worktree list`. `captain worktree cleanup ID` still applies
+only to isolated crew checkouts.
+
+Launch artifacts use isolated Python (`-I`), so branch modules and `sitecustomize.py`
+cannot run ahead of checkout validation.
+
+## Remove a captain checkout
+
+For an inactive checkout, run `captain worktree remove NAME` from outside it, such
+as from the main checkout. Use its branch name or registry ID. This removes only a
+registered, identity-verified checkout, never main or a hand-made worktree, and
+always keeps the branch. Git-locked checkouts, lease-owned launches, staged or
+unstaged changes, non-ignored untracked files, live captains, retained crew servers,
+unproven crew shutdown and other processes working in the checkout block removal.
+Unknown liveness blocks it too. Any assume-unchanged or skip-worktree index entry
+must be cleared first: Git status can hide edits behind these flags.
+
+If no local branch or tag contains the checkout's `HEAD`, removal reports:
+`Checkout HEAD has unprotected commits; create a branch before removal.`
+Like creation, removal also refuses unsafe Git configuration, including custom
+filters or drivers in the common config or an enabled worktree-specific config.
+
+A registered worktree whose launch stopped before entering its session can still
+be removed from outside the checkout if it passes the same safety checks. An
+incomplete checkout creation is not removable through this command.
+
+When ignored files block removal, Captain lists them. Review the list before
+retrying with `--confirm-ignored` to authorize deleting them. That flag does not
+bypass any other check. Git removal is targeted, without force or global pruning.
+
+To remove the active checkout, ask the running captain to use
+`captain worktree remove NAME`, not `git worktree remove`. When issued from the active session in its bound
+checkout, the command checks the checkout contents before confirming that removal
+is queued for the current launch. Exit the captain to let its exit watcher attempt
+removal from outside the checkout, rechecking all safety conditions. Ordinary exit
+never removes a checkout. Resuming invalidates an older queued request. The watcher
+holds the launch lease; provider tools and other descendants never inherit it.
+
+`recover` and `worktree list` show queued requests, blockers and removal outcomes.
+Resolve a blocker and retry `worktree remove NAME` from outside the checkout.
+Before removal, an unchanged owned workspace containing only its verified idle root
+shell is closed, releasing that shell's checkout cwd. Foreground jobs, shell children,
+other panes, unknown terminal state or unrelated cwd holders keep both workspace and
+checkout. The watcher rechecks cwd holders and Git safety after closing the workspace;
+late blockers keep the checkout and are recorded for retry.
+
 ## Side panel
 
 The side panel is an optional view for monitoring crew, opening their terminals
@@ -113,8 +207,12 @@ Captain reloads Herdr config. The command uses the stable root entry
 point, `<python> -I -m captain_barbossa panel return "$HERDR_ACTIVE_PANE_ID"`, rather
 than an internal module path; `-I` keeps the project directory from shadowing the
 installed package. A binding installed before `-I` was added counts as an older
-command, so confirm its update once. Until installed, opening a native crew shows
-the exact entry to add manually.
+command, so confirm its update once. An existing command also matches when it uses
+an absolute path to the same interpreter file, such as a `python` or `python3`
+symlink, with the rest of the command unchanged, including the quotes around
+`"$HERDR_ACTIVE_PANE_ID"`. A recognized command pointing to a different interpreter
+still needs confirmation. Until installed, opening a native crew shows the exact
+entry to add manually.
 
 Return with your **Herdr prefix, then Backspace** (`prefix+backspace`). For
 example, if your Herdr prefix is `ctrl+a`, press Ctrl+A, then Backspace. Never
@@ -145,7 +243,15 @@ captain recover
 captain wait --all --json --timeout 0
 ```
 
-`recover` reads stored state without polling or acknowledging crew. The nonblocking fleet wait checks fresh notifications. Ordinary terminal session use must match its project and Herdr workspace; dead-workspace dismissal has a separate recovery path.
+`recover` reads stored state without polling or acknowledging crew. Its `checkout`
+summary includes the recorded path and availability and, for managed checkouts, the
+registration state, generation, and any launch failure or removal evidence. From the
+main checkout, run `captain --session ID recover` to read the saved state even after a
+managed checkout disappears. Recovery reports the missing checkout instead of
+reading repo memory from main. If the launch failed before writing session metadata,
+use `worktree list` to inspect the registration. The nonblocking fleet wait checks
+fresh notifications. Ordinary terminal session use must match its project and Herdr
+workspace; dead-workspace dismissal has a separate recovery path.
 
 ## Naming and resuming sessions
 
@@ -155,7 +261,29 @@ captain --resume
 captain --resume "auth refactor"
 ```
 
-`--resume` opens a searchable picker in a terminal or prints a list otherwise. A name shared by multiple sessions is ambiguous; use the ID. Resuming starts from the recorded project root, subject to session validation. Rename and resume do not combine with a subcommand.
+`--resume` opens a searchable picker in a terminal or prints a list otherwise. A name
+shared by multiple sessions is ambiguous; use the ID. Resume validates and starts in
+the saved checkout, including its settings, and refuses a missing or replaced one.
+Legacy sessions without a binding still use their recorded project root. Rename and
+resume do not combine with a subcommand.
+
+For registered captain worktrees, resume reuses and focuses the saved workspace only
+when its root terminal identity still matches and no captain is running. A confirmed
+dead workspace is recreated on its saved Herdr endpoint and rebound at validated
+entry. Unreachable servers, unknown liveness, recycled terminals, lease-owned launches
+and removal already in progress are refused, not guessed around. With no lease owner,
+resume atomically replaces an interrupted pending generation, fencing any delayed
+re-entry; removal can likewise invalidate that abandoned reservation. Resume invalidates
+a queued removal that has not started. The exit watcher's launch lock blocks
+concurrent native captains; generation changes under the crew lock invalidate older
+exit watchers before the new launch is released. A new session cannot bypass a
+registered checkout's reserved session; use `--resume` for that checkout.
+
+A failed launch with a validated checkout can also resume by the `creator_session`
+ID from `captain worktree list`, even if it failed before writing session metadata.
+An interrupted creation without a validated binding remains retained and refuses
+resume. No resume repeats branch creation. Sessions referenced by retained captain
+checkouts or pending removal are protected from pruning.
 
 The captain's instructions ask it to title an unnamed session from the first task using `--rename TITLE --if-unnamed`. That conditional flag preserves a title you already chose.
 
@@ -167,6 +295,10 @@ captain launch-plan --agent pi --session <session-id>
 ```
 
 This prints a versioned JSON plan for a desktop host to start `pi --mode rpc` over pipes. It starts no process and needs neither a TTY nor a Herdr pane. Only pi is supported; failures are structured JSON with a nonzero exit.
+
+A managed captain checkout cannot use `launch-plan`, including when selected by
+`--session ID` from another checkout. The error is:
+`launch-plan is unsupported in a managed captain checkout; use captain --resume.`
 
 A new plan needs a model choice, either explicit or configured. Resuming an existing plan can omit the model to retain pi's saved choice. Unlike a terminal restart, `launch-plan --session ID` requires the exact recorded native pi session file and resumes that conversation or fails.
 
@@ -209,6 +341,9 @@ Use the project and workspace belonging to that session for ordinary terminal op
 | --- | --- |
 | `--agent claude\|codex\|pi\|grok` | Override the configured captain CLI |
 | `--prompt TEXT` | Supply the initial task |
+| `--worktree NAME` | Create a new captain branch, checkout and Herdr workspace |
+| `--base REF` | Local base for `--worktree`, defaulting to `main` |
+| `--worktree-path PATH` | Explicit new checkout location outside the repository |
 | `--session ID` | Select existing coordination state |
 | `--resume [NAME_OR_ID]` | List, select, or resume a project session |
 | `--rename NAME` | Name the selected session |

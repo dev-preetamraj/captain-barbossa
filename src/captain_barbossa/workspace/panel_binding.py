@@ -16,6 +16,7 @@ from ..foundation.runtime import CaptainError
 
 KEY = "prefix+backspace"
 CONFIG_LIMIT = 64 * 1024
+RETURN_ARGS = ' -I -m captain_barbossa panel return "$HERDR_ACTIVE_PANE_ID"'
 
 
 def config_path():
@@ -26,8 +27,7 @@ def config_path():
 
 
 def command():
-    argv = [sys.executable, "-I", "-m", "captain_barbossa", "panel", "return"]
-    return shlex.join(argv) + ' "$HERDR_ACTIVE_PANE_ID"'
+    return shlex.quote(sys.executable) + RETURN_ARGS
 
 
 def stanza():
@@ -80,7 +80,23 @@ def settings():
 
 
 def _matches(row):
-    return row["key"] == KEY and row["type"] == "shell" and row["command"] == command()
+    if row["key"] != KEY or row["type"] != "shell":
+        return False
+    installed_command = row["command"]
+    if installed_command == command():
+        return True
+    # Keep the shell arguments verbatim: shlex alone loses the pane variable's quoting.
+    if not installed_command.endswith(RETURN_ARGS):
+        return False
+    executable = installed_command.removesuffix(RETURN_ARGS)
+    try:
+        argv = shlex.split(executable)
+        if len(argv) != 1 or shlex.quote(argv[0]) != executable:
+            return False
+        path = Path(argv[0])
+        return path.is_absolute() and path.samefile(sys.executable)
+    except (OSError, ValueError):
+        return False
 
 
 def installed():

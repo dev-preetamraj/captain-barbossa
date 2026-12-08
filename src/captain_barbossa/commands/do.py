@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from ..coordination import protocol
-from ..foundation import config
+from ..foundation import checkout_identity, config
 from ..foundation.processes import TARGET, TIMEOUT, capture, makefile_targets
 from ..foundation.runtime import CaptainError, check_text, executable, inside_project
 from ..foundation.store import lock, read_json, state_storage
@@ -268,12 +268,12 @@ def _commit_scope(root, paths):
     return staged
 
 
-def _commit(args, root, session_directory):
+def _commit(args, root, session_directory, *, project):
     check_text(args.message, "message")
     paths = [inside_project(root, value, "Path") for value in args.path]
     baseline = _index_baseline(root)
     # Captain commits cooperate on this lock; native Git does not acquire it.
-    with lock(state_storage(root) / "git.lock"):
+    with lock(state_storage(project) / "git.lock"):
         if _index_baseline(root) != baseline:
             raise CaptainError("[index-changed] Index or HEAD changed while waiting; retry.")
         existing = _commit_scope(root, paths)
@@ -313,7 +313,7 @@ def run(args, session_directory, project, meta=None):
 
 
 def _dispatch(args, session_directory, project, meta=None):
-    root = Path(project).resolve(strict=True)
+    root = checkout_identity.resolve(meta or {"project": str(project)})
     action = args.do_command
     if action == "quiet":
         note = _quiet(args, root, session_directory, meta)
@@ -321,7 +321,7 @@ def _dispatch(args, session_directory, project, meta=None):
             print(note, file=sys.stderr)
         return
     if action == "commit":
-        summary, output = _commit(args, root, session_directory)
+        summary, output = _commit(args, root, session_directory, project=project)
     elif action == "branch":
         command = ["git", "switch", "--create", _name(args.name)]
         output = _act(root, command, session_directory, action)

@@ -12,7 +12,7 @@ from pathlib import Path
 from .coordination.events import append_event as append_event
 from .foundation import config
 from .foundation.runtime import CaptainError, check_text
-from .foundation.sessions import read_session, session
+from .foundation.sessions import checkout_root, read_session, session
 from .foundation.store import (
     USER_NAMESPACE,
     lock,
@@ -137,9 +137,9 @@ def add_memory(path, subject, relation, target):
         write_json(path, graph)
 
 
-def repo_graph(project):
+def repo_graph(project, *, session_id=None):
     """The committed, team-shared graph inside the checkout, beside .captain/settings.toml."""
-    directory = project.resolve() / ".captain"
+    directory = checkout_root(project, session_id) / ".captain"
     path = directory / "graph.json"
     if directory.is_symlink() or path.is_symlink():
         raise CaptainError(f"Repo memory must not be a symlink: {path}")
@@ -209,7 +209,9 @@ def repo_match(graph, edge):
     )
 
 
-def add_repo_memory(project, subject, relation, target, rationale, supersede=False):
+def add_repo_memory(
+    project, subject, relation, target, rationale, supersede=False, *, session_id=None
+):
     """Upsert one curated fact into the committed graph. Explicit `--scope repo` only.
 
     Nothing here infers, extracts or summarises: the caller states the fact. Ids hash
@@ -219,10 +221,10 @@ def add_repo_memory(project, subject, relation, target, rationale, supersede=Fal
     --supersede. The lock stays in the state root, so none is ever committed.
     """
     check_repo_fact(subject, relation, target, rationale)
-    path = repo_graph(project)
+    path = repo_graph(project, session_id=session_id)
     edge = repo_edge(subject, relation, target, rationale)
     with lock(state_storage(project) / "repo-graph.lock"):
-        graph = read_repo_graph(project)
+        graph = read_repo_graph(project, session_id=session_id)
         existing = repo_match(graph, edge)
         if existing == edge:
             return False
@@ -342,15 +344,16 @@ def rulebook_facts(project, source=None):
     return path, origin, proposed
 
 
-def init_repo_memory(project, source=None, apply=False):
+def init_repo_memory(project, source=None, apply=False, *, session_id=None):
     """Preview, or with --apply write, the repo facts the project rulebook states.
 
     Seeding reuses add_repo_memory, so ids, sorting, the field cap and idempotency are
     the same ones every repo write gets. It only ever adds: a bullet that would change a
     recorded fact is reported and left alone, never silently superseded.
     """
-    path, origin, proposed = rulebook_facts(project, source)
-    graph = read_repo_graph(project)
+    checkout = checkout_root(project, session_id)
+    path, origin, proposed = rulebook_facts(checkout, source)
+    graph = read_repo_graph(project, session_id=session_id)
     added = recorded = 0
     lines = []
     for edge, heading, bullet, skipped in proposed:
@@ -370,14 +373,16 @@ def init_repo_memory(project, source=None, apply=False):
             added += 1
             lines.append(f"+ {row}")
             if apply:
-                add_repo_memory(project, heading, "convention", bullet, edge["rationale"])
+                add_repo_memory(
+                    project, heading, "convention", bullet, edge["rationale"], session_id=session_id
+                )
     skipped = len(proposed) - added - recorded
     verb = "Wrote" if apply else "Would write"
     print(f"{origin}: {verb} {added} fact(s), {recorded} already recorded, {skipped} skipped.")
     for line in lines:
         print(line)
     if not apply and added:
-        target = repo_graph(project).relative_to(project.resolve()).as_posix()
+        target = repo_graph(project, session_id=session_id).relative_to(checkout).as_posix()
         print(f"Preview only. Re-run with --apply to write {target}.")
 
 
@@ -400,11 +405,11 @@ def read_graph(path, what):
     return graph
 
 
-def read_repo_graph(project):
+def read_repo_graph(project, *, session_id=None):
     """Read the committed graph as-is; never migrate a file the whole team shares."""
     if project is None:
         return empty_graph()
-    return read_graph(repo_graph(project), "Repo memory")
+    return read_graph(repo_graph(project, session_id=session_id), "Repo memory")
 
 
 def user_graph():
@@ -523,7 +528,10 @@ def read_scoped_graphs(directory, project=None, scope=None):
     graphs = {}
     for name in (scope,) if scope else ("project", "session", "repo", "user"):
         if name == "repo":
-            graphs[name] = read_repo_graph(project)
+            identifier = (
+                directory.name if directory and (directory / "session.json").is_file() else None
+            )
+            graphs[name] = read_repo_graph(project, session_id=identifier)
             continue
         if name == "user":
             graphs[name] = read_user_graph()
@@ -610,7 +618,7 @@ def memory(args, pane, project):
             show_memory(directory, args.all, project, scope)
         return
     if args.memory_command == "init":
-        init_repo_memory(project, args.source, args.apply)
+        init_repo_memory(project, args.source, args.apply, session_id=args.session)
         return
     if args.memory_command == "prune":
         removed = prune_sessions(project, args.older_than, args.session)
@@ -630,7 +638,13 @@ def memory(args, pane, project):
     if args.memory_command == "add":
         if args.scope == "repo":
             written = add_repo_memory(
-                project, args.subject, args.relation, args.target, args.because, args.supersede
+                project,
+                args.subject,
+                args.relation,
+                args.target,
+                args.because,
+                args.supersede,
+                session_id=args.session,
             )
             print("Saved repo memory." if written else "Repo memory already records that.")
             return

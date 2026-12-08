@@ -12,6 +12,7 @@ import questionary
 
 from ..foundation import runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
+from ..foundation.sessions import local_checkout
 from ..foundation.store import project_root, storage
 from .prompts import STYLE
 
@@ -65,6 +66,7 @@ def start_server():
 
 def open_workspace(args, project):
     """Create a workspace at the project, start captain in its root pane, attach this terminal."""
+    checkout = local_checkout(project)
     start_server()
     # Env var, not shell text, so a quote in CAPTAIN_MEMORY_ROOT/TMPDIR can't inject commands.
     launcher = storage(project) / "onboard.sh"
@@ -72,9 +74,9 @@ def open_workspace(args, project):
         "workspace",
         "create",
         "--cwd",
-        str(project),
+        str(checkout),
         "--label",
-        project.name,
+        checkout.name,
         "--focus",
         "--env",
         "CAPTAIN_BOOTSTRAPPED=1",

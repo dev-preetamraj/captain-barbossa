@@ -10,19 +10,20 @@ from bisect import bisect_right
 from pathlib import Path
 from uuid import uuid4
 
-from ..checkout import results
+from ..checkout import captain_worktrees, execution, results
 from ..coordination import protocol
 from ..coordination.crew import Crew
-from ..foundation import config, crew_server, runtime
+from ..foundation import checkout_identity, config, crew_server, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, executable
 from ..foundation.sessions import crew_meta, read_session, session
 from ..foundation.store import lock, private_dir, read_json, state_root, temp_root, write_json
-from ..lifecycle import recovery, retirement
+from ..lifecycle import captain_removal, recovery, retirement
 from ..lifecycle.retention import prune_sessions
 from ..memory import add_memory
 from ..native import instructions
 from ..native.models import PROVIDERS, resolve_model
 from ..native.pi_captain import captain_extension
+from ..workspace import worktree_launch
 from ..workspace.dashboard import dashboard_pane, start_dashboard
 from ..workspace.prompts import choose
 from .update_check import check_for_update
@@ -129,7 +130,7 @@ def _close_crew_panes(current, project):
                     )
                     reasons = []
                 else:
-                    reasons = protocol.unlanded(project, assignment)
+                    reasons = protocol.unlanded(execution.root(current, crew.record), assignment)
             except CaptainError as exc:
                 # A crew never assigned owns nothing; any other failure is unverified.
                 unassigned = state["active"].get(crew.crew_id) is None
@@ -182,19 +183,25 @@ def _close_crew_panes(current, project):
             record["status"] = "dismissed"
 
 
-def close_panes_on_exit(session_id, project, generation=None):
+def close_panes_on_exit(session_id, project, generation=None, *, lease_fd=None):
     """Fork a setsid watcher polling getppid, since exec leaves no captain code to run at exit."""
     captain_pid = os.getpid()
     if os.fork():
         return
     try:
+        # Keep the lease across fork, never across the provider's exec.
         os.setsid()
         null = os.open(os.devnull, os.O_RDWR)
         for stream in range(2):
             os.dup2(null, stream)
         while os.getppid() == captain_pid:
             time.sleep(EXIT_POLL_SECONDS)
-        close_session_panes(session_id, project, generation)
+        os.chdir(project)
+        try:
+            close_session_panes(session_id, project, generation)
+        finally:
+            if lease_fd is not None:
+                captain_removal.after_exit(project, session_id, generation)
     finally:
         # _exit even on an error: there is no terminal left to report one to, and the
         # watcher must not fall back into the captain's own code path.
@@ -214,7 +221,10 @@ def prepare_launch(current, project, provider, binary, model, plugins=True):
         else:
             meta.pop("plugins", None)
     instruction_text = instructions.agent_instructions(
-        current.directory, "Captain Barbossa", provider
+        current.directory,
+        "Captain Barbossa",
+        provider,
+        captain_checkout=bool(meta.get("captain_checkout")),
     )
     state = json.dumps(recovery.digest(current, project))
     context = ""
@@ -257,6 +267,12 @@ def launch_plan(args, project):
             current = session(project, None, args.session)
         except CaptainError as exc:
             raise LaunchPlanError("invalid-session", str(exc)) from exc
+    if _managed_checkout(project, current):
+        raise LaunchPlanError(
+            "managed-checkout",
+            "launch-plan is unsupported in a managed captain checkout; use captain --resume.",
+        )
+    if current is not None:
         if current.meta.get("captain_provider") != provider:
             raise LaunchPlanError("session-provider-mismatch", "Session provider is not pi.")
         path = current.directory / "pi-session.json"
@@ -295,7 +311,7 @@ def launch_plan(args, project):
         "provider": provider,
         "transport": "rpc",
         "argv": command,
-        "cwd": str(project.resolve()),
+        "cwd": str(checkout_identity.resolve(current.meta)),
         "env": env,
         "captainSessionId": current.meta["id"],
         "nativeResumeIdentity": identity,
@@ -370,7 +386,48 @@ def _roll_back_panel(current, panel, claimed, error):
         error.add_note(f"Side panel rollback incomplete: {cleanup}")
 
 
-def launch(args, pane, project):
+def _managed_checkout(project, current):
+    if current is not None and current.meta.get("captain_checkout"):
+        return True
+    root = (
+        (current.meta.get("checkout") or {}).get("path", current.meta["project"])
+        if current is not None
+        else str(Path.cwd().resolve())
+    )
+    return any(
+        record["path"] == root and record["phase"] != "removed"
+        for record in captain_worktrees.inventory(project)
+    )
+
+
+def launch(args, pane, project, *, lease_fd=None):
+    if lease_fd is not None:
+        return _launch(args, pane, project, lease_fd=lease_fd)
+    current = None
+    if args.session:
+        with contextlib.suppress(CaptainError):
+            current = read_session(project, args.session)
+    root = (
+        (current.meta.get("checkout") or {}).get("path", current.meta["project"])
+        if current is not None
+        else str(Path.cwd().resolve())
+    )
+    for record in captain_worktrees.inventory(project):
+        if record["path"] == root and record["phase"] != "removed":
+            if current is None or current.meta.get("captain_checkout") != record["id"]:
+                raise CaptainError("This checkout has a reserved captain session; use --resume.")
+    if current is not None and current.meta.get("captain_checkout"):
+        with captain_worktrees.directory_lease(current.directory) as lease_fd:
+            record = captain_worktrees.read(project, current.meta["captain_checkout"])
+            if record["phase"] in ("reserved", "created", "removing", "removed"):
+                raise CaptainError("Captain checkout launch is pending or removal is in progress.")
+            if record.get("removal_request"):
+                raise CaptainError("Captain checkout has a pending removal request.")
+            return _launch(args, pane, project, lease_fd=lease_fd)
+    return _launch(args, pane, project)
+
+
+def _launch(args, pane, project, *, lease_fd=None):
     if not sys.stdin.isatty():
         raise CaptainError("Launch captain from an interactive Herdr terminal.")
     check_for_update()
@@ -430,9 +487,9 @@ def launch(args, pane, project):
             },
         )
         try:
-            close_panes_on_exit(meta["id"], project, generation)
+            close_panes_on_exit(meta["id"], project, generation, lease_fd=lease_fd)
         except OSError as exc:
-            if panel:  # without a watcher the panel and its server would outlive the captain
+            if panel or lease_fd is not None:  # A checkout needs its lease-owning watcher.
                 raise
             print(f"captain: no exit teardown: {exc}", file=sys.stderr)
         if panel and previous.get("panel_terminal_id") != panel["panel_terminal_id"]:
@@ -445,4 +502,14 @@ def launch(args, pane, project):
             with contextlib.suppress(OSError):
                 _publish_launch(current, previous)
         raise
-    os.execvpe(binary, command, env)
+    previous_cwd = Path.cwd()
+    try:
+        if "checkout" in current.meta:
+            os.chdir(checkout_identity.resolve(current.meta))
+        worktree_launch.launched(current, generation)
+        os.execvpe(binary, command, env)
+    except BaseException as exc:
+        worktree_launch.failed(current, exc)
+        raise
+    finally:
+        os.chdir(previous_cwd)

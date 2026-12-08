@@ -117,7 +117,7 @@ def _search(root, path, text, deadline):
 
 def _state_root(project, scope, session_id):
     if scope == "repo":
-        return memory.repo_graph(project).parent
+        return memory.repo_graph(project, session_id=session_id).parent
     if scope == "project":
         return store.read_storage(store.state_root(), project)
     return sessions.read_session(project, session_id, max_bytes=MAX_BYTES).directory
@@ -230,9 +230,10 @@ def run(args, project):
         root = Path(project).resolve(strict=True)
         command = args.inspection_command
         registration = None
+        if command != "state":
+            root = execution.current(project, getattr(args, "session", None), deadline=deadline)
         if command != "state" and os.environ.get("CAPTAIN_WORKTREE_ID"):
-            current = sessions.read_session(root, getattr(args, "session", None))
-            root = execution.current(root, current.meta["id"], deadline=deadline)
+            current = sessions.read_session(project, getattr(args, "session", None))
             registration = worktrees.read(
                 current, os.environ["CAPTAIN_WORKTREE_ID"], validate=False, deadline=deadline
             )

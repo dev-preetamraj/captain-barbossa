@@ -1,16 +1,22 @@
 """The session directory lifecycle: open one, create one, name its crew, prune the dead."""
 
+import json
+import os
 import re
 import shutil
 import time
 import uuid
 from collections import namedtuple
 from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
 
+from . import checkout_identity
 from .runtime import HERDR_ERRORS, CaptainError, herdr
 from .store import (
     lock,
     private_dir,
+    project_root,
     read_json,
     read_storage,
     state_root,
@@ -241,6 +247,27 @@ class Session(namedtuple("Session", "directory meta")):
         return self.directory / "events" / f"{crew_id}.jsonl"
 
 
+# None explicitly clears inherited identity for a new launch-plan; False defers to env.
+checkout_session = ContextVar("checkout_session", default=False)
+
+
+def checkout_root(project=None, session_id=None):
+    """Session checkout for content reads; before launch, discover the local checkout."""
+    project = Path(project or project_root()).resolve()
+    selected = checkout_session.get()
+    identifier = session_id or (
+        os.environ.get("CAPTAIN_SESSION") if selected is False else selected
+    )
+    if identifier:
+        return checkout_identity.resolve(read_session(project, identifier).meta)
+    return local_checkout(project)
+
+
+def local_checkout(project):
+    candidate = checkout_identity.enclosing()
+    return candidate if checkout_identity.canonical(candidate) == project else project
+
+
 def crew_prefix(session_id):
     return f"c-{session_id[:8]}-"
 
@@ -255,7 +282,10 @@ def crew_meta(directory):
     """Hold the crew lock over a read-modify-write of session.json."""
     with lock(directory / "crew.lock"):
         meta = read_json(directory / "session.json")
+        binding = json.dumps(meta.get("checkout"), sort_keys=True)
         yield meta
+        if json.dumps(meta.get("checkout"), sort_keys=True) != binding:
+            raise CaptainError("The session checkout binding is immutable.")
         write_json(directory / "session.json", meta)
 
 
@@ -272,6 +302,15 @@ def workspace_gone(workspace):
     return all(row["workspace_id"] != workspace for row in rows)
 
 
+def session_directory(project, session_id, *, create=False):
+    directory = locate(project, session_id)
+    if directory is None:
+        if not create:
+            raise CaptainError("This session does not exist for the current project.")
+        directory = private_dir(state_storage(project) / "sessions") / session_id
+    return private_dir(directory)
+
+
 def session(project, pane, session_id=None, create=False, *, allow_dead_workspace=False):
     project = project.resolve()
     if session_id is None:
@@ -280,12 +319,7 @@ def session(project, pane, session_id=None, create=False, *, allow_dead_workspac
         session_id = uuid.uuid4().hex
     if not SESSION_ID.fullmatch(session_id):
         raise CaptainError("Invalid captain session ID.")
-    directory = locate(project, session_id)
-    if directory is None:
-        if not create:
-            raise CaptainError("This session does not exist for the current project.")
-        directory = private_dir(state_storage(project) / "sessions") / session_id
-    private_dir(directory)
+    directory = session_directory(project, session_id, create=create)
     with lock(directory / "session.lock"):
         meta_path = directory / "session.json"
         if meta_path.exists():
@@ -300,6 +334,7 @@ def session(project, pane, session_id=None, create=False, *, allow_dead_workspac
             meta = {
                 "id": session_id,
                 "project": str(project),
+                "checkout": checkout_identity.bind(local_checkout(project)),
                 "workspace": pane["workspace_id"] if pane is not None else None,
                 "crew": {},
             }

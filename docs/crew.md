@@ -71,6 +71,10 @@ worktrees, sharing otherwise. `--checkout shared` and `--checkout worktree` forc
 the choice; explicit worktree use fails while isolation is disabled. External
 owned paths cannot use worktree isolation.
 
+Per-crew isolation is not available when the captain's session is bound to a
+linked worktree. If a checkout choice would isolate a recruit, it is refused;
+use `--checkout shared` and give writers disjoint paths in the captain's checkout.
+
 ```sh
 captain result show <result-id>
 captain result apply <result-id>
@@ -79,7 +83,9 @@ captain worktree list
 ```
 
 Results contain owned paths only. Review before applying them to the captain
-checkout, unstaged. Discarding results requires user authorization.
+checkout, unstaged. Discarding results requires user authorization. `worktree list`
+returns separate `captain` (project-wide) and `crew` (selected-session) arrays;
+`worktree cleanup` acts only on isolated crew checkouts.
 
 ## Recruitment profiles
 
