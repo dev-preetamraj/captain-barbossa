@@ -117,7 +117,7 @@ late blockers keep the checkout and are recorded for retry.
 ## Side panel
 
 The side panel is an optional view for monitoring crew, opening their terminals
-or reports, and reviewing tracked changes. It is off by default and does not
+or reports, and reviewing changes. It is off by default and does not
 apply to pane-free launch plans. To enable it, add this to `.captain/settings.toml`
 in your project (or `~/.captain/settings.toml` for all projects), then start or
 resume a terminal captain:
@@ -136,7 +136,7 @@ for where foreground crew run. The panel replaces the automatic usage dashboard.
 ### Read the session at a glance
 
 The header shows the project, branch (or short commit for a detached `HEAD`),
-session age, and tracked change totals when Git stats are available.
+session age, and change totals when Git stats are available.
 It shows `N waiting on you` only when crew have pending questions or grant requests.
 Each crew entry shows the name and color-coded status above the
 [assignment label](crew.md#reference) (or clipped task text if no label was set).
@@ -163,13 +163,17 @@ usage on the next. Context is shown as used/limit and percent (for example,
 
 The `▸ +N −N · K files` row starts collapsed. Press ↑ from the first crew
 member to reach it, then Enter (or click) to open the changed-file list: status
-letter, path (leading directories shorten to `…/`), and `+N −N` per file (`bin`
-for binary files). The counts and list compare the project's working tree
-with `HEAD`, including staged and unstaged changes to tracked files. The header
-labels this scope; failed Git reads show their reason instead of change counts. Untracked
-files, submodule changes, and separate crew worktrees are not shown. A long list
-scrolls in a window with an `a–b of N files` row. If the list exceeds its read
-limit, the totals still show but the list says `Too many files to list.`
+letter (`?` for untracked), path (leading directories shorten to `…/`), and `+N −N` per file (`bin`
+for binary files).
+The counts and list compare the project's working tree with `HEAD`, including staged, unstaged and untracked changes.
+Ignored files stay hidden, as in `git status`.
+An untracked file counts its lines as added and opens as an all-added diff; an untracked symlink is listed but never followed.
+The header labels this scope; failed Git reads show their reason instead of change counts.
+Submodule changes and separate crew worktrees are not shown.
+A long list scrolls in a window with an `a–b of N files` row.
+If the list exceeds its read limit, the totals still show but the list says `Too many files to list.`
+An untracked file larger than 512 KiB counts only the lines in its first 512 KiB.
+More than 1 MiB of untracked file names shows `Too many untracked files` instead of change counts.
 
 Enter or a click on a file opens its unified diff in the panel: line numbers and
 `+`/`−` in a gutter, tinted added and removed rows, changed words emphasized,

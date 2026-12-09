@@ -24,6 +24,19 @@ Summary: Skill profiles give crew a curated rule set, starting with a writing pr
   skill profile, and a name that matches an old preset fails with a message saying so.
   Pass `--agent`, `--model`, `--background`, `--checkout` and `--placement` directly.
 
+## [0.60.0] - 2026-12-08
+
+### Changed
+
+- The captain splits writable work across as many parallel writer crew as it cleanly
+  divides into, one per cluster of files that change together.
+
+### Fixed
+
+- The side panel lists untracked files, counts their lines in the totals and opens them
+  as an all-added diff; its header reads "Changes vs HEAD".
+- Hardened Git reads honor `.git/info/exclude`, so locally ignored files stay hidden.
+
 ## [0.59.0] - 2026-12-08
 
 ### Added

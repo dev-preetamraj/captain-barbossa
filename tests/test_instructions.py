@@ -358,6 +358,8 @@ class InstructionTests(SessionCase):
             "Name the files each crew owns",
             "Give simultaneous writers disjoint files",
             "wait for the current owner's report before reassigning a file",
+            "as many parallel writers as it cleanly divides into",
+            "run cross-cutting changes after they report",
             "commit the user's leftover edits after crew have committed their own",
         ):
             self.assertIn(phrase, captain)

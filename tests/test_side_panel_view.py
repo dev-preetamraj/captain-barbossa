@@ -10,7 +10,7 @@ from captain_barbossa.workspace.panel_changes import FileChange
 from captain_barbossa.workspace.panel_state import CrewRow, Snapshot
 
 NORMAL_40 = [
-    "  Tracked vs HEAD · staged + unstaged   ",
+    "  Changes vs HEAD".ljust(40),
     "  captain-barbossa                main  ",
     f"  {'▸ +82 −17 · 5 files':<33}24m  ",
     "  1 waiting on you".ljust(40),
@@ -203,7 +203,7 @@ class SidePanelViewTests(unittest.TestCase):
         ):
             with self.assertRaises(KeyboardInterrupt):
                 panel._run(screen, lambda: snapshot, Mock(), read_diff=read_diff)
-        self.assertEqual(read_diff.call_args_list, [call("panel.py"), call("panel.py")])
+        self.assertEqual(read_diff.call_args_list, [call("panel.py", untracked=False)] * 2)
         text = "\n".join(row.text for row in draw.call_args.args[1])
         self.assertIn("new", text)
         self.assertIn("Read ", text)
@@ -348,7 +348,7 @@ class SidePanelViewTests(unittest.TestCase):
         self.assertEqual(
             [row.text.strip() for row in rows],
             [
-                "Tracked vs HEAD · staged + …",
+                "Changes vs HEAD",
                 "captain-barbossa        main",
                 f"{'▸ +82 −17 · 5 files':<25}24m",
                 "",
@@ -491,7 +491,7 @@ class SidePanelViewTests(unittest.TestCase):
                 read_diff=read_diff,
                 mouse=panel_input.Mouse(legacy=True),
             )
-        read_diff.assert_called_once_with("file-2.py")
+        read_diff.assert_called_once_with("file-2.py", untracked=False)
         frames = [args[1] for args, _ in draw.call_args_list]
         self.assertTrue(any("3–4 of 5 files" in row.text for row in frames[6]))
         self.assertEqual(
