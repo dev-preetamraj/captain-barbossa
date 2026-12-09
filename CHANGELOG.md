@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.61.0] - 2026-12-09
+
 Summary: Skill profiles give crew a curated rule set, starting with a writing profile.
 
 ### Added
