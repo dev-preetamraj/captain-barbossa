@@ -1,55 +1,34 @@
-"""Explicit recruitment presets; assignment permissions never come from settings."""
-
-from copy import copy
+"""Skill profile discovery and explicit selection."""
 
 from ..foundation import config
 from ..foundation.runtime import CaptainError
-from ..native.models import PROVIDERS
+from ..native import skill_profiles
 
 
-def _where(name, key):
-    return config.source("profiles", name, key) or "settings"
-
-
-def apply(args):
-    """Return recruitment arguments with the selected profile below explicit flags."""
-    name = getattr(args, "profile", None)
+def selected(name):
+    """Reject removed recruitment presets before loading a skill profile."""
     if name is None:
-        return args, {}
+        return None
     table = config.lookup("profiles")
-    if not isinstance(table, dict) or name not in table:
-        raise CaptainError(f"Unknown recruitment profile {name!r}; define [profiles.{name}].")
-    profile = table[name]
-    choices = {
-        "agent": PROVIDERS,
-        "model": None,
-        "execution": ("foreground", "background"),
-        "checkout": ("auto", "shared", "worktree"),
-        "placement": ("auto", "pane", "tab"),
-    }
-    if not isinstance(profile, dict):
-        raise CaptainError(f"[profiles.{name}] must be a table.")
-    for key, value in profile.items():
-        if key not in choices:
-            raise CaptainError(f"[profiles.{name}] unknown key {key!r} from {_where(name, key)}.")
-        if not isinstance(value, str) or not value.strip():
-            raise CaptainError(
-                f"[profiles.{name}] {key} must be a nonempty string from {_where(name, key)}."
-            )
-        if choices[key] is not None and value not in choices[key]:
-            raise CaptainError(
-                f"[profiles.{name}] invalid {key} {value!r} from {_where(name, key)}."
-            )
-    effective, sources = copy(args), {}
-    for key, value in profile.items():
-        attribute = {"agent": "crew_agent", "execution": "background"}.get(key, key)
-        if key == "execution":
-            explicit = getattr(args, "background", False) or getattr(args, "foreground", False)
-        elif key == "placement":
-            explicit = args.placement or args.direction or args.split_pane
-        else:
-            explicit = getattr(args, attribute, None)
-        if not explicit:
-            setattr(effective, attribute, value == "background" if key == "execution" else value)
-            sources[key] = f"[profiles.{name}] {key} from {_where(name, key)}"
-    return effective, sources
+    if isinstance(table, dict) and isinstance(table.get(name), dict):
+        raise CaptainError(
+            f"[profiles.{name}] recruitment presets were removed. Use plain --agent, --model, "
+            "--background/--foreground, --checkout and --placement flags instead; "
+            "--profile now selects a skill profile (captain profile list)."
+        )
+    return skill_profiles.load(name)
+
+
+def add_arguments(commands):
+    parser = commands.add_parser("profile", help="list or show skill profiles")
+    actions = parser.add_subparsers(dest="profile_command", required=True)
+    actions.add_parser("list", help="list skill profiles and when to use them")
+    show = actions.add_parser("show", help="show a skill profile")
+    show.add_argument("name")
+
+
+def run(args):
+    if args.profile_command == "list":
+        print(skill_profiles.index())
+    else:
+        print(selected(args.name).text)

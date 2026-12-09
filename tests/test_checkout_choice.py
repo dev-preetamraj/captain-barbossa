@@ -33,10 +33,8 @@ class CheckoutChoiceTests(SessionCase):
             ["--session", self.meta["id"], "crew", "--task", "work", *flags]
         )
 
-    def choose(self, *flags, profile_source=None):
-        return agents.choose_checkout(
-            self.args(*flags), self.project, self.directory, profile_source
-        )
+    def choose(self, *flags):
+        return agents.choose_checkout(self.args(*flags), self.project, self.directory)
 
     def occupy(self, directory, paths, state="working", root=None, ident="a" * 32):
         root = root or self.project
@@ -71,10 +69,9 @@ class CheckoutChoiceTests(SessionCase):
                     self.assertEqual(checkout, "shared")
                     self.assertIn("isolation disabled", source)
 
-    def test_disabled_worktree_flag_profile_and_settings_fail_before_launch(self):
+    def test_disabled_worktree_flag_and_settings_fail_before_launch(self):
         for flags, settings in (
             (("--checkout", "worktree"), {}),
-            (("--profile", "isolated"), {"profiles": {"isolated": {"checkout": "worktree"}}}),
             ((), {"crew": {"checkout": "worktree"}}),
         ):
             with (
@@ -170,14 +167,10 @@ class CheckoutChoiceTests(SessionCase):
                 self.choose()
         self.assertEqual(self.choose("--checkout", "shared")[0], "shared")
 
-    def test_explicit_flag_profile_and_settings_win(self):
+    def test_explicit_flag_and_settings_win(self):
         self.assertEqual(self.choose("--checkout", "worktree"), ("worktree", "--checkout"))
         self.assertEqual(
             self.choose("--checkout", "shared", "--allow", "commit"), ("shared", "--checkout")
-        )
-        self.assertEqual(
-            self.choose("--checkout", "worktree", profile_source="[profiles.p] checkout"),
-            ("worktree", "[profiles.p] checkout"),
         )
         with (
             patch.object(config, "text", return_value="worktree"),
@@ -187,10 +180,10 @@ class CheckoutChoiceTests(SessionCase):
                 self.choose(), ("worktree", "[crew] checkout from /home/settings.toml")
             )
 
-    def test_profile_auto_keeps_its_reason(self):
-        checkout, source = self.choose("--checkout", "auto", profile_source="[profiles.p] checkout")
+    def test_explicit_auto_keeps_its_reason(self):
+        checkout, source = self.choose("--checkout", "auto")
         self.assertEqual(checkout, "shared")
-        self.assertEqual(source, "[profiles.p] checkout auto: read-only crew")
+        self.assertEqual(source, "--checkout auto: read-only crew")
 
     def test_auto_worktree_on_linked_checkout_still_refuses(self):
         (self.project / ".git").rmdir()

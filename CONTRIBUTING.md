@@ -93,7 +93,7 @@ order: 14
 ```
 
 Use the site navigation's group name and global page order (currently 1 through
-18). Follow with one or two sentences explaining the page and its audience, then
+19). Follow with one or two sentences explaining the page and its audience, then
 reader-ordered sections. Use only `##` and `###` headings in sentence case; no H1,
 since the site renders the title. Put flags, keys, and defaults in `## Reference`
 when needed, and end with `## See also` containing two to five relative links
@@ -157,6 +157,11 @@ Cut feature branches from `main`.
   under a new `## [X.Y.Z] - YYYY-MM-DD` heading in that commit, then tag the merge
   commit `vX.Y.Z` and push the tag to publish to PyPI. The workflow refuses a tag that does not
   match the version in `pyproject.toml`.
+
+A version in `CHANGELOG.md` may carry one optional line `Summary: <one sentence>`
+directly below its version heading, before the category headings. The docs site
+shows it as that version's preview (else the first bullet), and it is not counted
+as a change. Mark a breaking change with a bullet starting `**Breaking:**`.
 
 Both paths run through `.github/workflows/release.yml`, which builds, runs the
 tests, and then publishes from the GitHub environment chosen by the ref:

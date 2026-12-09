@@ -22,7 +22,7 @@ from ..foundation.runtime import CaptainError, check_text, executable, inside_pr
 from ..foundation.store import lock, read_json, state_storage
 from ..native.instructions import QUIET_PROMPT
 from ..native.models import PROVIDERS, headless_argv, headless_report, resolve_model
-from . import inspection
+from . import inspection, profiles
 
 # Enough tail to diagnose a failure without putting a build log in the record.
 TAIL = 4000
@@ -56,6 +56,7 @@ def add_arguments(subparsers):
     # The dispatcher reads do_command alone, so quiet needs no second branch in cli.main.
     quiet.set_defaults(do_command="quiet")
     quiet.add_argument("--task", required=True)
+    quiet.add_argument("--profile", help="skill profile (captain profile list)")
     quiet.add_argument(
         "--diff",
         choices=("worktree", "staged"),
@@ -130,6 +131,7 @@ def _quiet(args, root, session_directory, meta=None):
     unwatched turn stays acceptable by leaving its edits unstaged and its report recorded.
     """
     check_text(args.task, "task")
+    profile = profiles.selected(getattr(args, "profile", None))
     marker = session_directory / "captain.json"
     if not marker.exists():
         raise CaptainError("No captain in this session to borrow a CLI from; start captain first.")
@@ -160,7 +162,10 @@ def _quiet(args, root, session_directory, meta=None):
     wanted = args.model or config.text("crew", "model")
     # The prompt leads the task instead of riding a per-provider system-prompt flag: three
     # sentences in front of a one-shot turn behave the same and need no fourth code path.
-    task = f"{QUIET_PROMPT}\n\n{args.task}"
+    task = QUIET_PROMPT
+    if profile is not None:
+        task += "\n\n" + profile.text
+    task += f"\n\n{args.task}"
     if paths:
         task += "\n\nEdit only these files, and leave the edits unstaged: " + ", ".join(paths)
     if args.diff:

@@ -2,7 +2,7 @@
 title: CLI reference
 description: Find Captain Barbossa commands, arguments, and options for sessions, crew, work, and memory.
 section: Reference
-order: 17
+order: 18
 ---
 Use this reference when scripting Captain or issuing commands from a second shell. Crew names are case-insensitive; crew lookup also accepts IDs and registered Herdr agent names.
 
@@ -84,14 +84,13 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 | `--label TEXT` | Set the [side panel task label](crew.md#reference) on `crew` or `assign` |
 | `--agent claude\|codex\|pi\|grok` | Override crew provider |
 | `--model MODEL` | Tier, model ID, or alias; default crew tier `cheap` |
-| `--profile NAME` | Apply an explicit settings preset |
+| `--profile NAME` | Add a [skill profile](profiles.md) to the worker's instructions; also on `quiet` |
 | `--checkout auto\|shared\|worktree` | Choose checkout mode; isolation ships disabled |
 | `--owns PATH` | Repeatable ownership declaration |
 | `--allow ACTION` | Repeatable work grant |
 | `--handoff ASSIGNMENT_ID` | Carry a completed assignment forward |
 | `--verify TARGET` | Gate-checked Makefile completion receipt; requires test permission |
 | `--background` | One read-only turn without a pane; Codex or pi |
-| `--foreground` | Override background profile execution; exclusive with `--background` |
 | `--placement pane\|tab\|auto`, `--p pane\|tab\|auto` | Override automatic placement |
 | `--direction vertical\|horizontal\|auto` | Split direction |
 | `--split-pane ID_OR_AUTO` | Select the split target |

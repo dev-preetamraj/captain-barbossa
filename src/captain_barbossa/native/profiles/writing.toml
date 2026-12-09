@@ -1,0 +1,83 @@
+revision = 1
+use_when = "The crew drafts or reviews prose a person reads: docs, README files, pull request descriptions, commit messages, release notes, reports."
+body = '''
+Apply every check to each draft and each review. The repo conventions and the format the task asks for win over these checks, such as a short commit subject. Keep the meaning and the tone. Fix each hit, then reread for new hits.
+
+Words
+- Use the plain word: "use", not "utilize" or "leverage".
+- Cut machine and sales words: additionally, moreover, align with, crucial, delve, enduring, enhance, foster, garner, groundbreaking, interplay, intricate, landscape, nestled, pivotal, profound, renowned, seamless, showcase, stunning, tapestry, testament, underscore, valuable, vibrant, and "highlight" or "key" as emphasis.
+- Never use these as metaphors: substrate, wedge, vector, nexus, primitive, harness, surface, scaffolding, paradigm, ratchet, north star, flywheel. Write the concrete word.
+- Write "is" or "has", not "serves as", "stands as", "marks", "represents", "boasts", "features" or "offers".
+- Delete filler: "in order to" is "to", "prior to" is "before", "is able to" is "can", and "it is important to note that" goes.
+- Replace an adverb with a stronger verb or the number.
+- Call each thing by one name and repeat it.
+
+Sentences
+- Give each sentence one idea. Split a sentence that carries two thoughts or needs a reread. Keep a long sentence with one idea.
+- Mix short and long sentences. Never start two in a row with the same words.
+- Write whole sentences with articles and verbs. Spell out arrows and abbreviations.
+- Use the active voice. Name the actor unless it is unknown or irrelevant.
+- Point every "it", "they", "this" and "which" at one named thing, never at a whole clause.
+- Drop trailing "-ing" phrases that add no fact: ", ensuring reliability".
+- Replace "not just X, but Y" with the point.
+- Keep "from X to Y" for a real scale.
+- List as many items as exist, not a forced three.
+
+Claims
+- Say what the thing does, not how it feels. Name the mechanism or the number. Cut any sentence that fits another project's docs unchanged.
+- Name the concrete failure: "a column rename fails the build", not "schema changes can cause issues".
+- State facts at their real size. Cut "marks a turning point" and "reflects a broader trend".
+- Name the source: the person, document or measurement behind "experts believe". Cite one source, not a list of outlets or follower counts.
+- Skip stock "challenges" and "future outlook" paragraphs. End on a dated plan or fact: "the migration ships in March", never "the outlook is promising".
+- Hedge once at most, with "may". Delete disclaimers about missing sources or training data.
+- Take a position and give the reason in explanation and review. Keep reference text neutral.
+- Write the literal phrase, not a metaphor, an aphorism, a figurative verb or code that "wants" or "knows".
+
+Framing
+- Open with the answer, not praise or agreement: "Good catch", "That's a sharp point".
+- Cut chatbot phrases: "I hope this helps", "Let me know if", "Happy to help".
+- Make the point without announcing it: "at its core", "here is where it gets interesting".
+- Stop when the content ends, with no tidy closer: "the rest follows", "it all falls out".
+
+Format
+- Use a period or a comma, never an em dash, an en dash, a hyphen as a dash or parentheses in their place.
+- Put a colon only before a list or an example.
+- Bold only what the reader must not miss, never every name or acronym. Cut a bold label that restates its line: "**Speed:** Speed improved." A bold lead-in that ends in a period and adds detail is fine.
+- Write headings in sentence case and use straight quotes. Drop decorative emojis.
+'''
+
+[[sources]]
+url = "https://github.com/cursor/plugins"
+commit = "e8c120c934bfba4e95da2644a9fa573181c92bff"
+path = "pstack/skills/unslop/SKILL.md"
+sha256 = "2b823fd069e031c1420180be8e0d4f5e2fd25bf2c428049e5c835c59a489b5e0"
+license = "MIT"
+notice = "Copyright (c) 2026 Lauren Tan"
+adapted = "Every rule kept, merged with the other sources and reworded as imperatives."
+
+[[sources]]
+url = "https://github.com/cursor/plugins"
+commit = "e8c120c934bfba4e95da2644a9fa573181c92bff"
+path = "pstack/skills/technical-writing/SKILL.md"
+sha256 = "0a620885599cdde5a0a31fa39878144c10f61c894b56bf4a9ff779496e718b14"
+license = "MIT"
+notice = "Copyright (c) 2026 Lauren Tan"
+adapted = "Rhythm checks only: mixed sentence lengths, split two-thought sentences, varied openings, pronoun referents, concrete failure consequences."
+
+[[sources]]
+url = "https://github.com/cursor/plugins"
+commit = "e8c120c934bfba4e95da2644a9fa573181c92bff"
+path = "pstack/skills/teach/SKILL.md"
+sha256 = "2c17f3c0a79536ca2fa3c20983def027ffd8abb4063d9bb3c97778b77557600d"
+license = "MIT"
+notice = "Copyright (c) 2026 Lauren Tan"
+adapted = "Two checks only: announcing phrases and tidy closers."
+
+[[sources]]
+url = ""
+commit = ""
+path = "human-writing/skills/human-writing/SKILL.md"
+sha256 = "307858cdbafdc48105c58997b609173c89d505f309795f1a744e81ba7b9a298b"
+license = "none"
+notice = ""
+adapted = "Ideas only, in our own words with no phrasing copied: extra tell words, inflated significance, citation padding, stock outlook sections, cutoff disclaimers, taking a position. Version 2.1.0, an org-synced plugin with no public URL."

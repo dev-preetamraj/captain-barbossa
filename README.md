@@ -205,13 +205,14 @@ of isolating a recruit. Isolated results include only owned paths. Review them w
 then use `result apply` to copy them into the captain checkout unstaged or
 `result discard --reason TEXT`; retained checkouts appear under `captain worktree`.
 
-Use `--profile NAME` to select `[profiles.NAME]` from global/project settings,
-bundling agent, model, execution (`foreground` or `background`), checkout, and
-placement. Flags override profile keys; omitted keys retain existing defaults.
-`--foreground` overrides background execution. Profiles
-print and persist their effective choices and sources, and never grant assignment
-permissions. See
-[settings.md](docs/settings.md#recruitment-profiles) for examples and restrictions.
+Use `--profile NAME` on `crew`, `crew --background` and `quiet` to add a curated
+skill profile to the worker's instructions. A profile changes only what the worker
+is told, never its agent, model, checkout, placement or grants. `captain profile list`
+shows each profile and when to use it, and `captain profile show NAME` prints the
+rules. The captain picks a profile by its `use_when` text and uses one you name.
+Write your own in `~/.captain/profiles/NAME.toml`. The `writing` profile adapts
+rules from pstack, which is MIT licensed (see `THIRD_PARTY_NOTICES.md`). See
+[profiles.md](docs/profiles.md) for the file format and size cap.
 
 ## Placing crew
 
@@ -678,9 +679,10 @@ Read the affected pane before retrying or approving anything.
 | `captain answer NAME QUESTION_ID MESSAGE --assignment ID` | Answer that question |
 | `captain done NAME [--assignment ID] --report TEXT` | Record explicit completion; ID may default for newly launched crew |
 | `captain check NAME ACTION [PATH ...] [--assignment ID]` | Check grants; ID may default for newly launched crew; executes nothing |
+| `captain profile list\|show NAME` | List skill profiles with their `use_when` text, or print one |
 | `captain inspect files\|read\|search\|state\|git ...` | Bounded local inspection |
 | `captain do commit\|push\|branch\|switch\|fetch\|pull\|run ...` | Run deterministic work without crew |
-| `captain quiet --task TEXT [--diff worktree\|staged] [--write PATH] [--read DIR] [--model MODEL] [--timeout SECONDS]` | One headless model turn; repeat `--write` for multiple files |
+| `captain quiet --task TEXT [--profile NAME] [--diff worktree\|staged] [--write PATH] [--read DIR] [--model MODEL] [--timeout SECONDS]` | One headless model turn; repeat `--write` for multiple files |
 | `captain status [--all]` | Print a table of this session's crew |
 | `captain dashboard [--interval SECONDS] [--refresh-prices] [--once]` | Refresh a crew token-usage table, or print one frame |
 | `captain panel` | Open a side panel in this pane |

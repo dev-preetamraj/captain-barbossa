@@ -371,7 +371,7 @@ column 1 to the captain, before using it.
 | `crew --split-pane ID` | Explicit split target in this workspace |
 | `crew --direction auto\|vertical\|horizontal` | Grid direction, right split, or down split |
 
-Explicit flags override a selected recruitment profile, which overrides normal settings defaults.
+Explicit flags override settings defaults.
 
 ## See also
 

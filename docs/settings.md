@@ -1,6 +1,6 @@
 ---
 title: Settings
-description: Configure captain and crew defaults with layered settings files and explicit recruitment profiles.
+description: Configure captain and crew defaults with layered settings files and explicit overrides.
 section: Guides
 order: 14
 ---
@@ -72,48 +72,6 @@ resolve to `[captain] model = "strong"` (only the global file sets it),
 `[models.claude] cheap = "claude-fable-5-1"` (the project file wins), and
 `mid`/`strong` still on their built-in defaults (neither file mentions them).
 
-## Recruitment profiles
-
-Select a named preset with `captain crew --profile review --task "Review this change"`.
-Profiles live in the same global and project settings files:
-
-```toml
-[profiles.review]
-agent = "codex"
-model = "mid"
-execution = "foreground"
-checkout = "auto"
-placement = "tab"
-
-[profiles.research]
-agent = "codex"
-model = "cheap"
-execution = "background"
-```
-
-All five keys are optional. `agent` accepts the usual providers, `model` accepts
-a tier or model name, `execution` accepts `foreground` or `background`, `checkout`
-accepts `auto`, `shared`, or `worktree`, and `placement` accepts `auto`, `pane`, or `tab`.
-Project keys override global keys
-within the named profile. Explicit flags override that profile, then omitted
-fields use existing recruitment defaults. Model tiers resolve for the effective
-agent. `--foreground` overrides a background profile; `--background` overrides
-foreground execution. Explicit split flags imply pane placement ahead of the
-profile's placement.
-
-Profiles are only selected by `--profile`; there is no implicit default profile.
-Unknown names, unknown keys and invalid values fail before crew allocation.
-Background execution still requires codex or pi, accepts only read/search grants,
-and rejects placement, ownership and handoff inputs, including profile placement.
-Shared-checkout crew see the captain's dirty, staged, and untracked files; isolated
-crew use a detached Git worktree. Profiles cannot contain `owns`, `allow`, tasks or
-any other assignment grants.
-
-Profile recruits print and save `profile`, `effective`, and per-field `sources`
-in their crew record. Effective values include the resolved model ID and actual
-placement; sources identify flags, profile keys and settings files, or existing
-defaults. Recruitment without `--profile` keeps its existing behavior.
-
 ## Create a settings file
 
 ```sh
@@ -147,6 +105,8 @@ and is exactly what `captain init` writes. The tables cover:
   project can set false) and their total size cap (`user_limit`, refused at 16000 or
   more so the 32000-character launch digest cut never reaches them). See
   [memory](memory.md#user-scope).
+- `[profiles]`: `max_bytes`, the size cap on a rendered [skill profile](profiles.md).
+  Recruitment presets in `[profiles.NAME]` tables were removed; pass flags instead.
 - `[lifetime]`: managed-writer startup, termination and shutdown timeouts, plus polling interval.
 - `[panel]`: automatic launch and display settings for the
   [captain side panel](captain.md#side-panel). See [side panel settings](#side-panel-settings).
@@ -164,7 +124,7 @@ explicit `worktree` request is refused. When enabled, `[crew] checkout = "auto"`
 uses a detached Git worktree for writable recruits with no owned paths or ownership
 overlap, and otherwise shares the captain checkout. `shared` and `worktree` force
 the choice; isolation requires an ordinary Git checkout and cannot cover owned
-paths outside it. `--checkout` and a selected profile override the setting.
+paths outside it. `--checkout` overrides the setting.
 
 CLI flags still win over settings for one invocation. An empty `[captain] model`
 passes no model flag, leaving the choice to the native CLI. A tier resolves through
@@ -181,8 +141,8 @@ dashboard prints `captain: no dashboard pane: ...` but does not stop the captain
 | A tier value in `[models.<provider>]` that matches no known model | Kept literally and passed to that CLI as written, so a model newer than this release still works. |
 | `[captain] model` that matches no known model | The launch fails, naming the options: `No claude model matches 'gigantic'. Tiers: cheap, mid, strong. Options: claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-1.` |
 | `[captain] agent` outside `claude`, `codex`, `pi`, `grok` | The launch fails naming them, rather than trying to run it. |
-| A value of the wrong type (`model = 123`, `enabled = "true"`, `interval = "5"`) | Ignored, and the setting falls back to the shipped default. Malformed `[placement]` shapes and selected profiles fail loudly. Nothing is coerced across types: a string is never read as a boolean or a number. The one latitude is an int where a float is wanted, so `interval = 5` works. |
-| An unknown table or key | Ignored, except unknown keys in a selected profile, which fail. |
+| A value of the wrong type (`model = 123`, `enabled = "true"`, `interval = "5"`) | Ignored, and the setting falls back to the shipped default. Malformed `[placement]` shapes fail loudly. Nothing is coerced across types: a string is never read as a boolean or a number. The one latitude is an int where a float is wanted, so `interval = 5` works. |
+| An unknown table or key | Ignored. A `[profiles.NAME]` table is a removed recruitment preset: it is ignored until `--profile NAME` selects it, and then fails. |
 
 The difference between the first two rows is deliberate: a `[models.*]` tier is a
 pass-through to the CLI, while `[captain] model` is resolved up front so a typo
@@ -215,6 +175,7 @@ file that simply does not exist is not an error: that is the normal case.
 | `crew.checkout` | `auto` | Checkout selection when isolation is enabled |
 | `crew.wait_timeout` | `86400` | Default wait timeout in seconds |
 | `crew.background_timeout` | `1800` | Background turn timeout in seconds |
+| `profiles.max_bytes` | `4096` | Size cap in UTF-8 bytes for one rendered skill profile |
 | `memory.user_enabled` | `true` | Load user preferences automatically |
 | `memory.user_limit` | `4000` | User-preference digest character limit, below 16000 |
 | `lifetime.startup_timeout` | `5.0` | Managed startup timeout in seconds |
@@ -243,5 +204,6 @@ above 0 and below 1, and all three time values must be positive.
 - [Models and tiers](models.md)
 - [Placement](placement.md)
 - [Dashboard](dashboard.md)
+- [Skill profiles](profiles.md)
 - [Plugins](plugins.md)
 - [Memory](memory.md)

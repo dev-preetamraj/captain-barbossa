@@ -15,7 +15,10 @@ captain quiet --task "Draft a commit message" --diff staged
 captain quiet --task "Review this diff against AGENTS.md" --diff worktree
 captain quiet --task "Explain this traceback: ..." --model mid
 captain quiet --task "Fix the typo in the heading" --write docs/quickstart.md
+captain quiet --profile writing --task "Draft release notes" --diff staged
 ```
+
+`--profile NAME` puts a [skill profile](profiles.md) between the quiet instructions and your task.
 
 A captain must already exist in the session: quiet borrows its provider and resolves the requested model for that provider. It uses `[crew] model`, shipped as `cheap`, when `--model` is omitted.
 

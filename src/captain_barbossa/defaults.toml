@@ -28,6 +28,10 @@ wait_timeout = 86400
 # records a failure. Bounded so no unattended worker outlives its usefulness.
 background_timeout = 1800
 
+[profiles]
+# Maximum UTF-8 bytes in one rendered crew skill profile.
+max_bytes = 4096
+
 [memory]
 # Load `--scope user` preferences into every captain launch, resume and `recover`.
 # A project's own settings can set false to keep them out of its sessions.

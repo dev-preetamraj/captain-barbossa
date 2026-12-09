@@ -6,6 +6,26 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.61.0] - 2026-12-09
+
+Summary: Skill profiles give crew a curated rule set, starting with a writing profile.
+
+### Added
+
+- Skill profiles: `--profile NAME` on `crew`, `crew --background` and `quiet` adds a
+  curated rule set to the worker's instructions. The bundled `writing` profile adapts
+  rules from pstack (MIT), with the notice in `THIRD_PARTY_NOTICES.md`.
+- `captain profile list` and `captain profile show NAME`. The captain's instructions
+  list each profile's `use_when`; it picks a fitting one and uses any the user names.
+- Personal profiles in `~/.captain/profiles/NAME.toml`, and `[profiles] max_bytes`
+  (4096) as the size cap on a rendered profile. See `docs/profiles.md`.
+
+### Removed
+
+- Recruitment presets (`[profiles.NAME]` settings tables). `--profile` now selects a
+  skill profile, and a name that matches an old preset fails with a message saying so.
+  Pass `--agent`, `--model`, `--background`, `--checkout` and `--placement` directly.
+
 ## [0.60.0] - 2026-12-08
 
 ### Changed

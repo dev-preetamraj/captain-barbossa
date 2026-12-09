@@ -2,7 +2,7 @@
 title: Troubleshooting
 description: Diagnose installation, native startup, permission, model, plugin, session, and memory failures.
 section: Reference
-order: 18
+order: 19
 ---
 
 Read the affected pane and `captain status` before retrying a blocked action. This page helps users distinguish startup attention, assignment gates, and retained cleanup state.
@@ -118,7 +118,7 @@ Older or untrusted pane-mode Codex hooks can fall back to native prompts. Trust 
 - **Codex's picker has rows off-screen:** scroll it in the pane, or close it and choose a listed model. Captain does not assume an invisible entry is available.
 - **A switch needs an empty composer:** clear the human draft or resolve the prompt yourself; Captain refuses to type over it.
 - **`[worktree-disabled]`:** isolation is disabled by default. Drop the worktree request, use `--checkout shared`, or explicitly enable isolation in settings.
-- **Unknown or invalid recruitment profile:** fix the named key in the named settings file. Validation happens before allocation.
+- **Unknown or invalid skill profile:** run `captain profile list` for the names. An invalid file error names the path and the reason, so fix that file in `~/.captain/profiles/`. A `[profiles.NAME]` settings table is also an error, because recruitment presets were removed; pass the flags directly. Validation happens before allocation. See [Skill profiles](profiles.md).
 - **Ambiguous name or model:** use an exact entry from the error's available options.
 
 ## Plugin context

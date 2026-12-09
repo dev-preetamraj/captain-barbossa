@@ -6,6 +6,7 @@ on:
     paths:
       - 'docs/**'
       - 'install.sh'
+      - 'CHANGELOG.md'
       - '!docs/_internal/**'
 
 permissions: {}
