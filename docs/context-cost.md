@@ -2,7 +2,7 @@
 title: Context and cost
 description: Understand launch context, repeated token usage, and ways to reduce unnecessary model spend.
 section: Guides
-order: 16
+order: 17
 ---
 
 A captain carries native CLI instructions, project context, and Captain's role instructions before it starts your task. This page helps you reduce unnecessary context and interpret the resulting usage.
@@ -42,7 +42,8 @@ Dollar values are estimates or native usage reports, not your subscription bill.
 | Plugin context per plugin and role | 16,384 UTF-8 bytes by default, including section formatting |
 | User-approved plugin allowance | 1 through 30,720 bytes in the home registration |
 | All plugin sections in one launch | 32,768 bytes total; sections that do not fit are omitted whole |
-| Crew model | `cheap`, unless settings, a selected profile, or flags override it |
+| Crew model | `cheap`, unless settings or flags override it |
+| Skill profile | One section per worker, at most `[profiles] max_bytes`, shipped as 4096 UTF-8 bytes |
 
 Bytes, characters, and model tokens are different units. Plugin byte limits are not token estimates; on Linux, an oversized Codex startup argument can shorten the recovery digest further while preserving plugin sections.
 

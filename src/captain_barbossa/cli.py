@@ -10,7 +10,7 @@ from pathlib import Path
 from . import __version__
 from .checkout import captain_worktrees
 from .checkout.execution import active_project
-from .commands import do, inspection
+from .commands import do, inspection, profiles
 from .commands.agents import (
     create_crew,
     dismiss_crew,
@@ -118,6 +118,7 @@ def parser(*, plan=False):
     plan_command.add_argument("--session", default=argparse.SUPPRESS)
     inspection.add_arguments(commands)
     do.add_arguments(commands)
+    profiles.add_arguments(commands)
     result = commands.add_parser("result", help="review or transfer isolated crew work")
     result_actions = result.add_subparsers(dest="result_command", required=True)
     collect = result_actions.add_parser("collect")
@@ -166,7 +167,7 @@ def parser(*, plan=False):
     )
     crew.add_argument("--task", required=True)
     add_label_argument(crew)
-    crew.add_argument("--profile", help="recruitment preset from [profiles.NAME] settings")
+    crew.add_argument("--profile", help="skill profile (captain profile list)")
     crew.add_argument(
         "--checkout", choices=("auto", "shared", "worktree"), help="crew checkout isolation"
     )
@@ -180,9 +181,7 @@ def parser(*, plan=False):
         action="store_true",
         help="one read-only headless turn with no pane; its report arrives through wait",
     )
-    execution.add_argument(
-        "--foreground", action="store_true", help="open a pane/tab, overriding profile execution"
-    )
+    execution.add_argument("--foreground", action="store_true", help=argparse.SUPPRESS)
     crew.add_argument(
         "--placement",
         "--p",
@@ -643,6 +642,9 @@ def main(argv=None):
         if args.command and (args.rename is not None or args.resume is not None):
             # guard_crew passes crew subcommands, so a flag riding one must not run.
             raise LaunchPlanError("invalid-arguments", "--rename and --resume take no subcommand.")
+        if args.command == "profile":
+            profiles.run(args)
+            return 0
         if args.command == "launch-plan":
             print(json.dumps(launch_plan(args, active_project())))
             return 0

@@ -56,7 +56,7 @@ read repo state, add session memory, and use `ask`, `done`, and `check` for thei
 own assignment. `memory show` is forced to repo scope. Crew cannot inspect other
 session/project state or recruit, answer, reassign, or dismiss crew.
 
-A direct command without `--background` or a background profile opens a pane;
+A direct command without `--background` opens a pane;
 the read-only background default is a captain instruction, not automatic CLI conversion.
 
 ## Checkout and results
@@ -87,13 +87,14 @@ checkout, unstaged. Discarding results requires user authorization. `worktree li
 returns separate `captain` (project-wide) and `crew` (selected-session) arrays;
 `worktree cleanup` acts only on isolated crew checkouts.
 
-## Recruitment profiles
+## Skill profiles
 
-`--profile NAME` selects `[profiles.NAME]` from settings. Profiles bundle agent,
-model, execution, checkout, and placement, but never tasks, ownership, or action
-grants. Explicit flags win; omitted profile keys keep normal defaults. There is
-no implicit default profile. `--foreground` overrides background execution.
-Recruitment saves effective choices and their sources in the crew record.
+`--profile NAME` adds a curated rule set to the worker's instructions. It works
+with foreground and `--background` crew and changes nothing else: agent, model,
+checkout, placement, ownership and grants come from the usual flags and settings.
+The captain picks a profile from its `use_when` text and uses one you name. The
+crew record keeps the profile name, revision and rendered text. See
+[Skill profiles](profiles.md).
 
 ## Foreground transport
 
@@ -538,8 +539,8 @@ native sandbox enabled; these commands are not broad native allow rules.
 | `--label TEXT` | Optional 2–4 word [side panel](captain.md#side-panel) label for `crew` or `assign`; does not replace `--task` |
 | `--owns PATH`, `--allow ACTION` | Repeatable ownership and grants |
 | `--agent`, `--model` | Override provider and tier or model |
-| `--profile NAME` | Apply an explicit recruitment preset |
-| `--background`, `--foreground` | Mutually exclusive execution choices |
+| `--profile NAME` | Add a [skill profile](profiles.md) to the worker's instructions |
+| `--background` | One read-only headless turn with no pane |
 | `--checkout auto\|shared\|worktree` | Checkout choice; default `auto` |
 | `--placement`, `--p` | `pane`, `tab`, or `auto` |
 | `--split-pane ID_OR_AUTO` | Select the pane to split |
@@ -560,3 +561,4 @@ native sandbox enabled; these commands are not broad native allow rules.
 - [Placement](placement.md)
 - [Models and tiers](models.md)
 - [Settings](settings.md)
+- [Skill profiles](profiles.md)

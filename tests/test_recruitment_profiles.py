@@ -1,18 +1,18 @@
-"""Explicit profiles layer choices without changing assignment authority."""
+"""Skill profiles enrich worker context without changing recruitment choices."""
 
 import contextlib
 import io
 import json
-from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from captain_barbossa import cli
-from captain_barbossa.commands import agents, profiles
+from captain_barbossa.commands import agents, do, profiles
 from captain_barbossa.coordination import background, protocol
 from captain_barbossa.foundation import config, runtime, sessions
 from captain_barbossa.foundation.store import read_json
+from captain_barbossa.native import instructions, skill_profiles
 from captain_barbossa.native.pane import Pane
-from captain_barbossa.workspace.placement import Placement
 from tests.home_isolation import SessionCase, pane_transport
 
 
@@ -22,8 +22,11 @@ class RecruitmentProfilesTests(SessionCase):
         pane_transport(self)
         self.directory, self.meta = sessions.session(self.project, self.pane, create=True)
         self.settings = {}
-        self.real_settings = config.settings.__wrapped__
-        self.real_source = config.source
+        self.text = "Skill profile review: inspect carefully"
+        self.profile = SimpleNamespace(name="review", revision=1, text=self.text)
+        self.load = self.enterContext(
+            patch.object(skill_profiles, "load", return_value=self.profile)
+        )
         self.enterContext(
             patch.object(config, "settings", lambda: config.merge(config.defaults(), self.settings))
         )
@@ -63,89 +66,54 @@ class RecruitmentProfilesTests(SessionCase):
         result, _ = self.recruit_with_stderr(*flags)
         return result
 
-    def test_global_and_project_keys_merge_and_keep_their_sources(self):
-        home = self.project / "home"
-        global_path = home / config.SETTINGS_PATH
-        project_path = self.project / config.SETTINGS_PATH
-        global_path.parent.mkdir(parents=True)
-        project_path.parent.mkdir(parents=True)
-        global_path.write_text('[profiles.review]\nagent="codex"\nmodel="cheap"\n')
-        project_path.write_text('[profiles.review]\nmodel="strong"\nplacement="tab"\n')
-        with (
-            patch.object(Path, "home", return_value=home),
-            patch.object(config, "project_settings", return_value=project_path),
-            patch.object(config, "settings", self.real_settings),
-            patch.object(config, "source", self.real_source),
-        ):
-            args, sources = profiles.apply(self.args("--profile", "review"))
-        self.assertEqual((args.crew_agent, args.model, args.placement), ("codex", "strong", "tab"))
-        self.assertIn(str(global_path), sources["agent"])
-        self.assertIn(str(project_path), sources["model"])
-
-    def test_flags_override_profile_and_models_resolve_for_effective_agent(self):
-        self.settings = {
-            "profiles": {
-                "review": {
-                    "agent": "claude",
-                    "model": "cheap",
-                    "execution": "background",
-                    "placement": "tab",
-                }
-            }
-        }
-        result = self.recruit(
-            "--profile", "review", "--agent", "codex", "--model", "strong", "--foreground"
-        )
-        self.assertEqual(result["profile"], "review")
-        self.assertEqual(result["effective"]["agent"], "codex")
+    def test_foreground_profile_is_snapshotted_and_appended_to_instructions(self):
+        with patch.object(instructions, "native_args", wraps=instructions.native_args) as native:
+            result = self.recruit(
+                "--profile", "review", "--agent", "codex", "--model", "strong", "--placement", "tab"
+            )
+        self.load.assert_called_once_with("review")
+        self.assertIn(self.text, native.call_args.args[1])
+        self.assertEqual(result["provider"], "codex")
+        self.assertEqual(result["placement"], "tab")
         self.assertEqual(result["model"], config.defaults()["models"]["codex"]["strong"])
-        self.assertEqual(result["sources"]["agent"], "--agent")
-        self.assertEqual(result["sources"]["execution"], "--foreground")
-        self.assertIn("profiles.review", result["sources"]["placement"])
-        saved = read_json(self.directory / "session.json")["crew"][result["id"]]
-        for key in ("profile", "effective", "sources"):
-            self.assertEqual(result[key], saved[key])
-
-    def test_profile_tier_uses_flag_agent_and_explicit_placement_wins(self):
-        self.settings = {
-            "profiles": {"review": {"agent": "claude", "model": "mid", "placement": "pane"}}
+        expected = {
+            "name": "review",
+            "revision": 1,
+            "text": self.text,
         }
-        result = self.recruit("--profile", "review", "--agent", "codex", "--placement", "tab")
-        self.assertEqual(result["model"], config.defaults()["models"]["codex"]["mid"])
-        self.assertIn("profiles.review", result["sources"]["model"])
-        self.assertEqual(result["effective"]["placement"], "tab")
-        self.assertEqual(result["sources"]["placement"], "--placement")
-
-    def test_placement_auto_flag_overrides_profile_through_recruitment(self):
-        self.settings = {"profiles": {"review": {"agent": "codex", "placement": "tab"}}}
-
-        def herdr(*command, **_kwargs):
-            if command[:2] == ("tab", "list"):
-                return {"tabs": [{"tab_id": self.pane["tab_id"]}]}
-            if command[:2] == ("pane", "list"):
-                return {"panes": [self.pane]}
-            if command[:2] == ("pane", "split"):
-                return {
-                    "pane": {
-                        "pane_id": "w1:p10",
-                        "tab_id": self.pane["tab_id"],
-                        "terminal_id": "crew-terminal",
-                    }
-                }
-            return {
-                "root_pane": {"pane_id": "w1:p9", "terminal_id": "crew-terminal"},
-                "tab_id": "w1:t9",
-            }
-
-        self.api.side_effect = herdr
-        result, printed = self.recruit_with_stderr("--profile", "review", "--placement", "auto")
-        self.assertEqual(result["effective"]["placement"], "pane")
-        self.assertEqual(result["sources"]["placement"], "--placement")
-        self.assertIn('"placement": "--placement"', printed)
+        self.assertEqual(result["skill_profile"], expected)
         saved = read_json(self.directory / "session.json")["crew"][result["id"]]
-        for key in ("profile", "effective", "sources"):
-            self.assertEqual(result[key], saved[key])
-        self.assertEqual(saved["sources"]["placement"], "--placement")
+        self.assertEqual(saved["skill_profile"], expected)
+        self.assertNotIn("effective", saved)
+        self.assertNotIn("profile", saved)
+
+    def test_followup_keeps_snapshot_without_reloading_profile(self):
+        result = self.recruit("--profile", "review", "--agent", "codex", "--placement", "tab")
+        with protocol.checkpoint(self.directory) as state:
+            previous = state["active"][result["id"]]
+            assignment = state["assignments"][previous]
+            assignment.update(state="done", pending=None, ack_seq=len(assignment["notices"]))
+        self.load.side_effect = runtime.CaptainError("profile removed since recruitment")
+        args = cli.parser().parse_args(
+            [
+                "--session",
+                self.meta["id"],
+                "assign",
+                result["id"],
+                "--task",
+                "follow up",
+                "--handoff",
+                previous,
+            ]
+        )
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            patch.object(protocol, "deliver", return_value="message-id"),
+        ):
+            agents.protocol_command(args, self.pane, self.project)
+        saved = read_json(self.directory / "session.json")["crew"][result["id"]]
+        self.assertEqual(saved["skill_profile"], result["skill_profile"])
+        self.load.assert_called_once_with("review")
 
     def test_no_profile_short_placement_flag_recruits_with_flag_provenance(self):
         result, printed = self.recruit_with_stderr("--agent", "codex", "--p", "tab")
@@ -154,108 +122,88 @@ class RecruitmentProfilesTests(SessionCase):
         saved = read_json(self.directory / "session.json")["crew"][result["id"]]
         self.assertEqual(saved["placement"], result["placement"])
         self.assertNotIn("sources", saved)
+        self.assertNotIn("skill_profile", saved)
+        self.load.assert_not_called()
         self.assertNotIn("profile", result)
         self.assertNotIn("profile", saved)
 
-    def test_background_flag_overrides_profile_execution(self):
-        self.settings = {"profiles": {"research": {"agent": "codex", "execution": "foreground"}}}
-        with patch.object(background, "start"):
-            result = self.recruit("--profile", "research", "--background")
-        self.assertEqual(result["effective"]["execution"], "background")
-        self.assertEqual(result["sources"]["execution"], "--background")
-        self.api.assert_not_called()
-
-    def test_background_profile_persists_choices_and_cannot_grant_permissions(self):
-        self.settings = {"profiles": {"research": {"agent": "codex", "execution": "background"}}}
-        with patch.object(background, "start"):
-            result = self.recruit("--profile", "research", "--allow", "read")
+    def test_background_profile_is_snapshotted_and_included_in_prompt(self):
+        with (
+            patch.object(background, "start"),
+            patch.object(background, "headless_argv", wraps=background.headless_argv) as argv,
+        ):
+            result = self.recruit("--profile", "review", "--background", "--agent", "codex")
         self.api.assert_not_called()
         self.assertEqual(result["execution"], "background")
-        self.assertEqual(result["effective"]["model"], result["model"])
-        self.assertIn("profiles.research", result["sources"]["execution"])
-        saved = read_json(self.directory / "session.json")["crew"][result["id"]]
-        self.assertEqual(saved["sources"], result["sources"])
-        self.assertNotIn("placement", result["effective"])
+        self.assertIn(self.text, argv.call_args.args[2])
 
-    def test_a_valid_profile_resolves_each_source_once_for_the_effective_output(self):
-        self.settings = {"profiles": {"review": {"agent": "codex", "model": "cheap"}}}
-        with patch.object(config, "source", return_value=None) as source:
-            profiles.apply(self.args("--profile", "review"))
-        self.assertEqual(source.call_count, 2)
-
-    def test_an_invalid_profile_field_names_the_file_that_set_it(self):
-        self.settings = {"profiles": {"review": {"agent": "wrong"}}}
-        with (
-            patch.object(config, "source", return_value=Path("/set/here.toml")),
-            self.assertRaisesRegex(runtime.CaptainError, "invalid agent.*/set/here.toml"),
-        ):
-            profiles.apply(self.args("--profile", "review"))
-
-    def test_invalid_profiles_and_background_combinations_allocate_nothing(self):
-        cases = [
-            ({}, (), "Unknown recruitment profile"),
-            ({"review": "codex"}, (), "must be a table"),
-            ({"review": {"owns": ["src"]}}, (), "unknown key"),
-            ({"review": {"allow": ["edit"]}}, (), "unknown key"),
-            ({"review": {"agent": "wrong"}}, (), "invalid agent"),
-            ({"review": {"model": 123}}, (), "nonempty string"),
-            ({"review": {"execution": "daemon"}}, (), "invalid execution"),
-            ({"review": {"placement": "window"}}, (), "invalid placement"),
-            ({"review": {"agent": "codex", "model": "nonesuch"}}, (), "No codex model"),
-            ({"review": {"agent": "claude", "execution": "background"}}, (), "background-provider"),
-            (
-                {"review": {"agent": "codex", "execution": "background", "placement": "tab"}},
-                (),
-                "background-flags",
-            ),
-            (
-                {"review": {"agent": "codex", "execution": "background"}},
-                ("--allow", "edit"),
-                "background-read-only",
-            ),
-            (
-                {"review": {"agent": "codex", "execution": "background"}},
-                ("--owns", "src"),
-                "background-flags",
-            ),
-        ]
-        for table, flags, error in cases:
-            self.settings = {"profiles": table}
+    def test_invalid_profile_allocates_nothing(self):
+        self.load.side_effect = runtime.CaptainError("Unknown skill profile")
+        for flags in ((), ("--background",)):
             with (
-                self.subTest(table=table, flags=flags),
-                self.assertRaisesRegex(runtime.CaptainError, error),
+                self.subTest(flags=flags),
+                patch.object(agents, "session") as session,
+                self.assertRaisesRegex(runtime.CaptainError, "Unknown skill profile"),
             ):
-                self.recruit("--profile", "review", *flags)
-            self.assertEqual(read_json(self.directory / "session.json")["crew"], {})
+                self.recruit("--profile", "missing", *flags)
+            session.assert_not_called()
         self.api.assert_not_called()
 
-    def test_split_flags_override_profile_placement_and_omissions_keep_defaults(self):
-        self.settings = {"profiles": {"review": {"agent": "codex", "placement": "tab"}}}
-        args, sources = profiles.apply(self.args("--profile", "review", "--direction", "vertical"))
-        rec = Placement(self.pane, sessions.Session(self.directory, self.meta)).resolve(
-            args, self.directory
-        )
-        self.assertEqual(rec.placement, "pane")
-        self.assertNotIn("placement", sources)
-        self.assertEqual(rec.model, config.defaults()["models"]["codex"]["cheap"])
+    def test_legacy_presets_error_with_plain_flag_migration(self):
+        self.settings = {"profiles": {"review": {"agent": "codex"}}}
+        with self.assertRaisesRegex(runtime.CaptainError, "removed.*plain --agent"):
+            self.recruit("--profile", "review")
+        self.load.assert_not_called()
+        self.api.assert_not_called()
+        self.assertEqual(read_json(self.directory / "session.json")["crew"], {})
 
-    def test_checkout_profile_and_explicit_flag_precedence(self):
-        self.settings = {"profiles": {"review": {"checkout": "worktree"}}}
-        args, sources = profiles.apply(self.args("--profile", "review"))
-        self.assertEqual(args.checkout, "worktree")
-        self.assertIn("profiles.review", sources["checkout"])
-        args, sources = profiles.apply(self.args("--profile", "review", "--checkout", "shared"))
-        self.assertEqual(args.checkout, "shared")
-        self.assertNotIn("checkout", sources)
-        self.settings = {"profiles": {"review": {"checkout": "auto"}}}
-        self.assertEqual(profiles.apply(self.args("--profile", "review"))[0].checkout, "auto")
-        self.settings = {"profiles": {"review": {"checkout": "copy"}}}
-        with self.assertRaisesRegex(runtime.CaptainError, "invalid checkout"):
-            profiles.apply(self.args("--profile", "review"))
+    def test_omitting_profile_does_not_load_or_read_presets(self):
+        with patch.object(config, "lookup") as lookup:
+            self.assertIsNone(profiles.selected(None))
+        lookup.assert_not_called()
+        self.load.assert_not_called()
 
-    def test_no_profile_does_not_read_profiles_or_change_arguments(self):
-        self.settings = {"profiles": {"broken": 123}}
-        args = self.args("--agent", "codex")
-        resolved, sources = profiles.apply(args)
-        self.assertIs(resolved, args)
-        self.assertEqual(sources, {})
+    def test_quiet_rejects_invalid_profile_before_launch(self):
+        self.load.side_effect = runtime.CaptainError("Unknown skill profile")
+        args = cli.parser().parse_args(["quiet", "--task", "review", "--profile", "missing"])
+        with (
+            patch.object(do, "capture") as capture,
+            self.assertRaisesRegex(runtime.CaptainError, "Unknown skill profile"),
+        ):
+            do._quiet(args, self.project, self.directory)
+        capture.assert_not_called()
+
+    def test_quiet_appends_profile_to_prompt(self):
+        (self.directory / "captain.json").write_text('{"provider":"codex"}')
+        args = cli.parser().parse_args(["quiet", "--task", "review", "--profile", "review"])
+        with (
+            patch.object(do, "executable", return_value="/bin/codex"),
+            patch.object(do, "headless_argv", return_value=["codex"]) as argv,
+            patch.object(
+                do, "capture", return_value=SimpleNamespace(stdout="ok", stderr="", returncode=0)
+            ),
+            patch.object(do, "headless_report", return_value=("ok", {})),
+        ):
+            do._quiet(args, self.project, self.directory)
+        self.assertIn(self.text, argv.call_args.args[2])
+
+    def test_profile_commands_need_no_session_or_pane(self):
+        with (
+            patch.object(skill_profiles, "index", return_value="review: use_when reviewing"),
+            patch.object(cli, "current_pane") as pane,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(cli.main(["profile", "list"]), 0)
+            self.assertEqual(cli.main(["profile", "show", "review"]), 0)
+        self.assertIn("use_when reviewing", output.getvalue())
+        self.assertIn(self.text, output.getvalue())
+        pane.assert_not_called()
+
+    def test_captain_gets_index_but_crew_does_not(self):
+        with patch.object(skill_profiles, "index", return_value="PROFILE INDEX") as index:
+            captain = instructions.agent_instructions(self.directory, "captain")
+            crew = instructions.agent_instructions(self.directory, "crew member Jack")
+        self.assertIn("PROFILE INDEX", captain)
+        self.assertIn("always use one the user names", captain)
+        self.assertNotIn("PROFILE INDEX", crew)
+        index.assert_called_once_with()

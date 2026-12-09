@@ -9,7 +9,7 @@ Use tiers to choose a model for the complexity of an assignment, or select a mod
 
 ## Choose a tier
 
-Crew default to `[crew] model = "cheap"` unless a flag or selected profile overrides it. Use `cheap` for focused work following an existing pattern, `mid` for a normal feature, and `strong` for design, difficult debugging, or long-context work.
+Crew default to `[crew] model = "cheap"` unless a flag or setting overrides it. Use `cheap` for focused work following an existing pattern, `mid` for a normal feature, and `strong` for design, difficult debugging, or long-context work.
 
 Retier when the work changes, rather than using importance alone to choose the most expensive tier:
 

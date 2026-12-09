@@ -813,15 +813,13 @@ for (const mode of ["tui", "rpc"]) {
 """
         )
 
-    def test_background_auto_sweep_uses_persisted_profile_effective_execution(self):
+    def test_background_auto_sweep_uses_execution_with_a_skill_profile(self):
         self.run_js(r"""
 const { writeFileSync } = await import("node:fs");
 const ctx = { ui: { notify: (...args) => notices.push(args) },
   sessionManager: { getBranch: () => history } };
 const record = { incarnation_id: "i1", provider: "codex", execution: "background",
-  status: "started", profile: "nightly",
-  effective: { agent: "codex", model: "gpt-test", execution: "background" },
-  sources: { execution: "[profiles.nightly] execution from settings" } };
+  status: "started" };
 const persisted = JSON.stringify({ crew: { jack: record } });
 assert.doesNotMatch(persisted, /--background/);
 writeFileSync(join(dirname(path), "session.json"), persisted);

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from ..foundation.sessions import session_name
+from . import skill_profiles
 from .eventlog import DELIVERY_HOOKS
 from .models import HOOK_DELIVERED, codex_stop_hooks, native_model_args
 
@@ -264,6 +265,11 @@ crew -> step down); it keeps the pane and the conversation:
   CAPTAIN model 'NAME' cheap|mid|strong|<model>
 """
     )
+    if not is_crew:
+        duties += (
+            "\nPick --profile whose use_when fits the assignment; always use one the user names; "
+            "omit when none fits.\n" + skill_profiles.index() + "\n"
+        )
     return f"""You are {role} in a Captain Barbossa session inside Herdr.
 Use the native CLI normally; keep the user's requested scope minimal.
 Use the launcher's unique Pirates of the Caribbean name exactly: one word, proper

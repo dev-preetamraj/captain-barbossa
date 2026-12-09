@@ -2,7 +2,7 @@
 title: Plugins
 description: Register organization plugins that supply launch context and crew command denials, or implement the plugin protocol.
 section: Guides
-order: 15
+order: 16
 ---
 
 Plugins are executables that supply organization context and crew command denials without a Captain fork. This guide covers registration for users and the protocol for plugin authors.

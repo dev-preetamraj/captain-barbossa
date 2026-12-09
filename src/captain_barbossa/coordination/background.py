@@ -125,7 +125,11 @@ def prepare(crew, project, provider, binary, model, task, assignment_id, context
         crew, incarnation=crew.record["incarnation_id"], project=project, background=True
     )
     environment.update(history["env"])
-    prompt = f"{QUIET_PROMPT}{context}\n\n{task}"
+    profile_text = (crew.record.get("skill_profile") or {}).get("text", "")
+    prompt = f"{QUIET_PROMPT}{context}"
+    if profile_text:
+        prompt += "\n\n" + profile_text
+    prompt += f"\n\n{task}"
     argv = headless_argv(provider, binary, prompt, model=model, isolated=True)
     argv[-1:-1] = history["argv"]
     ref = lifetime.prepare(crew.session, crew.record, argv, environment, execution_root)

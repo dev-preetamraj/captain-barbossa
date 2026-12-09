@@ -780,7 +780,7 @@ def refuse_background(crew, action):
         )
 
 
-def choose_checkout(args, project, directory, profile_source=None):
+def choose_checkout(args, project, directory):
     """The crew checkout and why: explicit choices win, auto isolates only contention."""
     explicit = getattr(args, "checkout", None)
     checkout = explicit or config.text("crew", "checkout")
@@ -792,7 +792,7 @@ def choose_checkout(args, project, directory, profile_source=None):
     )
     git = content / ".git"
     if explicit:
-        source = profile_source or "--checkout"
+        source = "--checkout"
     else:
         where = config.source("crew", "checkout")
         source = f"[crew] checkout from {where}" if where else "[crew] checkout"
@@ -980,7 +980,7 @@ def create_crew(args, pane, project):
             "or omit NAME to assign one automatically. Names must be at most 16 characters."
         )
     check_text(args.task, "task")
-    args, profile_sources = profiles.apply(args)
+    profile = profiles.selected(getattr(args, "profile", None))
     paneless = getattr(args, "background", False)
     if paneless:
         background.refuse_flags(args)
@@ -996,11 +996,7 @@ def create_crew(args, pane, project):
     with crew_meta(current.directory) as meta:
         current = current._replace(meta=meta)
         # Under the crew lock, so a same-session recruit cannot slip into the gap.
-        checkout, checkout_source = choose_checkout(
-            args, project, current.directory, profile_sources.get("checkout")
-        )
-        if "checkout" in profile_sources:
-            profile_sources["checkout"] = checkout_source
+        checkout, checkout_source = choose_checkout(args, project, current.directory)
         if not managed and checkout == "shared":
             print(
                 "captain: legacy shared crew uses an unmanaged launch; native-history cleanup is "
@@ -1019,25 +1015,12 @@ def create_crew(args, pane, project):
             sources = rec.sources
         sources["checkout"] = checkout_source
         recruitment = {}
-        if getattr(args, "profile", None) is not None:
-            sources.setdefault(
-                "execution", "--foreground" if args.foreground else "existing foreground default"
-            )
-            sources.update(profile_sources)
-            effective = {
-                "agent": provider,
-                "model": model,
-                "execution": "background" if paneless else "foreground",
-                "checkout": checkout,
+        if profile is not None:
+            recruitment["skill_profile"] = {
+                "name": profile.name,
+                "revision": profile.revision,
+                "text": profile.text,
             }
-            if not paneless:
-                effective.update(placement=placement, direction=direction, split_pane=split_pane)
-                sources["direction"] = "--direction" if args.direction else "automatic placement"
-                sources["split_pane"] = "--split-pane" if args.split_pane else "automatic placement"
-            recruitment = {"profile": args.profile, "effective": effective, "sources": sources}
-            print(
-                f"Recruitment profile: {json.dumps(recruitment, sort_keys=True)}", file=sys.stderr
-            )
         print(f"Recruitment sources: {json.dumps(sources, sort_keys=True)}", file=sys.stderr)
         binary = executable(provider)
         name = args.name
@@ -1155,6 +1138,8 @@ def create_crew(args, pane, project):
                 **({"protocol": True} if crew.is_protocol else {}),
             )
             instruction_text += plugin_context
+            if profile is not None:
+                instruction_text += "\n\n" + crew.record["skill_profile"]["text"]
             events = crew.events
             private_dir(events.parent)
             events.write_text("", encoding="utf-8")

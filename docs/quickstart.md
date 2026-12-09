@@ -39,7 +39,7 @@ The captain's instructions default delegated read-only work to background crew. 
 captain crew --background --agent codex --task "Review the current changes"
 ```
 
-The first available name is normally Jack. Background crew use Codex or pi and run one read-only turn. A direct `captain crew` command without `--background` or a background profile instead opens a foreground pane. Ask for a foreground reviewer if you want a native terminal; writable assignments normally use one.
+The first available name is normally Jack. Background crew use Codex or pi and run one read-only turn. A direct `captain crew` command without `--background` instead opens a foreground pane. Ask for a foreground reviewer if you want a native terminal; writable assignments normally use one.
 
 ## Wait and acknowledge
 

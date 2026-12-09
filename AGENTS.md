@@ -46,6 +46,8 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     pane.py         native agent terminal interaction and pane parsing
     pi_captain.py   pi delivery bridge, shipped inside the wheel
     pi_history.py   crew-only pi session-boundary/identity extension and plugin denial gate
+    skill_profiles.py curated crew skill profiles: validated TOML, size cap, render and index
+    profiles/       built-in skill profile TOML files (package data, sources cited)
     usage.py        tokens and cost from native session files or protocol owner snapshots
   checkout/       layer 2
     captain_worktrees.py project-owned captain checkout registry, creation and launch leases
@@ -89,10 +91,10 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     inspection.py   the `inspect` command: local file, state and Git reads
     launch.py       native captain launch, launch plan, auxiliary panes, exit cleanup
     plugins.py      plugin registry, protocol, mirror generations, launch context and denials
-    profiles.py     explicit recruitment presets and flag precedence
+    profiles.py     `captain profile list|show` and `--profile` selection
     update_check.py startup PyPI update check and `captain update` owner guard
   cli.py          layer 6: argparse entry point and dispatch: launch-plan, inspect, do, quiet,
-                  result, plugin, worktree, crew, wait, tell, inbox, assign, ask, answer,
+                  profile, result, plugin, worktree, crew, wait, tell, inbox, assign, ask, answer,
                   done, check, grant, model, models, focus, interrupt, session, recover,
                   update, init, status, dashboard, panel, relayout, dismiss, memory
   __main__.py     layer 7: entry point for python -m captain_barbossa
