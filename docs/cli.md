@@ -110,7 +110,7 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 | `result show RESULT_ID` | Review an isolated result |
 | `result apply RESULT_ID` | Apply owned-path results unstaged |
 | `result discard RESULT_ID --reason TEXT` | Discard a result with an explicit reason |
-| `worktree list` | Read-only JSON: `captain` lists project registrations; `crew` lists checkouts for the selected session or is empty without one |
+| `worktree list` | Read-only JSON: `captain` lists readable project registrations; `unreadable` lists skipped records as `{path, reason}`; `crew` lists checkouts for the selected session or is empty without one |
 | `worktree cleanup WORKTREE_ID` | Clean up a retained isolated crew checkout subject to safety checks |
 | `worktree remove NAME [--confirm-ignored]` | Remove a registered captain checkout by branch or ID, or queue self-removal at exit; keep the branch |
 

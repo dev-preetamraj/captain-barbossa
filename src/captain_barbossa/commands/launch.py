@@ -233,7 +233,10 @@ def prepare_launch(current, project, provider, binary, model, plugins=True):
         portal.refresh()
     limit = linux_argument_limit() if context and provider == "codex" else None
     instruction_text += _recovery_text(state, instruction_text, context, limit) + context
-    add_memory(current.graph, f"session:{meta['id']}", "captain", provider)
+    try:
+        add_memory(current.graph, f"session:{meta['id']}", "captain", provider)
+    except (CaptainError, OSError) as exc:
+        print(f"captain: skipped memory {current.graph}: {exc}", file=sys.stderr)
     events = current.events("captain")
     private_dir(events.parent)
     command = [binary, *instructions.native_args(provider, instruction_text, model, events=events)]
@@ -276,7 +279,12 @@ def launch_plan(args, project):
         if current.meta.get("captain_provider") != provider:
             raise LaunchPlanError("session-provider-mismatch", "Session provider is not pi.")
         path = current.directory / "pi-session.json"
-        recorded = read_json(path) if path.is_file() else {}
+        try:
+            recorded = read_json(path) if path.is_file() else {}
+        except CaptainError as exc:
+            raise LaunchPlanError(
+                "resume-unavailable", f"No exact existing pi session file recorded: {exc}"
+            ) from exc
         identity = recorded.get("sessionFile") if isinstance(recorded, dict) else None
         if (
             not isinstance(identity, str)
@@ -386,6 +394,18 @@ def _roll_back_panel(current, panel, claimed, error):
         error.add_note(f"Side panel rollback incomplete: {cleanup}")
 
 
+def _checkout_records(project, root):
+    records, unreadable = captain_worktrees.inventory(project)
+    if unreadable and Path(root).resolve() != Path(project).resolve():
+        raise CaptainError(
+            "Cannot verify this checkout is not reserved: "
+            f"{captain_worktrees.format_unreadable(unreadable)}"
+        )
+    for path, reason in unreadable:
+        print(f"captain: skipped unreadable {path}: {reason}", file=sys.stderr)
+    return records
+
+
 def _managed_checkout(project, current):
     if current is not None and current.meta.get("captain_checkout"):
         return True
@@ -396,7 +416,7 @@ def _managed_checkout(project, current):
     )
     return any(
         record["path"] == root and record["phase"] != "removed"
-        for record in captain_worktrees.inventory(project)
+        for record in _checkout_records(project, root)
     )
 
 
@@ -412,7 +432,7 @@ def launch(args, pane, project, *, lease_fd=None):
         if current is not None
         else str(Path.cwd().resolve())
     )
-    for record in captain_worktrees.inventory(project):
+    for record in _checkout_records(project, root):
         if record["path"] == root and record["phase"] != "removed":
             if current is None or current.meta.get("captain_checkout") != record["id"]:
                 raise CaptainError("This checkout has a reserved captain session; use --resume.")

@@ -443,16 +443,20 @@ def resume_target(args):
     if args.resume:
         try:
             row = find_session(current, args.resume)
-        except CaptainError:
+        except CaptainError as exc:
+            records, unreadable = captain_worktrees.inventory(current)
+            for path, reason in unreadable:
+                print(f"captain: skipped unreadable {path}: {reason}", file=sys.stderr)
             pending = next(
-                (
-                    record
-                    for record in captain_worktrees.inventory(current)
-                    if record["creator_session"] == args.resume
-                ),
+                (record for record in records if record["creator_session"] == args.resume),
                 None,
             )
             if pending is None:
+                if unreadable:
+                    raise CaptainError(
+                        f"{exc} Unreadable checkout records: "
+                        f"{captain_worktrees.format_unreadable(unreadable)}"
+                    ) from exc
                 raise
             if pending["phase"] in ("removing", "removed") or pending.get("removal_request"):
                 raise CaptainError("Captain checkout is removed or pending removal.")
@@ -688,7 +692,18 @@ def main(argv=None):
             crew = (
                 artifact_command(args, read_session(project, args.session)) if args.session else []
             )
-            print(json.dumps({"captain": captain_worktrees.inventory(project), "crew": crew}))
+            records, unreadable = captain_worktrees.inventory(project)
+            print(
+                json.dumps(
+                    {
+                        "captain": records,
+                        "crew": crew,
+                        "unreadable": [
+                            {"path": str(path), "reason": reason} for path, reason in unreadable
+                        ],
+                    }
+                )
+            )
             return 0
         if args.command == "worktree" and args.worktree_command == "remove":
             project = project_root()

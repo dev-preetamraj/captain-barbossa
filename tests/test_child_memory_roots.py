@@ -129,8 +129,10 @@ class ChildMemoryRootTests(unittest.TestCase):
             child_state_storage = store.state_storage(self.project)
             self.assertEqual(child_state_storage, parent_state_storage)
             self.assertNotEqual(child_state_storage, store.storage(self.project))
-            graph = store.read_json(child_state_storage / "graph.json")
-        self.assertEqual(len(graph["links"]), 1)
+            [row] = memory.rows(child_state_storage / "graph.json")
+        self.assertEqual(
+            (row["source"], row["relation"], row["target"]), ("project", "uses", "Python")
+        )
 
 
 if __name__ == "__main__":

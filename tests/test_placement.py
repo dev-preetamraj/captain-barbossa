@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import questionary
 
-from captain_barbossa import cli
+from captain_barbossa import cli, memory
 from captain_barbossa.commands import agents
 from captain_barbossa.foundation import config, runtime, sessions, store
 from captain_barbossa.foundation.runtime import CaptainError
@@ -1338,8 +1338,12 @@ class PaneSplitTests(SessionCase):
                 self.assertIsNone(result["split_pane"])
                 self.assertEqual((result["column"], result["row"]), (1, 1))
                 self.assertTrue(result["auto"].startswith("new tab; every slot"))
-            graph = store.read_json(self.directory / "graph.json")
-            self.assertIn(f"auto: {result['auto']}", [node["label"] for node in graph["nodes"]])
+            labels = {
+                label
+                for row in memory.rows(self.directory / "graph.json")
+                for label in (row["source"], row["target"])
+            }
+            self.assertIn(f"auto: {result['auto']}", labels)
             store.write_json(self.directory / "graph.json", {"nodes": [], "links": []})
         store.write_json(self.directory / "session.json", {**self.meta, "crew": {}})
 

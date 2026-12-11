@@ -17,17 +17,23 @@ Session and project memory live outside the repository in the durable state root
 ~/.local/state/captain-barbossa/user/graph.json  # --scope user preferences, all projects
 
 ~/.local/state/captain-barbossa/<hash of project path>/
-  graph.json                      # explicit --scope project facts
+  memory.jsonl                    # explicit --scope project facts, appended
+  graph.json                      # legacy --scope project facts, read in place
   sessions/<session-id>/
     session.json                  # workspace and crew references
-    graph.json                    # this session's memory only
+    memory.jsonl                  # this session's memory only, appended
+    graph.json                    # legacy session memory, read in place
     protocol.json                 # assignments, questions, delivery acknowledgements
+    assignments/                  # settled assignments
     events/<crew>-<incarnation>.jsonl  # native events
     lifetimes/<incarnation>.*          # authoritative managed-writer ownership/exit receipts
     native-history/<crew>-<incarnation>.json # crew-only native identity/cleanup journal
     background/<crew>-<incarnation>.*  # background run record, lock, bounded output, report
 
 ```
+
+New session and project facts append to `memory.jsonl`.
+Legacy session and project `graph.json` files stay and are read in place.
 
 Sessions created by an older captain live under
 `<OS temp>/captain-barbossa-<uid>/<hash of project path>/sessions/` and are opened
@@ -164,29 +170,24 @@ resumed captain knows them. The JSON digest starts with user preferences, then
 launch failure, or removal evidence. If the checkout is gone, you can still read
 its session from the main checkout with `captain --session ID recover`.
 
-The digest also includes the session title, completed reports, session, project
-and repo memory, active assignments and owned paths, pending questions, wait
-deliveries, queued crew mail, lifetimes, crew worktrees, and result artifacts.
-List sections and each non-user memory scope include at most 25 entries with full
-stored text; `omitted` counts remaining entries. User preferences are loaded
-separately in full.
-Saved deliveries retain their IDs; queued notices have `delivery_id: null` until
-`wait` surfaces them. Recovery reads stored state only, without Herdr, native-event
-polling, acknowledgements or writes. Use `wait --all --json --timeout 0` for fresh
-native notifications and the existing scoped readers for omitted detail.
+The digest also includes the session title, completed reports, session, project and repo memory, active assignments and owned paths, pending questions, wait deliveries, queued crew mail, lifetimes, crew worktrees, and result artifacts.
+List sections and each non-user memory scope include at most 25 entries with full stored text.
+The `reports` and memory sections of `recover` hold the newest 25.
+`omitted` counts remaining entries in list sections, and `reports` counts older reports exactly.
+Memory `omitted` values are lower bounds.
+User preferences are loaded separately in full.
+Saved deliveries retain their IDs; queued notices have `delivery_id: null` until `wait` surfaces them.
+Recovery reads stored state only, without Herdr, native-event polling, acknowledgements or writes.
+Use `wait --all --json --timeout 0` for fresh native notifications and the existing scoped readers for omitted detail.
+Settled assignments live in `assignments/` as files named by zero-padded ordinal then assignment ID, for example `00000042-ID.json`.
+Those files are visible with `inspect state session`.
 
-`memory show` prints the most recent relationships as `[scope] [subject,
-relation, object]`; `--all` shows every link, `--json` dumps the raw graph,
-and `--scope` narrows the output to one scope. Text output caps each subject,
-relation, and object at 300 characters, including with `--all`; stored values
-and explicit `--json` output remain intact. Recent session rows fill the
-25-row default, with 5 rows reserved for project and 5 for repo so durable
-facts are never crowded off the end; user rows follow in full, since their total
-is capped when written. Default add scope is `session`; use
-`--scope project` only for facts that should survive into future sessions,
-`--scope repo` only for team facts worth committing, and `--scope user` only for
-preferences that hold in every project. `--because` applies to `--scope repo`
-alone and `--supersede` to repo and user; both are refused elsewhere.
+`memory show` prints the most recent relationships as `[scope] [subject, relation, object]`; `--all` shows every link, `--json` dumps the raw graph, and `--scope` narrows the output to one scope.
+Text output caps each subject, relation, and object at 300 characters, including with `--all`; stored values and explicit `--json` output remain intact.
+Recent session rows fill the 25-row default, with 5 rows reserved for project and 5 for repo so durable facts are never crowded off the end; user rows follow in full, since their total is capped when written.
+A repeated session or project fact shows once at its newest position.
+Default add scope is `session`; use `--scope project` only for facts that should survive into future sessions, `--scope repo` only for team facts worth committing, and `--scope user` only for preferences that hold in every project.
+`--because` applies to `--scope repo` alone and `--supersede` to repo and user; both are refused elsewhere.
 
 `show` and `path` are pure reads: no directory creation, chmod, locks, migration,
 snapshot, or graph rewrite. `show --scope ... --json` reads only that scope.

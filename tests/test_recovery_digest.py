@@ -61,8 +61,10 @@ class RecoveryDigestTests(SessionCase):
             self.assertEqual(cli.main(["--session", self.current.meta["id"], "recover"]), 0)
         digest = json.loads(output.getvalue())
         self.assertEqual(set(digest["memory"]), {"session", "project", "repo"})
-        stored = memory.read_scoped_graphs(self.current.directory, self.project)["session"]
-        self.assertEqual(digest["memory"]["session"][0]["target"], stored["nodes"][-1]["label"])
+        stored = next(
+            memory.rows(memory.scope_path(self.current.directory, self.project, "session"))
+        )
+        self.assertEqual(digest["memory"]["session"][0]["target"], stored["target"])
         self.assertEqual(digest["memory"]["repo"][0]["rationale"], "regression coverage")
         self.assertEqual(digest["assignments"][0]["task"], "original task")
         self.assertEqual(digest["owned_paths"][0]["path"], "src")

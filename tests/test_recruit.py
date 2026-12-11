@@ -11,7 +11,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from captain_barbossa import cli
+from captain_barbossa import cli, memory
 from captain_barbossa.commands import agents, launch
 from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import config, runtime, sessions, store
@@ -457,9 +457,13 @@ class RecruitTests(SessionCase):
                 )
                 self.assertIn(f"crew member {display_name}", " ".join(launch["argv"]))
                 self.assertIn("lifetime import run", launcher.read_text())
-                graph = store.read_json(self.directory / "graph.json")
-                self.assertIn(display_name, [node["label"] for node in graph["nodes"]])
-                self.assertIn(task, [node["label"] for node in graph["nodes"]])
+                labels = {
+                    label
+                    for row in memory.rows(self.directory / "graph.json")
+                    for label in (row["source"], row["target"])
+                }
+                self.assertIn(display_name, labels)
+                self.assertIn(task, labels)
                 self.assertIn(f"CAPTAIN_CREW_LAUNCHER={launcher}", calls[0].args)
                 self.assertEqual(launcher.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(list(self.project.iterdir()), [])

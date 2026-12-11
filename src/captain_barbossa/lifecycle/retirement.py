@@ -8,7 +8,6 @@ from ..coordination import background, background_state, protocol, protocol_owne
 from ..coordination.crew import Crew
 from ..foundation import config, crew_server, store
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
-from ..foundation.store import read_json
 from ..native import native_history
 
 
@@ -43,9 +42,9 @@ def artifact_command(args, session):
         return dispose(session, args.worktree_id)
     if args.result_command == "collect":
         record = worktrees.read(session, args.worktree_id)
-        assignment = read_json(session.directory / "protocol.json")["assignments"][
-            record["assignment_id"]
-        ]
+        assignment = protocol.find(session.directory, record["assignment_id"])
+        if assignment is None:
+            raise CaptainError(f"Assignment not found: {record['assignment_id']}")
         if assignment["incarnation_id"] != record["incarnation_id"]:
             raise CaptainError("[worktree-identity] Result assignment incarnation mismatch.")
         return results.collect(
@@ -174,15 +173,15 @@ def dispose(session, worktree_id):
         admin = Path(record["worktree_git_dir"] or record["common_git_dir"])
         if record["phase"] == "removing" and not root.exists() and not admin.exists():
             record.update(phase="removed", cleanup_state="removed")
-            worktrees.durable(worktrees.record_path(session, worktree_id), record)
+            store.durable(worktrees.record_path(session, worktree_id), record)
             return record
         worktrees.validate_registration(record)
         results.cleanup_ready(session, record)
         record.update(phase="removing", cleanup_state="removing")
-        worktrees.durable(worktrees.record_path(session, worktree_id), record)
+        store.durable(worktrees.record_path(session, worktree_id), record)
         worktrees.git(record["project"], "worktree", "remove", "--force", root)
         if root.exists() or admin.exists():
             raise CaptainError("Worktree removal incomplete; journal retained.")
         record.update(phase="removed", cleanup_state="removed")
-        worktrees.durable(worktrees.record_path(session, worktree_id), record)
+        store.durable(worktrees.record_path(session, worktree_id), record)
         return record

@@ -79,19 +79,24 @@ class MemoryRootTests(unittest.TestCase):
         }
         with self.clean_env(**env):
             legacy = store.storage(self.project) / "graph.json"
-            memory.add_memory(legacy, "project", "uses", "Python")
+            graph = memory.empty_graph()
+            graph["nodes"] = [
+                {"id": "project", "label": "project"},
+                {"id": "python", "label": "Python"},
+            ]
+            graph["links"] = [{"source": "project", "target": "python", "relation": "uses"}]
+            store.write_json(legacy, graph)
             _, meta = sessions.session(self.project, self.pane, create=True)
             migrated = store.state_storage(self.project) / "graph.json"
             self.assertIn("Python", migrated.read_text())
             self.assertEqual(migrated.stat().st_mode & 0o777, 0o600)
 
-            # a state root that already holds a graph is never overwritten
             memory.add_memory(migrated, "project", "runs", "unittest")
             memory.add_memory(legacy, "project", "uses", "Rust")
             sessions.session(self.project, self.pane, meta["id"])
-            text = migrated.read_text()
-        self.assertIn("unittest", text)
-        self.assertNotIn("Rust", text)
+            state_rows = list(memory.rows(migrated))
+        self.assertIn("unittest", {row["target"] for row in state_rows})
+        self.assertNotIn("Rust", {row["target"] for row in state_rows})
 
     def test_new_sessions_are_durable_and_legacy_temp_sessions_open_in_place(self):
         env = {
@@ -149,9 +154,12 @@ class MemoryRootTests(unittest.TestCase):
                 memory.memory(args, self.pane, self.project)
 
             state_graph = store.state_storage(self.project) / "graph.json"
-            self.assertTrue(state_graph.exists())
-            self.assertNotIn("secret", state_graph.read_text())
-            self.assertNotIn("Python", (directory / "graph.json").read_text())
+            state_log = state_graph.with_name("memory.jsonl")
+            session_log = directory / "memory.jsonl"
+            self.assertTrue(state_log.exists())
+            self.assertIn("Python", state_log.read_text())
+            self.assertNotIn("secret", state_log.read_text())
+            self.assertNotIn("Python", session_log.read_text())
 
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 args = cli.parser().parse_args(["--session", meta["id"], "memory", "show"])
@@ -187,6 +195,47 @@ class MemoryRootTests(unittest.TestCase):
         durable = self.root / "durable"
         with self.clean_env(CAPTAIN_STATE_ROOT=str(durable), CAPTAIN_TEMP_ROOT=str(legacy)):
             return memory.read_scoped_graphs(None, self.project, "project")
+
+    def test_durable_log_and_temp_legacy_graph_are_both_visible(self):
+        legacy, namespace = self.legacy_graph()
+        graph = memory.empty_graph()
+        graph["nodes"] = [{"id": "s", "label": "project"}, {"id": "t", "label": "legacy"}]
+        graph["links"] = [{"source": "s", "target": "t", "relation": "uses"}]
+        legacy_path = namespace / "graph.json"
+        store.write_json(legacy_path, graph)
+        before = legacy_path.read_bytes(), legacy_path.stat().st_mtime_ns
+
+        with self.clean_env(
+            CAPTAIN_STATE_ROOT=str(self.root / "durable"), CAPTAIN_TEMP_ROOT=str(legacy)
+        ):
+            durable = store.state_storage(self.project) / "graph.json"
+            memory.add_memory(durable, "project", "uses", "new")
+            for project in (self.project, None):
+                with self.subTest(project=project):
+                    directory = namespace / "sessions" / ("a" * 32)
+                    path = memory.scope_path(directory, project, "project")
+                    self.assertEqual(
+                        [row["target"] for row in memory.rows(path)], ["new", "legacy"]
+                    )
+                    combined = memory.read_scoped_graphs(directory, project, "project")["project"]
+                    self.assertEqual(len(combined["links"]), 2)
+                    self.assertEqual(combined["links"][0], graph["links"][0])
+            self.assertFalse(durable.exists())
+        self.assertEqual((legacy_path.read_bytes(), legacy_path.stat().st_mtime_ns), before)
+
+    def test_healthy_durable_memory_does_not_validate_invalid_temp_namespace(self):
+        legacy, namespace = self.legacy_graph(mode=0o770)
+        durable = self.root / "durable"
+        try:
+            with self.clean_env(CAPTAIN_STATE_ROOT=str(durable), CAPTAIN_TEMP_ROOT=str(legacy)):
+                graph = store.state_storage(self.project) / "graph.json"
+                store.write_json(graph, memory.empty_graph())
+                memory.add_memory(graph, "project", "uses", "Python")
+                rows = memory.read_scoped_graphs(None, self.project, "project")["project"]
+        finally:
+            namespace.chmod(0o700)
+
+        self.assertEqual(len(rows["links"]), 1)
 
     def test_safe_legacy_root_is_read_and_missing_roots_are_empty(self):
         legacy, _ = self.legacy_graph()

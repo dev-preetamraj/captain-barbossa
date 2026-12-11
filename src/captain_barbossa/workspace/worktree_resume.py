@@ -93,6 +93,8 @@ def resume(args, current):
             removal_request=None,
             removal_state=None,
             removal_error=None,
+            removal_ignored=[],
+            removal_ignored_omitted=0,
         )
-        captain_worktrees.durable(captain_worktrees.record_path(project, identifier), record)
+        captain_worktrees.publish(project, record)
     return worktree_launch.dispatch(args, project, record, reuse=reuse, endpoint=endpoint)

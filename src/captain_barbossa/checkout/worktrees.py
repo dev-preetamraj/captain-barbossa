@@ -1,6 +1,5 @@
 """Durable identities and conservative lifecycle for isolated crew checkouts."""
 
-import os
 import re
 import time
 from pathlib import Path
@@ -21,19 +20,6 @@ def plain_path(path):
     if path.resolve() != path or path.is_symlink():
         raise CaptainError(f"Symlinked worktree path: {path}")
     return path
-
-
-def durable(path, value):
-    """Flush the journal's directory entry as well as its contents."""
-    plain_path(path)
-    store.write_json(path, value)
-    # Flush newly created journal ancestors too, not just the file's rename.
-    for parent in path.parents:
-        fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
 
 
 def git(root, *args):
@@ -128,7 +114,7 @@ def reserve(session, crew_id, incarnation_id, assignment_id):
     with store.lock(session.directory / "worktrees.lock"):
         if record_path(session, worktree_id).exists() or root.exists():
             raise CaptainError("This incarnation already has a worktree reservation.")
-        durable(record_path(session, worktree_id), record)
+        store.durable(record_path(session, worktree_id), record)
     return record
 
 
@@ -188,7 +174,7 @@ def create(session, worktree_id):
         root = Path(record["execution_root"])
         store.private_dir(root.parent)
         record["phase"] = "creating"
-        durable(record_path(session, worktree_id), record)
+        store.durable(record_path(session, worktree_id), record)
         try:
             validate_repository(Path(record["project"]))
             git(record["project"], "worktree", "add", "--detach", root, record["base_oid"])
@@ -200,9 +186,9 @@ def create(session, worktree_id):
             record["phase"] = "ready"
         except (CaptainError, OSError) as exc:
             record["failure_reason"] = str(exc)
-            durable(record_path(session, worktree_id), record)
+            store.durable(record_path(session, worktree_id), record)
             raise
-        durable(record_path(session, worktree_id), record)
+        store.durable(record_path(session, worktree_id), record)
         return record
 
 

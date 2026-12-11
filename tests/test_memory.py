@@ -6,6 +6,7 @@ import json
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 from unittest.mock import patch
 
 from captain_barbossa import cli, memory
@@ -70,7 +71,8 @@ class GraphMemoryTests(SessionCase):
         ]
         for path, fact in zip((shared, shared, local, local), facts):
             memory.add_memory(path, *fact)
-        before = {path: path.read_bytes() for path in (shared, local)}
+        logs = [path.with_name("memory.jsonl") for path in (shared, local)]
+        before = {path: path.read_bytes() for path in logs}
         with contextlib.redirect_stdout(io.StringIO()) as output:
             memory.memory(self.args("memory", "show", "--json"), self.pane, self.project)
         raw = output.getvalue()
@@ -96,7 +98,7 @@ class GraphMemoryTests(SessionCase):
         note = memory.note_name(facts[3][2])
         self.assertTrue(capped.endswith(f" see notes/{note}"))
         self.assertEqual((self.directory / "notes" / note).read_text(encoding="utf-8"), facts[3][2])
-        stored = store.read_json(local)
+        stored = memory.read_scoped_graphs(self.directory, self.project, "session")["session"]
         stored_labels = {node["id"]: node["label"] for node in stored["nodes"]}
         self.assertIn(capped, stored_labels.values())
         self.assertLess(len(output.getvalue()), len(raw))
@@ -111,7 +113,7 @@ class GraphMemoryTests(SessionCase):
         memory.add_memory(self.directory / "graph.json", "--all", "uses", "Café [.*]")
         memory.add_memory(self.directory.parent.parent / "graph.json", "project", "uses", "CAFÉ")
         memory.add_repo_memory(self.project, "team", "method", "café", "shared convention", False)
-        before = {path: path.read_bytes() for path in self.root.rglob("graph.json")}
+        before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
         stray = self.directory / "query-old"
         stray.mkdir()
         for query, count in (("café", 3), ("USES", 2), ("--all", 1), ("[.*]", 1), ("absent", 0)):
@@ -126,16 +128,42 @@ class GraphMemoryTests(SessionCase):
         self.assertEqual({path: path.read_bytes() for path in before}, before)
         self.assertEqual(list(self.directory.glob("query-*")), [stray])
 
+    def test_query_matches_untruncated_legacy_labels(self):
+        subject = "x" * memory.LABEL_LIMIT + "needle"
+        graph = memory.empty_graph()
+        graph["nodes"] = [{"id": "s", "label": subject}, {"id": "t", "label": "target"}]
+        graph["links"] = [{"source": "s", "target": "t", "relation": "relates"}]
+        store.write_json(self.directory / "graph.json", graph)
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            memory.memory(self.args("memory", "query", "needle"), self.pane, self.project)
+
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        printed = json.loads(lines[1].partition(" ")[2])
+        self.assertEqual(printed, [subject, "relates", "target"])
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            memory.memory(
+                self.args("memory", "show", "--scope", "session"), self.pane, self.project
+            )
+
+        shown = json.loads(output.getvalue().splitlines()[1].partition(" ")[2])
+        self.assertEqual(len(shown[0]), memory.LABEL_LIMIT)
+        self.assertNotIn("needle", shown[0])
+
     def test_graph_concurrent_writes_and_corruption_preservation(self):
         graph_path = self.directory / "graph.json"
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(
                 pool.map(lambda i: memory.add_memory(graph_path, "task", "has", str(i)), range(20))
             )
-        self.assertEqual(len(store.read_json(graph_path)["links"]), 20)
+        self.assertEqual(len(list(memory.rows(graph_path))), 20)
         graph_path.write_text("broken json")
+        memory.add_memory(graph_path, "x", "y", "z")
+        self.assertEqual(next(islice(memory.rows(graph_path), 1))["target"], "z")
         with self.assertRaisesRegex(runtime.CaptainError, "Cannot read memory"):
-            memory.add_memory(graph_path, "x", "y", "z")
+            list(memory.rows(graph_path))
         self.assertEqual(graph_path.read_text(), "broken json")
 
     def test_memory_rejects_repo_storage_and_invalid_session_paths(self):

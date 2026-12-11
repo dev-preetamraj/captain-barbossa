@@ -3,15 +3,19 @@
 import fcntl
 import os
 import re
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
 from ..foundation import checkout_identity, store
 from ..foundation.runtime import CaptainError
-from .worktrees import durable, git, plain_path, validate_id, validate_repository
+from .worktrees import git, plain_path, validate_id, validate_repository
 
 PHASES = {"reserved", "created", "launched", "failed", "removing", "removed"}
+TEXT_LIMIT = 2000
+IGNORED_LIMIT = 25
+IGNORED_PATH_LIMIT = 200
 
 
 def directory(project):
@@ -22,25 +26,76 @@ def record_path(project, identifier):
     return directory(project) / f"{validate_id(identifier)}.json"
 
 
+def _compact(record, path):
+    for field in ("failure_reason", "removal_error", "removal_state"):
+        value = record.get(field)
+        if value is not None:
+            if not isinstance(value, str):
+                raise CaptainError(
+                    f"Invalid captain checkout registration at {path}: invalid {field}."
+                )
+            record[field] = value[:TEXT_LIMIT]
+    if "removal_ignored_omitted" in record:
+        omitted = record["removal_ignored_omitted"]
+        if isinstance(omitted, bool) or not isinstance(omitted, int) or omitted < 0:
+            raise CaptainError(
+                f"Invalid captain checkout registration at {path}: invalid removal_ignored_omitted."
+            )
+    if "removal_ignored" in record:
+        ignored = record["removal_ignored"]
+        if not isinstance(ignored, list) or any(not isinstance(name, str) for name in ignored):
+            raise CaptainError(
+                f"Invalid captain checkout registration at {path}: invalid removal_ignored."
+            )
+        record["removal_ignored_omitted"] = record.get("removal_ignored_omitted", 0) + max(
+            0, len(ignored) - IGNORED_LIMIT
+        )
+        record["removal_ignored"] = [name[:IGNORED_PATH_LIMIT] for name in ignored[:IGNORED_LIMIT]]
+
+
+def publish(project, record):
+    path = record_path(project, record["id"])
+    _compact(record, path)
+    store.durable(plain_path(path), record)
+
+
 def read(project, identifier):
-    record = store.read_json(record_path(project, identifier), max_bytes=65536)
+    path = record_path(project, identifier)
+    record = store.read_json(path, max_bytes=4 * 1024 * 1024)
     if (
         not isinstance(record, dict)
         or record.get("schema") != 1
         or record.get("id") != identifier
         or record.get("project") != str(Path(project).resolve())
-        or record.get("phase") not in PHASES
+        or not isinstance(record.get("phase"), str)
+        or record["phase"] not in PHASES
+        or not isinstance(record.get("path"), str)
+        or not isinstance(record.get("branch"), str)
     ):
-        raise CaptainError("Invalid captain checkout registration.")
-    validate_id(record.get("creator_session"))
-    validate_id(record.get("generation"))
+        raise CaptainError(f"Invalid captain checkout registration at {path}.")
+    try:
+        validate_id(record.get("creator_session"))
+        validate_id(record.get("generation"))
+    except (CaptainError, TypeError, ValueError) as exc:
+        raise CaptainError(f"Invalid captain checkout registration at {path}: {exc}") from exc
+    _compact(record, path)
     return record
 
 
 def inventory(project):
     """Read the registry without creating state or requiring a surviving checkout."""
     root = directory(project)
-    return [read(project, path.stem) for path in sorted(root.glob("*.json"))]
+    records, unreadable = [], []
+    for path in sorted(root.glob("*.json")):
+        try:
+            records.append(read(project, path.stem))
+        except (CaptainError, OSError) as exc:
+            unreadable.append((path, str(exc)))
+    return records, unreadable
+
+
+def format_unreadable(unreadable):
+    return "; ".join(f"{path}: {reason}" for path, reason in unreadable)
 
 
 def referenced(meta, records):
@@ -85,7 +140,7 @@ def update(project, identifier, generation, *, preserve_launched=False, **change
         if preserve_launched and record["phase"] == "launched":
             changes.pop("phase", None)
         record.update(changes)
-        durable(record_path(project, identifier), record)
+        publish(project, record)
         return record
 
 
@@ -149,8 +204,15 @@ def create(project, name, base=None, location=None):
         store.lock(records / "registry.lock"),
         store.lock(store.state_storage(project) / "git.lock"),
     ):
-        for path in records.glob("*.json"):
-            other = read(project, path.stem)
+        registered, unreadable = inventory(project)
+        if location is not None and unreadable:
+            raise CaptainError(
+                "Cannot verify checkout destination is not reserved: "
+                f"{format_unreadable(unreadable)}"
+            )
+        for path, reason in unreadable:
+            print(f"captain: skipped unreadable {path}: {reason}", file=sys.stderr)
+        for other in registered:
             if other["phase"] != "removed" and (
                 other["branch"] == name or other["path"] == str(destination)
             ):
@@ -182,7 +244,7 @@ def create(project, name, base=None, location=None):
             "phase": "reserved",
             "failure_reason": None,
         }
-        durable(record_path(project, identifier), record)
+        publish(project, record)
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
             plain_path(destination)
@@ -196,7 +258,7 @@ def create(project, name, base=None, location=None):
             record["phase"] = "created"
         except BaseException as exc:
             record.update(phase="failed", failure_reason=str(exc) or type(exc).__name__)
-            durable(record_path(project, identifier), record)
+            publish(project, record)
             raise
-        durable(record_path(project, identifier), record)
+        publish(project, record)
         return record

@@ -1,5 +1,7 @@
 """A read-only captain recovery digest from existing memory and protocol readers."""
 
+from itertools import islice
+
 from .. import lifetime, memory
 from ..checkout import captain_worktrees, results, worktrees
 from ..coordination import protocol
@@ -76,32 +78,116 @@ def digest(current, project):
         return {**base, "unavailable": str(exc)}
 
 
+def _reports(directory, state):
+    protocol_path = directory / "protocol.json"
+    sources = {}
+    for path in (directory / "assignments").glob("*.json"):
+        ordinal_text, separator, assignment_id = path.stem.partition("-")
+        if (
+            separator != "-"
+            or len(ordinal_text) != 8
+            or not (ordinal_text.isascii() and ordinal_text.isdigit())
+            or not protocol.ASSIGNMENT_ID.fullmatch(assignment_id)
+        ):
+            continue
+        ordinal = int(ordinal_text)
+        previous = sources.get(assignment_id)
+        if previous is None or ordinal > previous[0]:
+            sources[assignment_id] = (ordinal, None, path, None)
+    if not isinstance(state, dict) or not isinstance(state.get("assignments"), dict):
+        raise CaptainError(f"Invalid protocol state at {protocol_path}.")
+    highest = max(
+        (
+            *(entry[0] for entry in sources.values()),
+            *(
+                value
+                for assignment in state["assignments"].values()
+                if isinstance(assignment, dict)
+                for value in (assignment.get("ordinal"),)
+                if isinstance(value, int) and not isinstance(value, bool)
+            ),
+        ),
+        default=0,
+    )
+    next_ordinal = state.get("next_ordinal")
+    base = (
+        max(next_ordinal, highest + 1)
+        if isinstance(next_ordinal, int) and not isinstance(next_ordinal, bool)
+        else highest + 1
+    )
+    unnumbered = 0
+    for assignment_id, assignment in state["assignments"].items():
+        archived = sources.get(assignment_id)
+        ordinal = assignment.get("ordinal") if isinstance(assignment, dict) else None
+        if not isinstance(ordinal, int) or isinstance(ordinal, bool):
+            if archived is not None:
+                ordinal = archived[0]
+            else:
+                ordinal = base + unnumbered
+                unnumbered += 1
+        try:
+            if not isinstance(assignment, dict) or assignment["id"] != assignment_id:
+                raise CaptainError(f"Invalid assignment at {protocol_path}.")
+            if assignment["state"] != "done":
+                continue
+            if any(key not in assignment for key in ("crew", "original_task", "report")):
+                raise CaptainError(f"Invalid assignment at {protocol_path}.")
+        except (CaptainError, KeyError, TypeError):
+            sources[assignment_id] = (ordinal, assignment, None, protocol_path)
+            continue
+        sources[assignment_id] = (ordinal, assignment, None, None)
+    selected = sorted(sources.items(), key=lambda item: (item[1][0], item[0]), reverse=True)[:LIMIT]
+    reports = []
+    for assignment_id, (ordinal, assignment, path, invalid_path) in selected:
+        source_path = invalid_path or path or protocol_path
+        try:
+            if invalid_path is not None:
+                raise CaptainError(f"Invalid assignment at {invalid_path}.")
+            if path is not None:
+                assignment = read_json(path)
+            if (
+                not isinstance(assignment, dict)
+                or assignment.get("id") != assignment_id
+                or assignment.get("state") != "done"
+                or (path is not None and assignment.get("ordinal") != ordinal)
+            ):
+                raise CaptainError(f"Invalid assignment at {source_path}.")
+            reports.append(
+                {
+                    "crew": assignment["crew"],
+                    "assignment_id": assignment["id"],
+                    "task": assignment["original_task"],
+                    "outcome": assignment.get("outcome", "done"),
+                    "report": assignment["report"],
+                }
+            )
+        except CaptainError as exc:
+            reports.append({"assignment_id": assignment_id, "unavailable": str(exc)})
+        except (KeyError, TypeError):
+            reports.append(
+                {
+                    "assignment_id": assignment_id,
+                    "unavailable": f"Invalid assignment at {source_path}.",
+                }
+            )
+    return reports, max(0, len(sources) - len(reports))
+
+
 def session_digest(current, project):
-    state = current.directory / "protocol.json"
+    state_path = current.directory / "protocol.json"
+    state = read_json(state_path) if state_path.exists() else {"assignments": {}}
+    reports, reports_omitted = _reports(current.directory, state)
     result = {
         "session_id": current.meta["id"],
         "title": session_name(current.directory),
-        # Done work leaves every live section below; these reports are the crew's results.
-        "reports": [
-            {
-                "crew": assignment["crew"],
-                "assignment_id": assignment["id"],
-                "task": assignment["original_task"],
-                "outcome": assignment.get("outcome", "done"),
-                "report": assignment["report"],
-            }
-            for assignment in reversed(
-                (read_json(state)["assignments"] if state.exists() else {}).values()
-            )
-            if assignment["state"] == "done"
-        ],
+        "reports": reports,
         "memory": {},
         "assignments": [],
         "owned_paths": [],
         "questions": [],
         "deliveries": [],
         "mail": [],
-        "omitted": {},
+        "omitted": {"reports": reports_omitted},
     }
     result["lifetimes"] = [
         {
@@ -131,18 +217,21 @@ def session_digest(current, project):
     ]
     for scope in ("project", "session", "repo"):
         try:
-            graph = memory.read_scoped_graphs(current.directory, project, scope)[scope]
-            labels = {node["id"]: node["label"] for node in graph["nodes"]}
-            rows = [
-                {
-                    **link,
-                    "source": labels.get(link["source"], link["source"]),
-                    "target": labels.get(link["target"], link["target"]),
-                }
-                for link in reversed(graph["links"])
-            ]
-        except (CaptainError, KeyError, TypeError) as exc:
-            # One broken graph costs its own rows, never the preferences or the other scopes.
+            if scope == "repo":
+                graph = memory.read_scoped_graphs(current.directory, project, scope)[scope]
+                labels = {node["id"]: node["label"] for node in graph["nodes"]}
+                rows = [
+                    {
+                        **link,
+                        "source": labels.get(link["source"], link["source"]),
+                        "target": labels.get(link["target"], link["target"]),
+                    }
+                    for link in reversed(graph["links"])
+                ]
+            else:
+                path = memory.scope_path(current.directory, project, scope)
+                rows = list(islice(memory.rows(path), LIMIT + 1))
+        except (CaptainError, KeyError, OSError, TypeError) as exc:
             result["memory"][scope] = f"unavailable: {exc}"
             result["omitted"][f"memory_{scope}"] = 0
             continue
@@ -178,7 +267,6 @@ def session_digest(current, project):
         )
         result["mail"].extend({**identity, **message} for message in protocol.unread(crew))
     for section in (
-        "reports",
         "assignments",
         "owned_paths",
         "questions",

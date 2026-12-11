@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from captain_barbossa import memory
 from captain_barbossa.commands import agents
 from captain_barbossa.coordination import events, protocol
 from captain_barbossa.coordination.crew import Crew
@@ -625,7 +626,8 @@ class ProtocolTests(SessionCase):
         with protocol.checkpoint(directory):
             pass
         self.assertEqual(
-            store.read_json(directory / "protocol.json"), {"active": {}, "assignments": {}}
+            store.read_json(directory / "protocol.json"),
+            {"active": {}, "assignments": {}, "next_ordinal": 1},
         )
 
     def test_a_failed_checkpoint_writes_nothing(self):
@@ -1530,7 +1532,7 @@ class InterruptTests(unittest.TestCase):
     def test_it_records_why(self):
         with patch.object(agents.runtime, "herdr"):
             self.interrupt(reason="editing the wrong file")
-        recorded = json.dumps(store.read_json(self.current.graph))
+        recorded = json.dumps(list(memory.rows(self.current.graph)))
         self.assertIn("interrupted", recorded)
         self.assertIn("editing the wrong file", recorded)
 

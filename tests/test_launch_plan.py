@@ -183,3 +183,27 @@ class LaunchPlanTests(SessionCase):
         sessions.session(self.project, None, current.meta["id"])
         with self.assertRaisesRegex(agents.CaptainError, "workspace"):
             sessions.session(self.project, {"workspace_id": "other"}, current.meta["id"])
+
+    def test_unreadable_or_non_regular_pi_session_raises_resume_unavailable(self):
+        current = sessions.session(self.project, None, create=True)
+        with sessions.crew_meta(current.directory) as meta:
+            meta["captain_provider"] = "pi"
+        pi_session = current.directory / "pi-session.json"
+        pi_session.write_text("{not json", encoding="utf-8")
+        code, result = self.plan("--agent", "pi", "--session", current.meta["id"])
+        self.assertEqual(code, 1)
+        self.assertEqual(result["error"]["code"], "resume-unavailable")
+        self.assertRegex(
+            result["error"]["message"], r"^No exact existing pi session file recorded: .+"
+        )
+        pi_session.unlink()
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(pi_session)
+            code, result = self.plan("--agent", "pi", "--session", current.meta["id"])
+            self.assertEqual(code, 1)
+            self.assertEqual(result["error"]["code"], "resume-unavailable")
+            pi_session.unlink()
+        pi_session.mkdir()
+        code, result = self.plan("--agent", "pi", "--session", current.meta["id"])
+        self.assertEqual(code, 1)
+        self.assertEqual(result["error"]["code"], "resume-unavailable")

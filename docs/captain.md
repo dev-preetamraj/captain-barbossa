@@ -94,9 +94,12 @@ A registered worktree whose launch stopped before entering its session can still
 be removed from outside the checkout if it passes the same safety checks. An
 incomplete checkout creation is not removable through this command.
 
-When ignored files block removal, Captain lists them. Review the list before
-retrying with `--confirm-ignored` to authorize deleting them. That flag does not
-bypass any other check. Git removal is targeted, without force or global pruning.
+When ignored files block removal, Captain shows the entry count and the first 25 entries, with a count of those omitted.
+A wholly ignored directory such as `.venv/` counts as one entry.
+Each displayed path is limited to 200 characters.
+Review the ignored content before retrying with `--confirm-ignored` to authorize deleting it.
+That flag does not bypass any other check.
+Git removal is targeted, without force or global pruning.
 
 To remove the active checkout, ask the running captain to use
 `captain worktree remove NAME`, not `git worktree remove`. When issued from the active session in its bound
@@ -270,6 +273,12 @@ shared by multiple sessions is ambiguous; use the ID. Resume validates and start
 the saved checkout, including its settings, and refuses a missing or replaced one.
 Legacy sessions without a binding still use their recorded project root. Rename and
 resume do not combine with a subcommand.
+
+Start from the main checkout and pending-session resume lookup skip unreadable checkout records with a warning naming each path.
+Launch from a linked checkout refuses when an unreadable record could hide a reservation.
+The selected checkout's own record must be readable.
+Creating a worktree at the default location also skips unreadable records; an explicit `--worktree-path` refuses them.
+Removal by exact checkout ID can proceed beside unreadable records, but removal by branch refuses them.
 
 For registered captain worktrees, resume reuses and focuses the saved workspace only
 when its root terminal identity still matches and no captain is running. A confirmed
