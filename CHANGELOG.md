@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.62.1] - 2026-12-11
+
 ## [0.62.0] - 2026-12-11
 
 ### Fixed

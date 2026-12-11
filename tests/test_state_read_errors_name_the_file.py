@@ -1,5 +1,4 @@
 import os
-import sys
 import tempfile
 import threading
 import unittest
@@ -98,7 +97,7 @@ class StateReadErrorsNameTheFileTests(unittest.TestCase):
 
     def test_read_json_deeply_nested_json_names_path(self):
         path = self.root / "nested.json"
-        depth = max(12000, sys.getrecursionlimit() * 12)
+        depth = 1_000_000
         path.write_text("[" * depth + "]" * depth, encoding="utf-8")
 
         with self.assertRaises(CaptainError) as ctx:
@@ -106,7 +105,7 @@ class StateReadErrorsNameTheFileTests(unittest.TestCase):
 
         message = str(ctx.exception)
         self.assertIn(str(path), message)
-        self.assertIn("recursion", message.lower())
+        self.assertIsInstance(ctx.exception.__cause__, RecursionError)
 
     def test_all_sessions_skips_fifo_session_without_blocking_healthy_sessions(self):
         root = self.root.resolve()
