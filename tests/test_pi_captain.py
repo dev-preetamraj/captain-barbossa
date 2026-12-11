@@ -133,7 +133,7 @@ assert.equal(messages.length, 0);
 await arm("jack");
 await arm("Will", 7);
 assert.equal(calls.length, 2);
-assert.deepEqual(calls[0].args.slice(0, 3), ["-m", "captain_barbossa", "--session"]);
+assert.deepEqual(calls[0].args.slice(0, 4), ["-P", "-m", "captain_barbossa", "--session"]);
 assert.deepEqual(calls[0].args.slice(-5), ["wait", "Jack", "--json", "--timeout", "60"]);
 assert.deepEqual(calls[1].args.slice(-5), ["wait", "Will", "--json", "--timeout", "60"]);
 assert.equal(calls[1].options.timeout, 70000);

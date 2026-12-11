@@ -118,7 +118,7 @@ class ProtocolApprovalGateTests(SessionCase):
                 "git status",
                 "python -m unittest",
                 "make test",
-                f"{sys.executable} -m captain_barbossa ask Jack 'more work?'",
+                f"{sys.executable} -P -m captain_barbossa ask Jack 'more work?'",
             ):
                 with self.subTest(provider=provider, command=command):
                     self.assertEqual(self.permission(provider, command).verdict, Verdict.ALLOW_ONCE)

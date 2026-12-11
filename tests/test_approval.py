@@ -121,7 +121,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(bash("file -b src/mine.py", actions=()).code, "granted")
 
     def test_special_command_redirections_require_owned_edit_grants(self):
-        protocol_call = f"{shlex.quote(sys.executable)} -m captain_barbossa inbox Will"
+        protocol_call = f"{shlex.quote(sys.executable)} -P -m captain_barbossa inbox Will"
         for command in ("cd .", protocol_call, "git status", "mystery"):
             with self.subTest(command=command):
                 self.assertEqual(
@@ -604,7 +604,7 @@ class ApprovalTests(unittest.TestCase):
                     protocol.owned_path(Path(PROJECT), path)
 
     def test_crew_protocol_verbs_pass_but_captain_cannot_launder_other_work(self):
-        captain = shlex.join([sys.executable, "-m", "captain_barbossa", "--session", "s1"])
+        captain = shlex.join([sys.executable, "-P", "-m", "captain_barbossa", "--session", "s1"])
         self.check(
             [
                 (f"{captain} done Tia --report 'files; checks'", "granted"),
@@ -635,7 +635,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(decide(request).code, "granted")
 
     def test_compound_of_granted_reads_passes_with_git_dash_c(self):
-        captain = shlex.join([sys.executable, "-m", "captain_barbossa", "--session", "s1"])
+        captain = shlex.join([sys.executable, "-P", "-m", "captain_barbossa", "--session", "s1"])
         show = f"{captain} memory show --scope repo"
         self.check(
             [
@@ -664,7 +664,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(run(f"git -C {PROJECT} status > other.txt"), "outside-grant")
 
     def test_protocol_verbs_pass_whatever_their_argument_text(self):
-        captain = shlex.join([sys.executable, "-m", "captain_barbossa", "--session", "s1"])
+        captain = shlex.join([sys.executable, "-P", "-m", "captain_barbossa", "--session", "s1"])
         report = "ran do run test; rm and git push are\nnot run; `x` costs $5"
         self.check(
             [
@@ -679,7 +679,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(Decision("captain-do").verdict, Verdict.DENY)
 
     def test_a_report_assembled_from_a_heredoc_variable_passes_as_a_protocol_verb(self):
-        captain = shlex.join([sys.executable, "-m", "captain_barbossa", "--session", "s1"])
+        captain = shlex.join([sys.executable, "-P", "-m", "captain_barbossa", "--session", "s1"])
 
         def report(body, rest=None, quote=""):
             rest = rest or f'{captain} done Jack --report "$REPORT"'

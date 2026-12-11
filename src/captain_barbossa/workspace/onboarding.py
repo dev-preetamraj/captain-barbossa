@@ -88,7 +88,7 @@ def open_workspace(args, project):
         raise CaptainError("Herdr created a workspace but returned no pane ID.")
     # argv[0] can be a relative path or a non-executable __main__.py under `python -m`,
     # neither of which the new pane can exec; re-enter through this interpreter.
-    command = [sys.executable, "-m", "captain_barbossa"]
+    command = [sys.executable, "-P", "-m", "captain_barbossa"]
     for flag, value in (
         ("--agent", args.agent),
         ("--session", args.session),

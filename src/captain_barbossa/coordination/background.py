@@ -166,6 +166,7 @@ def start(files):
             owner = subprocess.Popen(
                 [
                     sys.executable,
+                    "-P",
                     "-m",
                     "captain_barbossa.coordination.background",
                     str(files["record"]),

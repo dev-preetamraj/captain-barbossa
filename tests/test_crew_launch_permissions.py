@@ -77,6 +77,31 @@ class CrewLaunchPermissionTests(SessionCase):
             with patch.object(sys, "executable", str(Path(root) / "python")):
                 self.assertEqual(instructions.python_command(), str(Path(root) / "python"))
 
+    def test_launch_commands_exclude_checkout_module_shadowing(self):
+        from captain_barbossa.coordination import protocol_owner
+
+        commands = [
+            instructions.hook_command("events"),
+            shlex.split(instructions.captain_command("s1")),
+            protocol_owner._owner_argv(Path("owner")),
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("captain_barbossa.py", "json.py"):
+                (Path(root) / name).write_text("raise RuntimeError('checkout shadow executed')\n")
+            for command in commands:
+                with self.subTest(command=command):
+                    self.assertEqual(command[1:3], ["-P", "-m"])
+                    probe = subprocess.run(
+                        [*command[:3], "captain_barbossa", "--help"],
+                        cwd=root,
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(probe.returncode, 0, probe.stderr)
+            source = pi_history.extension("/r", "/e", "i1", hook=commands[0])
+            self.assertIn(json.dumps(commands[0]), source)
+
     def test_grok_crew_keep_auto_mode_and_register_no_hook(self):
         args = instructions.native_args("grok", "x", events="/tmp/jack-first.jsonl")
         self.assertEqual(args[args.index("--permission-mode") + 1], "auto")
@@ -88,7 +113,7 @@ class PiHookTests(unittest.TestCase):
         self.assertNotIn("spawnSync(HOOK", pi_history.extension("/r", "/e", "i1"))
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
-    def test_pi_blocks_only_on_a_deny_from_the_hook(self):
+    def test_pi_requires_an_explicit_allow_from_the_hook(self):
         with tempfile.TemporaryDirectory() as root:
             hook = Path(root) / "hook.py"
             seen = Path(root) / "seen.json"
@@ -99,6 +124,8 @@ class PiHookTests(unittest.TestCase):
                 "if 'push' in json.dumps(event['tool_input']):\n"
                 "    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',"
                 " 'permissionDecision': 'deny', 'permissionDecisionReason': 'Flagged: leaves'}}))\n"
+                "else:\n"
+                "    print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'allow'}}))\n"
             )
             source = pi_history.extension(
                 "/tmp/r", "/tmp/e.jsonl", "i1", hook=[sys.executable, str(hook)]
@@ -144,6 +171,7 @@ console.log(JSON.stringify([deny, pass ?? null]));
             "missing": None,
             "exit": "import sys; sys.exit(3)",
             "garbage": "print('not json')",
+            "silent": "pass",
         }
         with tempfile.TemporaryDirectory() as root:
             for name, body in scripts.items():

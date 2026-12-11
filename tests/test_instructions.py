@@ -514,6 +514,7 @@ class InstructionTests(SessionCase):
                 )
                 command_prefix = [
                     instruction_prompts.python_command(),
+                    "-P",
                     "-m",
                     "captain_barbossa",
                     "--session",
@@ -624,6 +625,7 @@ class InstructionTests(SessionCase):
                             shlex.split(command["command"]),
                             [
                                 instruction_prompts.python_command(),
+                                "-P",
                                 "-m",
                                 "captain_barbossa",
                                 "hook",
@@ -683,6 +685,7 @@ class InstructionTests(SessionCase):
     def test_native_hook_runs_the_module_entry_point_not_an_internal_path(self):
         hook = [
             instruction_prompts.python_command(),
+            "-P",
             "-m",
             "captain_barbossa",
             "hook",

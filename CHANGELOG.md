@@ -6,6 +6,37 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Built-in `overengineering-review` skill profile for evidence-backed,
+  behavior-preserving simplifications in changes, plans and codebases, inspired by
+  ponytail, pstack and Matt Pocock's skills (MIT).
+- Built-in `code-review` skill profile for evidence-backed, ranked defect findings,
+  adapted from Matt Pocock's skills and Lauren Tan's pstack (MIT).
+
+### Fixed
+
+- Captain launch and `captain profile list` warn and skip built-in profiles that
+  exceed `[profiles] max_bytes` instead of failing.
+
+### Removed
+
+- **Breaking:** The `sources` field in skill profiles. Remove it from personal
+  profiles to keep them valid.
+
+### Security
+
+- Generated `python -m captain_barbossa` launches (hooks, captain commands,
+  protocol and background owners, auxiliary panes) run with `-P`, so a module
+  planted in the checkout can no longer shadow captain code. Codex users review
+  and trust the changed hook command once.
+- pi crew gate: path-qualified writers (`/bin/cp`, `/usr/bin/tee`, `/bin/mv`) get
+  the verdict of their plain forms, `<>` counts as a write redirect, and
+  `install`, `patch` and `perl -i` are denied. Commands the gate cannot classify
+  and unmapped pi extension tools run only with a `test` grant, and a silent or
+  failed hook blocks the call. Path-qualified system reads and
+  `.venv/bin/python -m unittest|pytest` use the existing read and test grants.
+
 ## [0.62.1] - 2026-12-11
 
 ## [0.62.0] - 2026-12-11

@@ -125,7 +125,7 @@ class EffectClassTests(unittest.TestCase):
         for name in ("python", "python3"):
             sibling = os.path.join(directory, name)
             with self.subTest(name=name):
-                command = shlex.join([sibling, "-m", "captain_barbossa", "inbox", "Tia"])
+                command = shlex.join([sibling, "-P", "-m", "captain_barbossa", "inbox", "Tia"])
                 request = Request("Bash", PROJECT, PROJECT, ("src",), command=command)
                 self.assertEqual(decide(request).code, "granted")
                 inside = Request("Bash", directory, directory, ("x",), command=command)
@@ -186,6 +186,46 @@ class EffectClassTests(unittest.TestCase):
         heredoc = "python3 - <<'EOF'\nif a > b: print(a)\nEOF"
         self.assertEqual(shell(heredoc).code, "unsupported-syntax")
         self.assertEqual(shell("echo $X > /dev/null", actions=()).code, "unsupported-syntax")
+
+    def test_path_qualified_writers_match_plain_forms(self):
+        for verb in ("/bin/cp", "/usr/bin/tee", "/bin/mv"):
+            for target in ("other.py", "/elsewhere/x", "src/a.py"):
+                args = target if verb.endswith("tee") else f"src/b.py {target}"
+                with self.subTest(verb=verb, target=target):
+                    plain = shell(f"{Path(verb).name} {args}")
+                    self.assertEqual(shell(f"{verb} {args}").code, plain.code)
+
+    def test_unclassified_writers_are_refused(self):
+        for command in (
+            "install src/a other.py",
+            "patch other.py patch.diff",
+            "perl -pi -e s/a/b/ other.py",
+        ):
+            for prefix in ("", "/usr/bin/"):
+                with self.subTest(command=prefix + command):
+                    self.assertEqual(shell(prefix + command).code, "inline-write")
+
+    def test_read_write_redirect_checks_ownership_and_boundary(self):
+        for target, code in (
+            ("other.py", "outside-grant"),
+            ("/elsewhere/x", "flagged-boundary"),
+            ("src/a.py", "granted"),
+        ):
+            with self.subTest(target=target):
+                self.assertEqual(shell(f"cat <> {target}").code, code)
+                self.assertEqual(shell(f"cat <> {target}", actions=()).code, "action-not-granted")
+        self.assertEqual(shell("echo $X <> other.py").code, "outside-grant")
+
+    def test_pi_never_allows_a_deferred_shell(self):
+        for command in ("mystery", "perl -e 'print 1'", "echo $(whoami)"):
+            decision = shell(command)
+            self.assertEqual(decision.verdict, Verdict.DEFER)
+            output = events.permission_output(decision, "PreToolUse", "pi")
+            self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_captain_requires_safe_path_flag(self):
+        command = shlex.join([sys.executable, "-m", "captain_barbossa", "inbox", "Tia"])
+        self.assertEqual(shell(command).code, "captain-verb")
 
     def test_unlexable_shell_mid_word_hash_hides_no_write_target(self):
         self.assertEqual(shell("echo $X x#; echo y > other.py").code, "outside-grant")
@@ -521,6 +561,89 @@ class ProviderPayloadTests(SessionCase):
         event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inputs}
         return self.send({**event, "tool_use_id": "pi-1", "cwd": str(self.project)})
 
+    def test_pi_unclassified_calls_require_an_explicit_test_grant(self):
+        self.provider("pi")
+        commands = {
+            "python3 -c 'print(1)'": "shell",
+            "node -e 'console.log(1)'": "shell",
+            "./scripts/x": "unknown-command",
+            "mystery": "unknown-command",
+            "uv run ./scripts/x": "unknown-command",
+        }
+        for actions in ([], ["edit"], ["test"]):
+            state = store.read_json(self.current.directory / "protocol.json")
+            state["assignments"][state["active"]["jack"]]["actions"] = actions
+            store.write_json(self.current.directory / "protocol.json", state)
+            for command, code in commands.items():
+                with self.subTest(actions=actions, command=command):
+                    output, event = self.pi("bash", {"command": command})
+                    expected = "allow" if "test" in actions else "deny"
+                    self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], expected)
+                    self.assertEqual(
+                        event["approval"]["code"], "pi-test-grant" if "test" in actions else code
+                    )
+            with self.subTest(actions=actions, tool="extension_tool"):
+                output, event = self.pi("extension_tool", {"path": "other.txt"})
+                self.assertEqual(
+                    output["hookSpecificOutput"]["permissionDecision"],
+                    "allow" if "test" in actions else "deny",
+                )
+                self.assertEqual(
+                    event["approval"]["code"],
+                    "pi-test-grant" if "test" in actions else "unknown-tool",
+                )
+
+    def test_pi_known_reads_and_tests_use_their_normal_grants(self):
+        self.provider("pi")
+        for actions in ([], ["edit"], ["test"]):
+            state = store.read_json(self.current.directory / "protocol.json")
+            state["assignments"][state["active"]["jack"]]["actions"] = actions
+            store.write_json(self.current.directory / "protocol.json", state)
+            for command in ("/bin/ls", "/usr/bin/grep needle src/a.py", "uv run /bin/cat src/a.py"):
+                with self.subTest(actions=actions, command=command):
+                    output, event = self.pi("bash", {"command": command})
+                    self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "allow")
+                    self.assertEqual(event["approval"]["code"], "granted")
+            for tool in ("read", "grep", "find", "ls"):
+                output, _ = self.pi(tool, {"path": "src/a.py"})
+                self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "allow")
+            for command in (
+                ".venv/bin/python -m unittest discover -s tests",
+                ".venv/bin/python3 -m pytest -q",
+                "uv run python -m unittest",
+            ):
+                with self.subTest(actions=actions, command=command):
+                    output, event = self.pi("bash", {"command": command})
+                    self.assertEqual(
+                        output["hookSpecificOutput"]["permissionDecision"],
+                        "allow" if actions else "deny",
+                    )
+                    self.assertEqual(
+                        event["approval"]["code"], "granted" if actions else "action-not-granted"
+                    )
+
+    def test_pi_test_grant_does_not_override_explicit_write_denials(self):
+        self.provider("pi")
+        state = store.read_json(self.current.directory / "protocol.json")
+        state["assignments"][state["active"]["jack"]]["actions"] = ["edit", "test"]
+        store.write_json(self.current.directory / "protocol.json", state)
+        for command in (
+            "/bin/cp src/a.py other.py",
+            "/bin/mv src/a.py other.py",
+            "/usr/bin/tee other.py",
+            "install src/a.py other.py",
+            "patch other.py patch.diff",
+            "perl -pi -e s/a/b/ other.py",
+            "cat <> other.py",
+            "echo x > /elsewhere/x",
+            'python3 -c \'open("other.py", "w").write("x")\'',
+            "mystery > other.py",
+            "git push",
+        ):
+            with self.subTest(command=command):
+                output, _ = self.pi("bash", {"command": command})
+                self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
+
     def test_git_discard_of_a_claimed_dirty_file_needs_an_exact_grant(self):
         git = ["git", "-C", str(self.project), "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.run([*git[:3], "init", "-q"], check=True)
@@ -618,7 +741,7 @@ class ProviderPayloadTests(SessionCase):
         self.assertEqual(created(), (str(self.project / "src" / "lazy.py"),))
 
     def test_an_edit_only_writer_builds_and_tests_with_no_prompt(self):
-        captain = shlex.join([sys.executable, "-m", "captain_barbossa", "memory", "add"])
+        captain = shlex.join([sys.executable, "-P", "-m", "captain_barbossa", "memory", "add"])
         (self.project / "Makefile").write_text("test:\n\t@echo ok\n")
         for command in (
             "make test",

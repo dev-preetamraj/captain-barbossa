@@ -482,7 +482,7 @@ def refresh():
         synced_at = (pointer(name) or {}).get("synced_at", 0)
         if time.time() - synced_at <= interval:
             continue
-        spawn([sys.executable, "-m", "captain_barbossa", "plugin", "sync", name])
+        spawn([sys.executable, "-P", "-m", "captain_barbossa", "plugin", "sync", name])
 
 
 def spawn(argv):

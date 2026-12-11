@@ -1160,6 +1160,7 @@ def create_crew(args, pane, project):
                 owner_started = True
                 native_argv = [
                     instructions.python_command(),
+                    "-P",
                     "-m",
                     "captain_barbossa.protocol_view",
                     str(base),

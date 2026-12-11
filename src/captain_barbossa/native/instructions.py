@@ -61,11 +61,11 @@ def python_command():
 
 
 def hook_command(events):
-    return [python_command(), "-m", "captain_barbossa", "hook", str(events)]
+    return [python_command(), "-P", "-m", "captain_barbossa", "hook", str(events)]
 
 
 def captain_command(session_id):
-    return shlex.join([python_command(), "-m", "captain_barbossa", "--session", session_id])
+    return shlex.join([python_command(), "-P", "-m", "captain_barbossa", "--session", session_id])
 
 
 def agent_instructions(directory, role, provider=None, protocol=False, *, captain_checkout=False):
@@ -138,7 +138,7 @@ TITLE is 2-5 words naming that task.
         f"""{mail_line}{sandbox_line}Complete your assignment yourself; do not delegate or use subagents.
 Never close/kill panes/tabs. Use only inspect, check, ask, done, memory.
 Identity: {name}; ask reaches captain.
-Run every command yourself; never print one for the captain to run.
+Run commands yourself; never print commands for captain.
 Edit owned files with your edit tool, never shell heredocs or inline scripts; run captain protocol verbs as a standalone command.
 Check filesystem/work actions only; protocol commands validate themselves without check:
   {command} check {name} ACTION [PATH...]

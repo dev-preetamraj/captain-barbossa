@@ -94,8 +94,8 @@ class OnboardingTests(unittest.TestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         exec_line = path.read_text(encoding="utf-8").splitlines()[1]
         tokens = shlex.split(exec_line)
-        self.assertEqual(tokens[:4], ["exec", sys.executable, "-m", "captain_barbossa"])
-        return tokens[4:]
+        self.assertEqual(tokens[:5], ["exec", sys.executable, "-P", "-m", "captain_barbossa"])
+        return tokens[5:]
 
     def test_opens_workspace_and_carries_launch_flags(self):
         self.answer(True)
