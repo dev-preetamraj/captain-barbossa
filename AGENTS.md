@@ -47,7 +47,7 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     pi_captain.py   pi delivery bridge, shipped inside the wheel
     pi_history.py   crew-only pi session-boundary/identity extension and plugin denial gate
     skill_profiles.py curated crew skill profiles: validated TOML, size cap, render and index
-    profiles/       built-in skill profile TOML files (package data, sources cited)
+    profiles/       built-in skill profile TOML files (package data)
     usage.py        tokens and cost from native session files or protocol owner snapshots
   checkout/       layer 2
     captain_worktrees.py project-owned captain checkout registry, creation and launch leases

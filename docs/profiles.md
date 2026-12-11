@@ -23,7 +23,17 @@ The captain sees the same list as `captain profile list` in its instructions, on
 
 Run `captain profile list` to discover built-in and personal profiles. Run `captain profile show NAME` to see the exact section a worker receives. It fails if the named profile is unknown or invalid.
 
-The `writing` profile adapts rules from pstack by Lauren Tan, which is MIT licensed. [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) carries the copyright and license text.
+Built-in profiles:
+
+- `writing`: checks prose for clear wording, concrete claims and readable formatting.
+- `overengineering-review`: reviews a change, plan or codebase for evidence-backed deletions and simplifications that preserve behavior. Each cut names its replacement and caller evidence; safety checks and explicit requirements stay. Correctness defects belong to `code-review`. It does not apply cuts unless asked.
+- `code-review`: finds defects and regressions with concrete evidence, checks requirements and repo rules separately, and ranks findings by impact and reachability. It excludes speculative redesign and style nits, reports verification limits, and does not apply fixes unless asked.
+
+```sh
+captain crew --background --profile code-review --task "Review changes since main for regressions"
+```
+
+The built-in profiles draw on pstack, Matt Pocock's skills and ponytail. See [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) for the license text.
 
 ## Write a personal profile
 
@@ -52,7 +62,6 @@ Personal profiles are listed and selectable like built-in ones. Captain reads th
 | `revision` | Integer. Shown in the worker's section heading. |
 | `use_when` | One nonempty line of printable text, at most 256 UTF-8 bytes. The captain reads it to choose a profile. |
 | `body` | Nonempty string. The rules the worker receives. |
-| `sources` | Optional attribution metadata, ignored by the loader. |
 
 Unknown fields are an error.
 
@@ -71,7 +80,7 @@ Every byte of a profile costs context in each worker that uses it, so keep rules
 
 Captain validates a profile when it loads it. If the selected file cannot be read, is not valid TOML, breaks the schema or exceeds the size cap, `--profile NAME` and `profile show NAME` fail with the file path and reason. `--profile` validates before Captain allocates a crew name or opens a pane.
 
-`captain profile list` and the captain's instructions share a 4096-byte index limit. Built-ins get space first. Invalid personal files and personal profiles that would exceed the limit are skipped with a warning on stderr. A valid profile skipped for lack of space is still selectable by name. If a built-in profile is invalid or the built-ins exceed the limit, listing and launching the captain fail. If a personal file reuses a built-in name, the list shows the built-in profile, but selecting that name fails until you rename or remove the personal file.
+`captain profile list` and the captain's instructions skip profiles that exceed the size cap, including built-ins, with a warning on stderr. The lists also share a separate 4096-byte index limit. Built-ins get space first. Invalid personal files and personal profiles that would exceed the index limit are skipped with a warning on stderr. A valid profile skipped for lack of index space is still selectable by name. Other validation errors in built-ins, or built-ins exceeding the index limit, still prevent listing and launching the captain. If a personal file reuses a built-in name, the list shows the built-in profile if it fits, but selecting that name fails until you rename or remove the personal file.
 
 ### Removed recruitment presets
 

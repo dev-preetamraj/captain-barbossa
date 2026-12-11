@@ -11,7 +11,7 @@ from ..foundation import config, safe_read
 from ..foundation.runtime import CaptainError
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
-_FIELDS = {"revision", "use_when", "body", "sources"}
+_FIELDS = {"revision", "use_when", "body"}
 _USE_WHEN_MAX_BYTES = 256
 _INDEX_MAX_BYTES = 4096
 
@@ -49,7 +49,7 @@ def _text(data, key):
     return value
 
 
-def _parse(data, name, origin, limit):
+def _parse(data, name, origin):
     table = tomllib.loads(data.decode("utf-8"))
     if unknown := table.keys() - _FIELDS:
         raise ValueError(f"unknown fields: {', '.join(sorted(unknown))}")
@@ -68,13 +68,14 @@ def _parse(data, name, origin, limit):
         raise ValueError(f"use_when exceeds the {_USE_WHEN_MAX_BYTES}-byte limit")
     body = _text(table, "body").strip()
     text = f"## Skill profile: {name} (revision {revision})\n\n{body}\n"
-    size = len(text.encode("utf-8"))
-    if size > limit:
-        raise ValueError(f"Rendered skill profile {name!r} is {size} bytes (limit {limit}).")
     return Profile(name, revision, use_when.strip(), text, origin)
 
 
 class _InvalidProfile(CaptainError):
+    pass
+
+
+class _OversizedProfile(_InvalidProfile):
     pass
 
 
@@ -84,6 +85,7 @@ def _load(name, entries):
     origin, path = entries[0]
     limit = config.number("profiles", "max_bytes", kind=int)
     read_limit = limit + safe_read.MAX_BYTES
+    error = f"Invalid skill profile {name!r} from {path}: "
     try:
         if origin == "builtin":
             with path.open("rb") as handle:
@@ -94,11 +96,20 @@ def _load(name, entries):
             data, oversized = safe_read.read_bytes(
                 home.resolve(), path.relative_to(home), read_limit
             )
-        if oversized:
-            raise ValueError(f"TOML file exceeds the {read_limit}-byte read limit")
-        return _parse(data, name, origin, limit)
     except (CaptainError, OSError, ValueError) as exc:
-        raise _InvalidProfile(f"Invalid skill profile {name!r} from {path}: {exc}") from exc
+        raise _InvalidProfile(f"{error}{exc}") from exc
+    if oversized:
+        raise _OversizedProfile(f"{error}TOML file exceeds the {read_limit}-byte read limit")
+    try:
+        profile = _parse(data, name, origin)
+        size = len(profile.text.encode("utf-8"))
+    except ValueError as exc:
+        raise _InvalidProfile(f"{error}{exc}") from exc
+    if size > limit:
+        raise _OversizedProfile(
+            f"{error}Rendered skill profile {name!r} is {size} bytes (limit {limit})."
+        )
+    return profile
 
 
 def _warn(message):
@@ -115,7 +126,7 @@ def _available():
         try:
             profile = _load(name, entries)
         except _InvalidProfile as exc:
-            if origin == "builtin":
+            if origin == "builtin" and not isinstance(exc, _OversizedProfile):
                 raise
             _warn(str(exc))
         else:
