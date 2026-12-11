@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.63.0] - 2026-12-11
+
 ### Added
 
 - Built-in `overengineering-review` skill profile for evidence-backed,
