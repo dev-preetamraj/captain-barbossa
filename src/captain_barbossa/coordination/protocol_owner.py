@@ -190,7 +190,7 @@ def prepare(session, crew_record, launch, env):
 
 
 def _owner_argv(base):
-    return [sys.executable, "-m", "captain_barbossa.coordination.protocol_owner", str(base)]
+    return [sys.executable, "-P", "-m", "captain_barbossa.coordination.protocol_owner", str(base)]
 
 
 def start(base):

@@ -30,6 +30,10 @@ FLAG = "Do not try another route; run captain ask."
 REASONS = {
     "granted": (Verdict.ALLOW_ONCE, "every command and path is inside the assignment's grants"),
     "captain-grant": (Verdict.ALLOW_ONCE, "the captain granted this exact command once"),
+    "pi-test-grant": (
+        Verdict.ALLOW_ONCE,
+        "the assignment explicitly grants test, allowing pi's unclassified calls",
+    ),
     "action-not-granted": (
         Verdict.DENY,
         "the assignment does not grant this action; run captain ask if the work needs it",
@@ -105,7 +109,7 @@ SHELL_TOOLS = {"Bash"}
 UNWRAPPED_SHELLS = {"sh", "bash", "zsh"}
 
 SEPARATORS = {"&&", "||", ";", "|", "|&"}
-WRITE_REDIRECTS = {">", ">>", ">|", "&>", "&>>"}
+WRITE_REDIRECTS = {">", ">>", ">|", "&>", "&>>", "<>"}
 FD_DUPS = {">&", "<&"}
 PUNCTUATION = set("();<>|&")
 GLOB = set("*?[")
@@ -710,17 +714,31 @@ def _classify(words):
     if "=" in words[0] and not words[0].startswith(("-", "=")):
         return _Use("wrapper")
     verb, args = words[0], words[1:]
-    if (verb == sys.executable or _sibling(verb)) and args[:2] == ["-m", "captain_barbossa"]:
-        use = _captain(args[2:])
+    if (verb == sys.executable or _sibling(verb)) and args[:3] == ["-P", "-m", "captain_barbossa"]:
+        use = _captain(args[3:])
         use.sibling = verb if verb != sys.executable else None
         return use
-    if posixpath.basename(verb) == "captain" or args[:2] == ["-m", "captain_barbossa"]:
-        use = _captain(args[2:] if args[:1] == ["-m"] else args)
+    captain_args = args[1:] if args[:1] == ["-P"] else args
+    if posixpath.basename(verb) == "captain" or captain_args[:2] == ["-m", "captain_barbossa"]:
+        use = _captain(captain_args[2:] if captain_args[:1] == ["-m"] else captain_args)
         return use if use.code == "captain-do" else _Use("captain-verb")
     if verb == "command" and args[:1] in (["-v"], ["-V"]):
         return _Use(action="read")
     if "/" in verb:
-        return _Use("unknown-command")
+        plain = posixpath.basename(verb)
+        if plain in EDIT_FLAGS | DELETE_VERBS or plain in DESTRUCTIVE | OUTWARD:
+            verb = plain
+        elif plain in {"install", "patch", "perl", "sed"}:
+            verb = plain
+        elif posixpath.dirname(verb) in {"/bin", "/usr/bin"} and plain in READ_VERBS | {
+            "rg",
+            "find",
+        }:
+            verb = plain
+        elif plain in {"python", "python3"} and args[:1] == ["-m"]:
+            return _tests(args[1:2], args[2:])
+        else:
+            return _Use("unknown-command")
     if _probe(verb, args):
         return _Use(action="read", inert=True)
     if verb == "uv":
@@ -753,6 +771,10 @@ def _classify(words):
         return _Use("flagged-outward")
     if verb in CLUSTER_TOOLS and args and args[0] not in CLUSTER_READS:
         return _Use("flagged-outward")
+    if verb in {"install", "patch"} or (
+        verb == "perl" and any(arg.startswith("-") and "i" in arg for arg in args)
+    ):
+        return _Use("inline-write")
     if verb in SHELLS:
         return _Use("shell")
     if verb in WRAPPERS:

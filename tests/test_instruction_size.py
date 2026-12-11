@@ -133,20 +133,20 @@ class InstructionSizeTests(unittest.TestCase):
                     text = instruction_prompts.agent_instructions(
                         self.directory, f"crew member {name}", provider
                     )
-                    prefix = [instruction_prompts.python_command(), "-m", "captain_barbossa"]
+                    prefix = [instruction_prompts.python_command(), "-P", "-m", "captain_barbossa"]
                     commands = [
                         shlex.split(line) for line in text.splitlines() if line.startswith("  ")
                     ]
                     self.assertEqual(len(commands), 4)
                     for command in commands:
-                        self.assertEqual(command[:3], prefix)
-                        self.assertEqual(command[3:5], ["--session", self.directory.name])
+                        self.assertEqual(command[:4], prefix)
+                        self.assertEqual(command[4:6], ["--session", self.directory.name])
                         args = cli.parser().parse_args(
-                            ["read" if arg == "ACTION" else arg for arg in command[3:]]
+                            ["read" if arg == "ACTION" else arg for arg in command[4:]]
                         )
                         self.assertEqual(args.session, self.directory.name)
                         if args.command in ("check", "ask", "done"):
-                            self.assertEqual(command[6], name)
+                            self.assertEqual(command[7], name)
                             self.assertIsNone(args.assignment)
                     self.assertIn("launch-bound CAPTAIN_ASSIGNMENT", text)
                     self.assertNotIn("NAME", text)
@@ -288,7 +288,7 @@ class InstructionSizeTests(unittest.TestCase):
     def test_crew_runs_its_own_commands_and_waits_for_the_mailed_answer(self):
         """A crew that prints an ask command as text and self-answers it is a live bug."""
         crew = instruction_prompts.agent_instructions(self.directory, "crew member Jack")
-        self.assertIn("Run every command yourself; never print one for the captain to run.", crew)
+        self.assertIn("Run commands yourself; never print commands for captain.", crew)
         self.assertIn(
             "After ask, stop and wait for the answer as mail; never answer your own question.",
             crew,

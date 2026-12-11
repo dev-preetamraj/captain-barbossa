@@ -57,22 +57,25 @@ class SkillProfileLoadingTests(unittest.TestCase):
     def test_bundled_profiles_fit_the_default_budget_and_ship_attribution(self):
         native = "captain_barbossa.native"
         profiles = {
-            path.name: path
+            path.name
             for path in files(native).joinpath("profiles").iterdir()
             if path.name.endswith(".toml")
         }
         self.assertIn("writing.toml", profiles)
+        self.assertIn("code-review.toml", profiles)
+        self.assertIn("overengineering-review.toml", profiles)
         project = Path(__file__).resolve().parents[1] / "pyproject.toml"
         metadata = tomllib.loads(project.read_text(encoding="utf-8"))
         self.assertIn("THIRD_PARTY_NOTICES.md", metadata["project"]["license-files"])
         patterns = metadata["tool"]["setuptools"]["package-data"][native]
         with patch.object(skill_profiles, "files", files):
-            for filename, path in profiles.items():
+            for filename in sorted(profiles):
                 with self.subTest(filename=filename):
                     self.assertTrue(any(fnmatchcase(f"profiles/{filename}", p) for p in patterns))
-                    self.assertTrue(tomllib.loads(path.read_text(encoding="utf-8"))["sources"])
                     profile = skill_profiles.load(filename.removesuffix(".toml"))
                     self.assertEqual(profile.origin, "builtin")
+                    self.assertLessEqual(len(profile.text.encode("utf-8")), 4096)
+                    self.assertLessEqual(len(profile.use_when.encode("utf-8")), 256)
 
     def test_personal_may_not_reuse_a_builtin_name(self):
         self.put(self.builtins, "writing")
@@ -108,9 +111,10 @@ class SkillProfileLoadingTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaisesRegex(CaptainError, message):
                 skill_profiles.load(filename)
 
-    def test_sources_are_ignored_at_runtime(self):
-        self.put(self.builtins, "writing", source="\n[sources]\nanything = true\n")
-        self.assertEqual(skill_profiles.load("writing").name, "writing")
+    def test_sources_field_is_rejected(self):
+        self.put(self.personal, "custom", source="\n[[sources]]\nanything = true\n")
+        with self.assertRaisesRegex(CaptainError, "unknown fields: sources"):
+            skill_profiles.load("custom")
 
     def test_use_when_byte_limit(self):
         limit = skill_profiles._USE_WHEN_MAX_BYTES
@@ -139,6 +143,19 @@ class SkillProfileLoadingTests(unittest.TestCase):
         self.assertIn(str(path), warnings.getvalue())
         with self.assertRaisesRegex(CaptainError, "Invalid skill profile 'invalid'"):
             skill_profiles.load("invalid")
+
+    def test_oversized_builtin_is_skipped_in_index_but_fails_when_selected(self):
+        self.put(self.builtins, "writing")
+        self.put(self.builtins, "review", body="x" * 3600)
+        settings = self.home / ".captain" / "settings.toml"
+        settings.write_text("[profiles]\nmax_bytes = 3600\n", encoding="utf-8")
+        skill_profiles.config.settings.cache_clear()
+
+        with redirect_stderr(StringIO()) as warnings:
+            self.assertEqual(skill_profiles.index(), "writing: A matching task")
+        self.assertRegex(warnings.getvalue(), r"review\.toml: .*is \d+ bytes \(limit 3600\)")
+        with self.assertRaisesRegex(CaptainError, r"'review' is \d+ bytes \(limit 3600\)"):
+            skill_profiles.load("review")
 
     def test_invalid_builtin_fails_the_index(self):
         self.put(self.builtins, "invalid", revision=True)

@@ -377,7 +377,15 @@ def start_dashboard(current, pane, project):
     launcher.write_text(
         "#!/bin/sh\nexec "
         + shlex.join(
-            [sys.executable, "-m", "captain_barbossa", "--session", current.meta["id"], "dashboard"]
+            [
+                sys.executable,
+                "-P",
+                "-m",
+                "captain_barbossa",
+                "--session",
+                current.meta["id"],
+                "dashboard",
+            ]
         )
         + "\n",
         encoding="utf-8",

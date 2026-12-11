@@ -331,10 +331,11 @@ class BackgroundCrewTests(SessionCase):
         holder = self.bin / "python"
         holder.write_text(
             f"#!{sys.executable}\nimport fcntl, json, os, sys, time\n"
-            "record = json.load(open(sys.argv[3]))\n"
+            "assert sys.argv[1:3] == ['-P', '-m']\n"
+            "record = json.load(open(sys.argv[4]))\n"
             "lock = open(os.path.join(record['session'], 'protocol.lock'), 'a')\n"
             "fcntl.flock(lock, fcntl.LOCK_EX)\n"
-            "open(sys.argv[3] + '.pid', 'w').write(str(os.getpid()))\n"
+            "open(sys.argv[4] + '.pid', 'w').write(str(os.getpid()))\n"
             "time.sleep(30)\n",
             encoding="utf-8",
         )

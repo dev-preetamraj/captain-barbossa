@@ -184,7 +184,7 @@ class ContextDeliveryTests(SessionCase):
         self.popen.assert_called_once()
         argv = self.popen.call_args.args[0]
         self.assertEqual(
-            argv, [sys.executable, "-m", "captain_barbossa", "plugin", "sync", "example"]
+            argv, [sys.executable, "-P", "-m", "captain_barbossa", "plugin", "sync", "example"]
         )
         self.assertEqual(len(self.plugin.requests()), calls)
 

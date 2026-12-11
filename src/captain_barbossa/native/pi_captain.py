@@ -473,7 +473,7 @@ export default function (pi) {
 
 def captain_extension(directory):
     """Create a private, unique extension for this captain launch outside the checkout."""
-    command = [sys.executable, "-m", "captain_barbossa", "--session", directory.name]
+    command = [sys.executable, "-P", "-m", "captain_barbossa", "--session", directory.name]
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", prefix="pi-captain-", suffix=".mjs", dir=directory, delete=False
     ) as extension:

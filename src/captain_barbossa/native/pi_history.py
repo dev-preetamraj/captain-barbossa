@@ -62,8 +62,8 @@ HOOK_BLOCK = """  const runHook = (event, ctx) => spawnSync(HOOK[0], HOOK.slice(
     }, ctx);
     if (run.error) return stop(run.error.code || 'could not run');
     if (run.status !== 0) return stop(run.signal ? `signal ${run.signal}` : `exit ${run.status}`);
-    // A clean run that prints nothing is the hook's own "no verdict"; anything else must parse.
-    if (!run.stdout.trim()) return;
+    // pi has no native permission fallback: silence must not authorize a tool.
+    if (!run.stdout.trim()) return stop('no verdict');
     let verdict = null;
     try { verdict = JSON.parse(run.stdout).hookSpecificOutput; } catch {}
     const decision = verdict?.permissionDecision;

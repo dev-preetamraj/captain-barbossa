@@ -210,8 +210,11 @@ skill profile to the worker's instructions. A profile changes only what the work
 is told, never its agent, model, checkout, placement or grants. `captain profile list`
 shows each profile and when to use it, and `captain profile show NAME` prints the
 rules. The captain picks a profile by its `use_when` text and uses one you name.
-Write your own in `~/.captain/profiles/NAME.toml`. The `writing` profile adapts
-rules from pstack, which is MIT licensed (see `THIRD_PARTY_NOTICES.md`). See
+Write your own in `~/.captain/profiles/NAME.toml`. Built-ins include `writing`
+for prose, `code-review` for evidence-backed, ranked defect findings, and
+`overengineering-review` for behavior-preserving cuts in changes, plans or codebases.
+They draw on MIT-licensed material from pstack, Matt Pocock's skills and ponytail (see
+`THIRD_PARTY_NOTICES.md`). See
 [profiles.md](docs/profiles.md) for the file format and size cap.
 
 ## Placing crew

@@ -574,6 +574,7 @@ class ManagedJob:
             self._guard = subprocess.Popen(
                 [
                     runtime.executable(sys.executable),
+                    "-P",
                     "-m",
                     "captain_barbossa.lifetime",
                     str(self.session.directory),

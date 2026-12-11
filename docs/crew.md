@@ -315,13 +315,25 @@ identical hook commands: SessionStart, Stop, PreToolUse and PermissionRequest. T
 user trusts them once in the pane (`wait` reports untrusted hooks); captain never
 writes Codex's trust store. Below the floor, or with untrusted hooks, Codex falls back
 to its native prompts and sandbox flags. pi's managed extension pipes a Claude-shaped
-PreToolUse to the same hook command and blocks the call on a deny, staying
-prompt-free; it fails closed, so a missing hook, timeout, non-zero exit or invalid
-output blocks the call with a reason. pi extension tools outside the tool map pass
-(a known gap). Grok has no hooks: its auto mode is the only gate, a documented gap.
+PreToolUse to the same hook command and requires an explicit allow, staying
+prompt-free; a silent hook, timeout, non-zero exit or invalid output blocks the call.
+An active pi assignment with an explicit `test` grant may run unclassified calls
+(including opaque `python3 -c`, Node, scripts, unknown commands and unmapped extension
+tools). Without `test`, deferred calls are denied; `edit` alone does not grant this
+fallback. This is permission to execute unknown code, not proof that it is read-only.
+Known `/bin` and `/usr/bin` reads and path-qualified Python unittest/pytest runs use
+the normal read/test policy, as do pi's built-in read, grep, find and ls tools.
+Explicit denials still win even with `test`: use the edit tool for `install`, `patch`
+and Perl in-place writes. Path-qualified writers receive the same ownership checks
+as their plain forms, and `<>` counts as a write redirect. Grok has no hooks: its auto
+mode is the only gate, a documented gap.
 Owned paths authorize overwrite, since the captain assigned them. Temp is shared
 scratch across crew (a known ceiling). Hook and captain commands are written with the
 `python3` sibling of the interpreter, since Codex trust hashes the literal command.
+Hook, captain protocol and managed owner launches use Python's `-P` safe-path flag
+so checkout modules cannot shadow the installed gate or standard library. This
+changes the literal Codex hook command: existing users must review and trust the
+new command once; Captain never updates trust on their behalf.
 See the [native hook contract](https://code.claude.com/docs/en/hooks#pretooluse-decision-control).
 
 Except for timeouts and final acknowledgement replies, `wait` returns a
