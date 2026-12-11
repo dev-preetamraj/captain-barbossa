@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.62.0] - 2026-12-11
+
 ### Fixed
 
 - Resume and start no longer fail with "Memory read exceeds 65536 bytes." when a captain
