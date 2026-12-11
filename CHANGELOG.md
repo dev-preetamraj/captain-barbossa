@@ -6,6 +6,23 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Resume and start no longer fail with "Memory read exceeds 65536 bytes." when a captain
+  checkout record grows: a blocked removal stores a count and the first 25 ignored
+  entries, grouped by directory such as `.venv/`; an oversized record is compacted on
+  its next write; start and resume skip an unreadable record with a warning naming it,
+  and `worktree list` reports it under `unreadable`.
+- State read errors name the file, and FIFOs, symlinks and other non-regular state or
+  lock files are refused without blocking.
+- Session and project memory append to `memory.jsonl`; `recover` and `memory show` read
+  only the newest entries; existing `graph.json` files stay in place and are still read.
+- Settled assignments move from `protocol.json` to `assignments/` in the session
+  directory, so the live file stays small, and the side panel and report viewer keep
+  working on large sessions.
+- An unreadable `pi-session.json` gives `resume-unavailable` with the reason, and a
+  memory write failure at launch only warns.
+
 ## [0.61.0] - 2026-12-09
 
 Summary: Skill profiles give crew a curated rule set, starting with a writing profile.
