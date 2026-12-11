@@ -14,17 +14,24 @@ from ..foundation.runtime import HERDR_ERRORS, CaptainError
 
 
 def find(project, name):
-    records = captain_worktrees.inventory(project)
-    matches = [row for row in records if row["id"] == name or row["branch"] == name]
+    try:
+        path = captain_worktrees.record_path(project, name)
+    except CaptainError:
+        path = None
+    if path is not None and (path.exists() or path.is_symlink()):
+        return captain_worktrees.read(project, name)
+    records, unreadable = captain_worktrees.inventory(project)
+    if unreadable:
+        raise CaptainError(
+            "Cannot identify checkout branch with unreadable records: "
+            f"{captain_worktrees.format_unreadable(unreadable)}"
+        )
+    matches = [row for row in records if row["branch"] == name]
     retained = [row for row in matches if row["phase"] != "removed"]
     matches = retained or matches
     if len(matches) != 1:
         raise CaptainError("Name must identify exactly one registered captain checkout.")
     return matches[0]
-
-
-def _publish(project, record):
-    captain_worktrees.durable(captain_worktrees.record_path(project, record["id"]), record)
 
 
 def _close_workspace(project, record):
@@ -90,7 +97,7 @@ def _close_workspace(project, record):
             raise CaptainError("workspace root changed before close")
         runtime.herdr("workspace", "close", record["workspace_id"], endpoint=endpoint)
         record["workspace_cleanup"] = "closed"
-        _publish(project, record)
+        captain_worktrees.publish(project, record)
         deadline = time.monotonic() + 3
         while lifetime.cwd_holders(Path(record["path"])):
             if time.monotonic() >= deadline:
@@ -98,7 +105,7 @@ def _close_workspace(project, record):
             time.sleep(0.05)
     except (*HERDR_ERRORS, KeyError, TypeError, ValueError) as exc:
         record["removal_state"] = f"blocked; workspace cleanup: {exc}"
-        _publish(project, record)
+        captain_worktrees.publish(project, record)
         raise CaptainError(str(exc)) from exc
 
 
@@ -120,16 +127,26 @@ def _contents(record, confirm_ignored):
     if captain_worktrees.git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all"):
         raise CaptainError("Checkout has staged, unstaged or untracked changes.")
     ignored = (
-        captain_worktrees.git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+        captain_worktrees.git(
+            root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"
+        )
         .decode(errors="replace")
         .split("\0")
     )
     ignored = [name for name in ignored if name]
+    record.update(removal_ignored=ignored, removal_ignored_omitted=0)
     if ignored and not confirm_ignored:
+        sample = [
+            name[: captain_worktrees.IGNORED_PATH_LIMIT]
+            for name in ignored[: captain_worktrees.IGNORED_LIMIT]
+        ]
+        omitted = len(ignored) - len(sample)
+        suffix = f" and {omitted} more" if omitted else ""
         raise CaptainError(
-            "Ignored content would be deleted; repeat with --confirm-ignored: " + repr(ignored)
+            f"Ignored content would be deleted ({len(ignored)} entries); "
+            f"repeat with --confirm-ignored: {sample!r}{suffix}"
         )
-    return root, ignored
+    return root
 
 
 def _users(project, record, stack, watcher_session, leased_session=None):
@@ -222,7 +239,7 @@ def remove(project, name, *, confirm_ignored=False, current=None, watcher=None):
                 entered=False,
                 failure_reason="Abandoned pending launch invalidated for removal.",
             )
-            _publish(project, record)
+            captain_worktrees.publish(project, record)
         if (
             record["phase"] == "removing"
             and not captain_worktrees.plain_path(record["path"]).exists()
@@ -234,7 +251,7 @@ def remove(project, name, *, confirm_ignored=False, current=None, watcher=None):
                 removal_error=None,
                 removal_state="removed; branch kept; workspace retained",
             )
-            _publish(project, record)
+            captain_worktrees.publish(project, record)
             return record
         request = {
             "generation": record["generation"],
@@ -243,10 +260,9 @@ def remove(project, name, *, confirm_ignored=False, current=None, watcher=None):
             "confirm_ignored": confirm_ignored,
         }
         record.update(removal_request=request, removal_error=None)
-        _publish(project, record)
+        captain_worktrees.publish(project, record)
         try:
-            root, ignored = _contents(record, confirm_ignored)
-            record["removal_ignored"] = ignored
+            root = _contents(record, confirm_ignored)
             if (
                 current is not None
                 and current.meta.get("captain_checkout") == record["id"]
@@ -260,7 +276,7 @@ def remove(project, name, *, confirm_ignored=False, current=None, watcher=None):
                 ):
                     raise CaptainError("Cannot queue removal for a stale captain generation.")
                 record["removal_state"] = "queued; exit the captain to attempt removal"
-                _publish(project, record)
+                captain_worktrees.publish(project, record)
                 return record
             with ExitStack() as stack:
                 _users(project, record, stack, watcher[0] if watcher else None, leased_session)
@@ -269,9 +285,9 @@ def remove(project, name, *, confirm_ignored=False, current=None, watcher=None):
                 if holders:
                     raise CaptainError(f"Processes still have cwd in the checkout: {holders}")
                 with store.lock(store.state_storage(project) / "git.lock"):
-                    _contents(record, confirm_ignored)
+                    root = _contents(record, confirm_ignored)
                     record.update(phase="removing", removal_state="removing")
-                    _publish(project, record)
+                    captain_worktrees.publish(project, record)
                     captain_worktrees.git(project, "worktree", "remove", root)
                     if root.exists() or Path(record["binding"]["gitdir"]).exists():
                         raise CaptainError("Git removal is incomplete; retaining journal.")
@@ -281,11 +297,11 @@ def remove(project, name, *, confirm_ignored=False, current=None, watcher=None):
                         removal_state="removed; branch kept; workspace "
                         + record.get("workspace_cleanup", "retained"),
                     )
-                    _publish(project, record)
+                    captain_worktrees.publish(project, record)
             return record
         except (*HERDR_ERRORS, KeyError, TypeError, ValueError) as exc:
             record.update(removal_error=str(exc), removal_state="blocked")
-            _publish(project, record)
+            captain_worktrees.publish(project, record)
             raise
 
 

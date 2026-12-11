@@ -116,11 +116,14 @@ Key facts:
   the setting: `crew_server.panel_launch` (captain.json panel plus matching server
   generation). Exit stops/deletes only an empty owned server; preserved work or
   failed cleanup retains it, and its panel, until the last safe retirement.
-- Memory lives outside the checkout: project-scope `graph.json` and new sessions'
+- Memory lives outside the checkout: project-scope memory and new sessions'
   `sessions/<id>/` under `~/.local/state/captain-barbossa/<project hash>/` (or
   `$XDG_STATE_HOME`). Sessions made earlier under `<OS temp>/captain-barbossa-<uid>/`
   are opened in place via `sessions.locate`; each id has one directory, and
   enumeration (`sessions.session_directories`), allocation and prune cover both roots.
+  Session and project facts append to `memory.jsonl`; a legacy `graph.json` beside it
+  is read in place, never converted, and settled assignments move from `protocol.json`
+  to `assignments/ORDINAL-ID.json` in the session directory.
   `CAPTAIN_MEMORY_ROOT` overrides both roots at once. Repo scope is the exception:
   `.captain/graph.json` in the checkout, written only by an explicit
   `memory add --scope repo`, read without migration, locked from the state root.

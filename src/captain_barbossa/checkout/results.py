@@ -279,9 +279,9 @@ def collect(session, worktree_id, owned_paths, report=""):
         directory = _directory(session, result_id)
         store.private_dir(directory.parent)
         directory.mkdir(mode=0o700)
-        worktrees.durable(directory / "manifest.json", manifest)
+        store.durable(worktrees.plain_path(directory / "manifest.json"), manifest)
         record.update(result_id=result_id, phase="retained")
-        worktrees.durable(worktrees.record_path(session, worktree_id), record)
+        store.durable(worktrees.record_path(session, worktree_id), record)
         return manifest
 
 
@@ -466,7 +466,7 @@ def apply(session, result_id):
         if at_post:
             # Already integrated by hand; nothing to write.
             receipt["state"] = "applied"
-            worktrees.durable(journal, receipt)
+            store.durable(worktrees.plain_path(journal), receipt)
             return receipt
         changed = [e["path"] for e in entries if current[e["path"]] != e["base"]]
         if changed or any(index.get(e["path"]) != e["base"] for e in entries):
@@ -475,7 +475,7 @@ def apply(session, result_id):
                 f"{', '.join(changed) or 'index'}; nothing applied."
             )
         receipt["state"] = "applying"
-        worktrees.durable(journal, receipt)
+        store.durable(worktrees.plain_path(journal), receipt)
         written = []
         try:
             # Deletions first, so a removed file can become a directory.
@@ -484,7 +484,7 @@ def apply(session, result_id):
                 written.append(entry["path"])
         except (CaptainError, OSError) as exc:
             receipt.update(state="partial", written=written, error=str(exc))
-            worktrees.durable(journal, receipt)
+            store.durable(worktrees.plain_path(journal), receipt)
             raise CaptainError(
                 f"[transfer-partial] {exc}; wrote {len(written)} of {len(entries)} files. "
                 f"Recover manually from {directory / 'manifest.json'}."
@@ -494,10 +494,10 @@ def apply(session, result_id):
             for entry in entries
         ):
             receipt.update(state="partial", written=written, error="changed after write")
-            worktrees.durable(journal, receipt)
+            store.durable(worktrees.plain_path(journal), receipt)
             raise CaptainError("[transfer-partial] Destination changed after write; retain result.")
         receipt["state"] = "applied"
-        worktrees.durable(journal, receipt)
+        store.durable(worktrees.plain_path(journal), receipt)
         return receipt
 
 
@@ -515,7 +515,7 @@ def discard(session, result_id, reason):
             "state": "discarded",
             "reason": reason,
         }
-        worktrees.durable(path, receipt)
+        store.durable(worktrees.plain_path(path), receipt)
         return receipt
 
 

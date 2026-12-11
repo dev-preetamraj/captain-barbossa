@@ -75,7 +75,10 @@ class PruneTests(SessionCase):
         self.assertFalse(stale.exists())
         self.assertTrue(recent.is_dir())
         self.assertTrue(current.is_dir())
-        self.assertTrue(project_graph.is_file())
+        self.assertEqual(
+            [(row["source"], row["relation"], row["target"]) for row in memory.rows(project_graph)],
+            [("project", "test command", "python -m unittest")],
+        )
 
     def test_prune_queries_herdr_once_for_multiple_stale_sessions(self):
         stale = [self.make_session(letter * 32, 30) for letter in ("a", "b")]

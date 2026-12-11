@@ -66,7 +66,8 @@ def unresolved(directory):
     try:
         path = directory / "session.json"
         meta = read_json(path) if path.exists() else {}
-        if captain_worktrees.referenced(meta, captain_worktrees.inventory(Path(meta["project"]))):
+        records, unreadable = captain_worktrees.inventory(Path(meta["project"]))
+        if unreadable or captain_worktrees.referenced(meta, records):
             return True
         roster = meta.get("crew", {})
         current = Session(directory, meta)

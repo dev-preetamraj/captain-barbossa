@@ -8,7 +8,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from captain_barbossa import cli
+from captain_barbossa import cli, memory
 from captain_barbossa.commands import agents
 from captain_barbossa.coordination import protocol
 from captain_barbossa.coordination.crew import Crew
@@ -172,7 +172,11 @@ class CrewNameTests(SessionCase):
         ):
             agents.dismiss_crew(self.args("dismiss", "Jack"), self.pane, self.project)
         self.assertEqual(dismissed.getvalue(), "Dismissed Jack.\n")
-        labels = [node["label"] for node in store.read_json(self.directory / "graph.json")["nodes"]]
+        labels = {
+            label
+            for row in memory.rows(self.directory / "graph.json")
+            for label in (row["source"], row["target"])
+        }
         self.assertIn("Jack", labels)
         self.assertIn(record["agent"], labels)
         self.assertNotIn("Barbossa", labels)

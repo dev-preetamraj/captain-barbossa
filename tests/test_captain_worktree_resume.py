@@ -129,6 +129,21 @@ class CaptainWorktreeResumeTests(GitProjectCase):
             for path in self.base.rglob("*")
         }
 
+    def test_resume_clears_ignored_removal_sample_and_omitted_count(self):
+        captain_worktrees.update(
+            self.project,
+            self.record["id"],
+            self.record["generation"],
+            removal_ignored=[".venv/"],
+            removal_ignored_omitted=100,
+        )
+        record, _ = self.resume()
+        self.assertEqual(record["removal_ignored"], [])
+        self.assertEqual(record["removal_ignored_omitted"], 0)
+        saved = captain_worktrees.read(self.project, record["id"])
+        self.assertEqual(saved["removal_ignored"], [])
+        self.assertEqual(saved["removal_ignored_omitted"], 0)
+
     def test_reuses_verified_workspace_and_invalidates_old_watcher_before_entry(self):
         record, herdr = self.resume()
         self.assertNotEqual(record["generation"], self.record["generation"])
@@ -278,10 +293,12 @@ class CaptainWorktreeResumeTests(GitProjectCase):
             patch.object(launch.os, "getppid", return_value=0),
             patch.object(launch.os, "_exit", side_effect=RuntimeError("child exit")),
             patch.object(launch, "close_session_panes"),
+            patch.object(launch.captain_removal, "after_exit") as after_exit,
             self.assertRaisesRegex(RuntimeError, "child exit"),
         ):
             launch.close_panes_on_exit(self.current.meta["id"], self.project, "old", lease_fd=987)
         close.assert_not_called()
+        after_exit.assert_called_once_with(self.project, self.current.meta["id"], "old")
 
     def test_missing_and_replaced_checkout_refuse_before_launch_or_chdir(self):
         self.root.rename(self.base / "moved")
@@ -384,7 +401,9 @@ class CaptainWorktreeResumeTests(GitProjectCase):
         before = self.snapshot()
         with contextlib.chdir(other), contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(["worktree", "list"]), 0)
-        self.assertEqual(json.loads(output.getvalue()), {"captain": [], "crew": []})
+        self.assertEqual(
+            json.loads(output.getvalue()), {"captain": [], "crew": [], "unreadable": []}
+        )
         self.assertEqual(self.snapshot(), before)
 
     def test_resume_socket_routing_drops_callers_workspace_environment(self):

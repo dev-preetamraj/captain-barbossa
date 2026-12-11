@@ -143,7 +143,7 @@ def report(session, name):
         full = _retained(crew)
         if full is not None:
             return full
-        state = read_json(session.directory / "protocol.json", max_bytes=STATE_LIMIT)
+        state = read_json(session.directory / "protocol.json")
         assignments, active = state.get("assignments", {}), state.get("active", {})
         assignment = assignments.get(active.get(crew.crew_id), {})
         if not isinstance(assignment, dict):

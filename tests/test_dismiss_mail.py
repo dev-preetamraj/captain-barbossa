@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import cli
+from captain_barbossa import cli, memory
 from captain_barbossa.commands import agents
 from captain_barbossa.coordination import protocol
 from captain_barbossa.coordination.crew import Crew
@@ -218,12 +218,10 @@ class DismissCrewTests(SessionCase):
         self.assertEqual(saved["crew"]["jack"]["status"], "dismissed")
         self.assertEqual(saved["crew"]["jack"]["pane"], "w1:p2")
         self.assertEqual(saved["crew"]["will"], self.meta["crew"]["will"])
-        graph = store.read_json(self.directory / "graph.json")
-        labels = {node["id"]: node["label"] for node in graph["nodes"]}
         self.assertEqual(
             [
-                (labels[link["source"]], link["relation"], labels[link["target"]])
-                for link in graph["links"]
+                (row["source"], row["relation"], row["target"])
+                for row in memory.rows(self.directory / "graph.json")
             ],
             [(f"session:{self.meta['id']}", "dismissed", "c-session-jack")],
         )
@@ -344,8 +342,12 @@ class DismissCrewTests(SessionCase):
             api.assert_called_once_with("pane", "close", "w1:p2")
         roster = store.read_json(self.directory / "session.json")["crew"]
         self.assertEqual(roster["jack"]["status"], "dismissed")
-        graph = store.read_json(self.directory / "graph.json")
-        self.assertIn("c-session-jack", [node["label"] for node in graph["nodes"]])
+        labels = {
+            label
+            for row in memory.rows(self.directory / "graph.json")
+            for label in (row["source"], row["target"])
+        }
+        self.assertIn("c-session-jack", labels)
 
     def test_dismissing_last_crew_on_dead_server_deletes_it_and_closes_kept_panel(self):
         server = {"name": "cb-abc"}

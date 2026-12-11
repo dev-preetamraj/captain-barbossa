@@ -244,14 +244,14 @@ class ResultTransferTests(SessionCase):
         for name in ("file", "deleted"):
             (self.checkout / name).write_text("crew")
         manifest = self.collect()
-        original = worktrees.durable
+        original = store.durable
 
         def interleave(path, value):
             original(path, value)
             if path.name == "transfer.json" and value["state"] == "applying":
                 (self.project / "file").write_text("external in-place edit")
 
-        with patch.object(worktrees, "durable", side_effect=interleave):
+        with patch.object(store, "durable", side_effect=interleave):
             with self.assertRaisesRegex(CaptainError, "transfer-partial"):
                 results.apply(self.session, manifest["id"])
         self.assertEqual((self.project / "file").read_text(), "external in-place edit")

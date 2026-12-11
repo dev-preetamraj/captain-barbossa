@@ -164,9 +164,12 @@ class CaptainWorktreeRemovalTests(GitProjectCase):
         (self.root / "ignored-secret").write_text("secret")
         with self.assertRaisesRegex(CaptainError, "ignored-secret"):
             self.remove()
+        self.assertEqual(self.saved()["removal_ignored"], ["ignored-secret"])
+        self.assertEqual(self.saved()["removal_ignored_omitted"], 0)
         result = self.remove(confirm_ignored=True)
         self.assertEqual(result["phase"], "removed")
         self.assertEqual(result["removal_ignored"], ["ignored-secret"])
+        self.assertEqual(result["removal_ignored_omitted"], 0)
 
     def test_git_lock_identity_change_and_unknown_cwd_liveness_retain(self):
         self.git("worktree", "lock", str(self.root))

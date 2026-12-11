@@ -164,17 +164,18 @@ def read_namespace(root, name):
 
 def read_json(path, *, max_bytes=None):
     try:
-        if max_bytes is not None:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as file:
-                if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                    raise CaptainError("Memory read requires a regular file.")
-                data = file.read(max_bytes + 1)
-            if len(data) > max_bytes:
-                raise CaptainError(f"Memory read exceeds {max_bytes} bytes.")
-            return json.loads(data)
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, OSError) as exc:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise CaptainError(f"Cannot read memory at {path}: not a regular file.")
+            with os.fdopen(fd, "rb", closefd=False) as file:
+                data = file.read() if max_bytes is None else file.read(max_bytes + 1)
+        finally:
+            os.close(fd)
+        if max_bytes is not None and len(data) > max_bytes:
+            raise CaptainError(f"Cannot read memory at {path}: larger than {max_bytes} bytes.")
+        return json.loads(data)
+    except (ValueError, OSError, RecursionError) as exc:
         raise CaptainError(f"Cannot read memory at {path}: {exc}") from exc
 
 
@@ -199,6 +200,17 @@ def write_json(path, data):
     write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
+def durable(path, value):
+    """Write JSON and fsync newly created ancestor directories, not just the rename."""
+    write_json(path, value)
+    for parent in path.parents:
+        fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 OWNER_LOCK_TIMEOUT = 0.5
 
 
@@ -206,17 +218,26 @@ OWNER_LOCK_TIMEOUT = 0.5
 def lock(path, timeout=None):
     """Hold the file lock; with a timeout, raise rather than wait past it."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(str(path), os.O_CREAT | os.O_WRONLY, 0o600)
-    os.close(fd)
-    path.chmod(0o600)
-    with path.open("a") as file:
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while True:
-            try:
-                fcntl.flock(file, fcntl.LOCK_EX | (0 if deadline is None else fcntl.LOCK_NB))
-                break
-            except BlockingIOError as exc:
-                if time.monotonic() >= deadline:
-                    raise CaptainError(f"[lock-timeout] {path} stayed locked.") from exc
-                time.sleep(0.05)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        raise CaptainError(f"Cannot lock {path}: {exc}") from exc
+    try:
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise CaptainError(f"Cannot lock {path}: not a regular file.")
+            os.fchmod(fd, 0o600)
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | (0 if deadline is None else fcntl.LOCK_NB))
+                    break
+                except BlockingIOError as exc:
+                    if time.monotonic() >= deadline:
+                        raise CaptainError(f"[lock-timeout] {path} stayed locked.") from exc
+                    time.sleep(0.05)
+        except OSError as exc:
+            raise CaptainError(f"Cannot lock {path}: {exc}") from exc
         yield
+    finally:
+        os.close(fd)

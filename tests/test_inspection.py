@@ -172,7 +172,7 @@ class InspectionTests(unittest.TestCase):
         with self.assertRaisesRegex(CaptainError, "another project"):
             self.inspect("state", "session", session=session)
         meta.write_text(" " * (safe_read.MAX_BYTES + 1))
-        with self.assertRaisesRegex(CaptainError, "exceeds"):
+        with self.assertRaisesRegex(CaptainError, "larger than"):
             self.inspect("state", "session", session=session)
 
     def test_state_scope_symlinks_are_rejected(self):

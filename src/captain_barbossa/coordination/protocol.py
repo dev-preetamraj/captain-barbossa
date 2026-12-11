@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from .. import lifetime
 from ..checkout.execution import root
+from ..foundation import store
 from ..foundation.processes import TARGET, capture, makefile_targets
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, check_text, inside_project
 from ..foundation.sessions import session_directories
@@ -98,6 +99,104 @@ GIT_TIMEOUT = 5
 VERIFY_LINES = 15
 VERIFY_MARK = "[verify]"
 UNSAVED_CAVEAT = "Git cannot see unsaved edits still inside the crew's native session."
+ASSIGNMENT_ID = re.compile(r"[a-f0-9]{32}")
+
+
+def _number_assignments(state):
+    assignments = state["assignments"].values()
+    ordinal = max(
+        state.get("next_ordinal", 1),
+        1 + max((assignment.get("ordinal", 0) for assignment in assignments), default=0),
+    )
+    for assignment in assignments:
+        if "ordinal" not in assignment:
+            assignment["ordinal"] = ordinal
+            ordinal += 1
+    state["next_ordinal"] = ordinal
+
+
+def _archive(directory, state):
+    active_ids = set(state["active"].values())
+    candidates = [
+        assignment
+        for assignment in state["assignments"].values()
+        if assignment["state"] == "done"
+        and assignment.get("pending") is None
+        and assignment.get("ack_seq") == len(assignment["notices"])
+        and assignment["id"] not in active_ids
+    ]
+    if not candidates:
+        return
+    path = directory / "session.json"
+    try:
+        meta = read_json(path)
+        if (
+            not isinstance(meta, dict)
+            or meta.get("id") != directory.name
+            or not isinstance(meta.get("project"), str)
+            or not meta["project"]
+            or not isinstance(meta.get("crew"), dict)
+        ):
+            raise CaptainError(f"Invalid session metadata in {path}.")
+        roster = {
+            name.casefold(): record
+            for key, record in meta["crew"].items()
+            for name in (key, record.get("name", key))
+        }
+    except (CaptainError, OSError, KeyError, TypeError, AttributeError) as exc:
+        print(f"Warning: cannot archive assignments using {path}: {exc}", file=sys.stderr)
+        return
+    for assignment in candidates:
+        record = roster.get(assignment["crew"].casefold())
+        if record is None or not (
+            record.get("status") == "dismissed"
+            or (
+                record.get("incarnation_id")
+                and record["incarnation_id"] != assignment["incarnation_id"]
+            )
+        ):
+            continue
+        path = directory / "assignments" / f"{assignment['ordinal']:08d}-{assignment['id']}.json"
+        try:
+            store.private_dir(path.parent)
+            store.durable(path, assignment)
+        except (CaptainError, OSError) as exc:
+            print(f"Warning: cannot archive assignment at {path}: {exc}", file=sys.stderr)
+            continue
+        del state["assignments"][assignment["id"]]
+
+
+def _validated_assignment(assignment, assignment_id, path):
+    if (
+        not isinstance(assignment, dict)
+        or assignment.get("id") != assignment_id
+        or not isinstance(assignment.get("state"), str)
+        or not assignment["state"]
+        or not isinstance(assignment.get("incarnation_id"), str)
+        or not assignment["incarnation_id"]
+        or not isinstance(assignment.get("paths"), list)
+        or any(not isinstance(item, str) for item in assignment["paths"])
+        or (assignment.get("report") is not None and not isinstance(assignment.get("report"), str))
+    ):
+        raise CaptainError(f"Invalid assignment at {path}.")
+    return assignment
+
+
+def find(directory, assignment_id):
+    if not isinstance(assignment_id, str) or not ASSIGNMENT_ID.fullmatch(assignment_id):
+        raise CaptainError("Invalid assignment ID.")
+    path = directory / "protocol.json"
+    state = read_json(path) if path.exists() else {"assignments": {}}
+    if not isinstance(state, dict) or not isinstance(state.get("assignments"), dict):
+        raise CaptainError(f"Invalid protocol state at {path}.")
+    if assignment_id in state["assignments"]:
+        return _validated_assignment(state["assignments"][assignment_id], assignment_id, path)
+    assignments_dir = directory / "assignments"
+    if assignments_dir.is_symlink():
+        raise CaptainError(f"Invalid assignment directory at {assignments_dir}.")
+    for archive_path in sorted(assignments_dir.glob(f"*-{assignment_id}.json")):
+        return _validated_assignment(read_json(archive_path), assignment_id, archive_path)
+    return None
 
 
 @contextmanager
@@ -110,6 +209,8 @@ def checkpoint(directory, timeout=None):
         if state is None:
             state = {"active": {}, "assignments": {}}
         yield state
+        _number_assignments(state)
+        _archive(directory, state)
         if state != snapshot:
             write_json(path, state)
 
@@ -331,8 +432,10 @@ def begin(
                 raise CaptainError(
                     f"[owned-path-conflict] Owned paths overlap active assignment {other['id']}."
                 )
+        _number_assignments(state)
         assignment = {
             "id": assignment_id or uuid4().hex,
+            "ordinal": state["next_ordinal"],
             "execution_root": str(execution_root),
             # A claimed path stays claimed, so it never becomes delete-eligible on the successor.
             "claimed": list(state["assignments"][handoff].get("claimed", ())) if handoff else [],

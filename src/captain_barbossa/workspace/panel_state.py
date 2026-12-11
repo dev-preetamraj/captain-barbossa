@@ -63,7 +63,7 @@ def _mapping(value):
 
 def _json(path):
     try:
-        return _mapping(read_json(path, max_bytes=2_000_000))
+        return _mapping(read_json(path))
     except (runtime.CaptainError, OSError, ValueError, TypeError):
         return {}
 

@@ -3,9 +3,11 @@ committed .captain/graph.json the team shares, and the user's cross-project pref
 
 import hashlib
 import json
+import os
 import re
 import stat
 import sys
+from itertools import islice
 from pathlib import Path
 
 # Old native hook settings import append_event through this module.
@@ -69,72 +71,196 @@ def node_id(label):
     return hashlib.sha256(label.encode("utf-8")).hexdigest()
 
 
-def migrate_graph(path, graph):
-    """Bring an on-disk graph up to the current id/label scheme. True if it changed.
-
-    Ids used to hash "<graph path>:<label>", so moving a root orphaned every edge and
-    the same label was two unrelated nodes across scopes. Labels and relations written
-    before the notes/ spill keep their full text, which has no recovery pointer.
-    """
-    changed = False
-    rekeyed = {}
-    for node in graph["nodes"]:
-        label = store_label(path, node["label"])
-        new_id = node_id(label)
-        if label != node["label"] or new_id != node["id"]:
-            changed = True
-            rekeyed[node["id"]] = new_id
-            node["label"], node["id"] = label, new_id
-    for link in graph["links"]:
-        updated = {
-            "source": rekeyed.get(link["source"], link["source"]),
-            "target": rekeyed.get(link["target"], link["target"]),
-            "relation": store_label(path, link["relation"]),
-        }
-        if any(link[field] != value for field, value in updated.items()):
-            changed = True
-            link.update(updated, key=updated["relation"])
-    return changed
+LINE_LIMIT = 4 * 1024 * 1024
 
 
-def load_graph(path):
-    """Read a graph, migrating it to the current id/label scheme once, under lock."""
-    if not path.exists():
-        return empty_graph()
-    graph = read_json(path)
-    if not migrate_graph(path, graph):
-        return graph
-    with lock(path.with_suffix(".lock")):
-        graph = read_json(path)  # re-read: a writer may have won the race to the lock
-        migrate_graph(path, graph)
-        write_json(path, graph)
+LEGACY_LIMIT = 16 * 1024 * 1024
+
+
+READ_BLOCK = 64 * 1024
+
+
+def _valid_fact(record):
+    return isinstance(record, dict) and all(
+        isinstance(record.get(field), str) for field in ("subject", "relation", "object")
+    )
+
+
+def _append(path, record):
+    if not _valid_fact(record):
+        raise CaptainError(f"Cannot append memory at {path}: invalid fact record.")
+    line = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(line) > LINE_LIMIT:
+        raise CaptainError(f"Cannot append memory at {path}: a line exceeds {LINE_LIMIT} bytes.")
+    payload = line + b"\n"
+    flags = os.O_CREAT | os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(path, flags, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise CaptainError(f"Cannot append memory at {path}: not a regular file.")
+            os.fchmod(fd, 0o600)
+            if info.st_size and os.pread(fd, 1, info.st_size - 1) != b"\n":
+                _, newline = _previous_line(fd, info.st_size)
+                os.ftruncate(fd, newline + 1)
+            if payload and os.write(fd, payload) != len(payload):
+                raise OSError("short write")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise CaptainError(f"Cannot append memory at {path}: {exc}") from exc
+
+
+def _previous_line(fd, end):
+    parts = []
+    length = 0
+    too_long = False
+    position = end
+    while position:
+        start = max(0, position - READ_BLOCK)
+        chunk = os.pread(fd, position - start, start)
+        index = chunk.rfind(b"\n")
+        piece = chunk[index + 1 :] if index >= 0 else chunk
+        length += len(piece)
+        if length <= LINE_LIMIT and not too_long:
+            parts.append(piece)
+        else:
+            parts.clear()
+            too_long = True
+        if index >= 0:
+            return (None if too_long else b"".join(reversed(parts))), start + index
+        position = start
+    return (None if too_long else b"".join(reversed(parts))), -1
+
+
+def _newest(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise CaptainError(f"Cannot read memory at {path}: {exc}") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise CaptainError(f"Cannot read memory at {path}: not a regular file.")
+        if not info.st_size:
+            return
+        if os.pread(fd, 1, info.st_size - 1) == b"\n":
+            end = info.st_size - 1
+        else:
+            _, end = _previous_line(fd, info.st_size)
+        while end >= 0:
+            line, end = _previous_line(fd, end)
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except (RecursionError, UnicodeDecodeError, ValueError):
+                continue
+            if isinstance(record, dict):
+                yield record
+    except OSError as exc:
+        raise CaptainError(f"Cannot read memory at {path}: {exc}") from exc
+    finally:
+        os.close(fd)
+
+
+def _oldest(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise CaptainError(f"Cannot read memory at {path}: {exc}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise CaptainError(f"Cannot read memory at {path}: not a regular file.")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            while line := stream.readline(LINE_LIMIT + 1):
+                if not line.endswith(b"\n"):
+                    while line and not line.endswith(b"\n"):
+                        line = stream.readline(LINE_LIMIT + 1)
+                    continue
+                try:
+                    record = json.loads(line)
+                except (RecursionError, UnicodeDecodeError, ValueError):
+                    continue
+                if isinstance(record, dict):
+                    yield record
+    except OSError as exc:
+        raise CaptainError(f"Cannot read memory at {path}: {exc}") from exc
+    finally:
+        os.close(fd)
+
+
+def _read_legacy_graph(path, what):
+    if not path.exists() and not path.is_symlink() and path.parent.parent == state_root():
+        path = read_namespace(temp_root(), path.parent.name) / "graph.json"
+    if path.is_symlink():
+        raise CaptainError(f"Memory graph must not be a symlink: {path}")
+    graph = read_graph(path, what, max_bytes=LEGACY_LIMIT)
+    graph["nodes"] = [
+        node
+        for node in graph["nodes"]
+        if isinstance(node, dict)
+        and all(isinstance(node.get(field), str) for field in ("id", "label"))
+        and isinstance(node.get("file_type", "memory"), str)
+    ]
+    graph["links"] = [
+        link
+        for link in graph["links"]
+        if isinstance(link, dict)
+        and all(isinstance(link.get(field), str) for field in ("source", "target", "relation"))
+        and isinstance(link.get("key", ""), str)
+        and isinstance(link.get("confidence", 1.0), (int, float))
+        and not isinstance(link.get("confidence"), bool)
+    ]
     return graph
+
+
+def rows(path):
+    seen = set()
+    for record in _newest(path.with_name("memory.jsonl")):
+        if not _valid_fact(record):
+            continue
+        triple = (record["subject"], record["relation"], record["object"])
+        if triple not in seen:
+            seen.add(triple)
+            yield {
+                "source": record["subject"],
+                "target": record["object"],
+                "key": record["relation"],
+                "relation": record["relation"],
+                "confidence": 1.0,
+            }
+    graph = _read_legacy_graph(path, "Memory")
+    labels = {node["id"]: node["label"] for node in graph["nodes"]}
+    for link in reversed(graph["links"]):
+        row = {
+            **link,
+            "source": labels.get(link["source"]),
+            "target": labels.get(link["target"]),
+        }
+        triple = (row["source"], row["relation"], row["target"])
+        if triple not in seen:
+            seen.add(triple)
+            yield row
 
 
 def add_memory(path, subject, relation, target):
     for text in (subject, relation, target):
         check_text(text, "memory value")
     with lock(path.with_suffix(".lock")):
-        graph = read_json(path) if path.exists() else empty_graph()
-        migrate_graph(path, graph)
-        ids = []
-        for label in (store_label(path, subject), store_label(path, target)):
-            new_id = node_id(label)
-            ids.append(new_id)
-            if not any(node["id"] == new_id for node in graph["nodes"]):
-                graph["nodes"].append({"id": new_id, "label": label, "file_type": "memory"})
+        subject = store_label(path, subject)
+        target = store_label(path, target)
         relation = store_label(path, relation)
-        edge = {
-            "source": ids[0],
-            "target": ids[1],
-            "key": relation,
-            "relation": relation,
-            "confidence": 1.0,
-        }
-        if edge not in graph["links"]:
-            graph["links"].append(edge)
-        # ponytail: rewrite a small session graph; move to SQLite if this becomes large.
-        write_json(path, graph)
+        _append(
+            path.with_name("memory.jsonl"),
+            {"subject": subject, "relation": relation, "object": target},
+        )
 
 
 def repo_graph(project, *, session_id=None):
@@ -386,16 +512,13 @@ def init_repo_memory(project, source=None, apply=False, *, session_id=None):
         print(f"Preview only. Re-run with --apply to write {target}.")
 
 
-def read_graph(path, what):
-    """Read a graph as-is: missing is empty, and anything but a graph is refused."""
-    # Path.is_file() suppresses permission errors on Python 3.14 and later.
+def read_graph(path, what, max_bytes=None):
+    """Read a graph as-is, returning an empty graph when it is missing."""
     try:
-        mode = path.stat().st_mode
+        path.stat()
     except FileNotFoundError:
         return empty_graph()
-    if not stat.S_ISREG(mode):
-        return empty_graph()
-    graph = read_json(path)
+    graph = read_json(path, max_bytes=max_bytes)
     if not (
         isinstance(graph, dict)
         and isinstance(graph.get("nodes"), list)
@@ -515,73 +638,116 @@ REPO_RESERVE = 5
 
 
 def _scoped_rows(graph, scope):
-    labels = {node["id"]: truncate_label(node["label"]) for node in graph["nodes"]}
+    labels = {node["id"]: node["label"] for node in graph["nodes"]}
     return [
-        (scope, labels[link["source"]], truncate_label(link["relation"]), labels[link["target"]])
+        (scope, labels[link["source"]], link["relation"], labels[link["target"]])
         for link in reversed(graph["links"])
         if link["source"] in labels and link["target"] in labels
     ]
 
 
+def scope_path(directory, project, name):
+    if name == "repo":
+        identifier = (
+            directory.name if directory and (directory / "session.json").is_file() else None
+        )
+        return repo_graph(project, session_id=identifier)
+    if name == "session":
+        return directory / "graph.json"
+    if project is not None:
+        path = read_storage(state_root(), project) / "graph.json"
+    else:
+        path = state_root() / directory.parent.parent.name / "graph.json"
+    if path.is_symlink():
+        raise CaptainError(f"Memory graph must not be a symlink: {path}")
+    return path
+
+
+def _combined_graph(path, what):
+    graph = _read_legacy_graph(path, what)
+    node_ids = {node["id"] for node in graph["nodes"]}
+    for record in _oldest(path.with_name("memory.jsonl")):
+        if not _valid_fact(record):
+            continue
+        for label in (record["subject"], record["object"]):
+            identifier = node_id(label)
+            if identifier not in node_ids:
+                graph["nodes"].append({"id": identifier, "label": label, "file_type": "memory"})
+                node_ids.add(identifier)
+        graph["links"].append(
+            {
+                "source": node_id(record["subject"]),
+                "target": node_id(record["object"]),
+                "key": record["relation"],
+                "relation": record["relation"],
+                "confidence": 1.0,
+            }
+        )
+    return graph
+
+
 def read_scoped_graphs(directory, project=None, scope=None):
-    """Read only requested scopes, preserving legacy graph bytes and labels."""
+    """Read requested scopes while leaving every legacy graph unchanged."""
     graphs = {}
     for name in (scope,) if scope else ("project", "session", "repo", "user"):
         if name == "repo":
-            identifier = (
-                directory.name if directory and (directory / "session.json").is_file() else None
+            graphs[name] = read_repo_graph(
+                project,
+                session_id=(
+                    directory.name if directory and (directory / "session.json").is_file() else None
+                ),
             )
-            graphs[name] = read_repo_graph(project, session_id=identifier)
-            continue
-        if name == "user":
+        elif name == "user":
             graphs[name] = read_user_graph()
-            continue
-        if name == "session":
-            path = directory / "graph.json"
-        elif project is not None:
-            path = read_storage(state_root(), project) / "graph.json"
         else:
-            path = state_root() / directory.parent.parent.name / "graph.json"
-        if path.is_symlink():
-            raise CaptainError(f"Memory graph must not be a symlink: {path}")
-        if name == "project" and not path.exists():
-            base = (
-                read_storage(temp_root(), project)
-                if project is not None
-                else directory.parent.parent
-            )
-            path = base / "graph.json"
-            if path.is_symlink():
-                raise CaptainError(f"Memory graph must not be a symlink: {path}")
-        graphs[name] = read_json(path) if path.exists() else empty_graph()
+            path = scope_path(directory, project, name)
+            graphs[name] = _combined_graph(path, f"{name.title()} memory")
     return graphs
 
 
-def show_memory(directory, show_all, project=None, scope=None):
-    graphs = read_scoped_graphs(directory, project, scope)
-    session_rows = _scoped_rows(graphs.get("session", empty_graph()), "session")
-    project_rows = _scoped_rows(graphs.get("project", empty_graph()), "project")
-    repo_rows = _scoped_rows(graphs.get("repo", empty_graph()), "repo")
-    user_rows = _scoped_rows(graphs.get("user", empty_graph()), "user")
-    if scope:
-        rows = {
-            "session": session_rows,
-            "project": project_rows,
-            "repo": repo_rows,
-            "user": user_rows,
-        }[scope]
-        rows = rows if show_all else rows[:SHOW_LIMIT]
+def _scope_rows(directory, project, name):
+    if name in ("session", "project"):
+        source = rows(scope_path(directory, project, name))
+        for link in source:
+            if link["source"] is None or link["target"] is None:
+                continue
+            yield (name, link["source"], link["relation"], link["target"])
+        return
+    if name == "repo":
+        identifier = (
+            directory.name if directory and (directory / "session.json").is_file() else None
+        )
+        graph = read_repo_graph(project, session_id=identifier)
     else:
-        if not show_all:
-            # Reserve project and repo slices so a busy session can't crowd durable
-            # facts off the end; session rows fill whatever the two leave unused. User
-            # rows are never cut: their total is capped when written.
-            project_rows = project_rows[:PROJECT_RESERVE]
-            repo_rows = repo_rows[:REPO_RESERVE]
-            session_rows = session_rows[: SHOW_LIMIT - len(project_rows) - len(repo_rows)]
-        rows = session_rows + project_rows + repo_rows + user_rows
+        graph = read_user_graph()
+    yield from _scoped_rows(graph, name)
+
+
+def _display_row(row):
+    scope, subject, relation, target = row
+    return scope, truncate_label(subject), truncate_label(relation), truncate_label(target)
+
+
+def show_memory(directory, show_all, project=None, scope=None):
+    if scope:
+        source = _scope_rows(directory, project, scope)
+        selected = source if show_all else list(islice(source, SHOW_LIMIT))
+    elif show_all:
+        selected = (
+            row
+            for name in ("session", "project", "repo", "user")
+            for row in _scope_rows(directory, project, name)
+        )
+    else:
+        project_rows = list(islice(_scope_rows(directory, project, "project"), PROJECT_RESERVE))
+        repo_rows = list(islice(_scope_rows(directory, project, "repo"), REPO_RESERVE))
+        available = SHOW_LIMIT - len(project_rows) - len(repo_rows)
+        session_rows = list(islice(_scope_rows(directory, project, "session"), available))
+        user_rows = list(_scope_rows(directory, project, "user"))
+        selected = session_rows + project_rows + repo_rows + user_rows
     print("Memory (subject, relation, object):")
-    for row_scope, subject, relation, target in rows:
+    for row in selected:
+        row_scope, subject, relation, target = _display_row(row)
         print(f"[{row_scope}] " + json.dumps([subject, relation, target], ensure_ascii=False))
 
 
@@ -661,11 +827,13 @@ def memory(args, pane, project):
         print(f"Saved {args.scope} memory.")
     else:
         print("Memory (subject, relation, object):")
-        for scope, graph in read_scoped_graphs(directory, project).items():
-            labels = {node["id"]: node["label"] for node in graph["nodes"]}
-            for link in reversed(graph["links"]):
-                if link["source"] not in labels or link["target"] not in labels:
-                    continue
-                row = [labels[link["source"]], link["relation"], labels[link["target"]]]
-                if any(args.question.casefold() in value.casefold() for value in row):
-                    print(f"[{scope}] " + json.dumps(row, ensure_ascii=False))
+        for name in ("project", "session", "repo", "user"):
+            for scoped_row in _scope_rows(directory, project, name):
+                _, subject, relation, target = scoped_row
+                if any(
+                    args.question.casefold() in value.casefold()
+                    for value in (subject, relation, target)
+                ):
+                    print(
+                        f"[{name}] " + json.dumps([subject, relation, target], ensure_ascii=False)
+                    )

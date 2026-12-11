@@ -275,14 +275,14 @@ class WorktreeLifecycleTests(SessionCase):
         self.verified_lifetime()
         record = worktrees.create(self.session, self.reserve()["id"])
         results.collect(self.session, record["id"], ["."])
-        original = worktrees.durable
+        original = store.durable
 
         def interrupt(path, value):
             if value.get("phase") == "removed":
                 raise OSError("crash after git remove")
             original(path, value)
 
-        with patch.object(worktrees, "durable", side_effect=interrupt):
+        with patch.object(store, "durable", side_effect=interrupt):
             with self.assertRaises(OSError):
                 retirement.dispose(self.session, record["id"])
         self.assertEqual(
