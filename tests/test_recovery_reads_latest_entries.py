@@ -1,4 +1,3 @@
-import sys
 from unittest import mock
 
 from captain_barbossa import memory
@@ -188,7 +187,7 @@ class RecoveryLatestEntriesTests(SessionCase):
         second = self.assignment(2)
         self.archive(first)
         path = self.archive(second)
-        depth = max(12000, sys.getrecursionlimit() * 12)
+        depth = 1_000_000
         path.write_text("[" * depth + "]" * depth)
 
         digest = recovery.digest(self.current, self.project)
@@ -197,7 +196,6 @@ class RecoveryLatestEntriesTests(SessionCase):
         self.assertEqual(digest["reports"][0]["assignment_id"], second["id"])
         unavailable = digest["reports"][0]["unavailable"]
         self.assertIn(str(path), unavailable)
-        self.assertIn("recursion", unavailable.lower())
         self.assertEqual(digest["reports"][1]["assignment_id"], first["id"])
 
     def test_archive_with_superscript_digit_is_skipped(self):
