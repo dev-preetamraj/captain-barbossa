@@ -12,8 +12,8 @@ and the captain recruits further native agents as **crew** in new Herdr panes or
 tabs, or, with the side panel on, in an owned headless Herdr server fronted by a
 curses panel beside the captain. Crew get one-word Pirates of the Caribbean names.
 All coordination happens through generated role instructions and a small graph
-memory stored outside the repo; there is no daemon or tmux layer, and the crew
-token-usage dashboard is a plain-text refresh loop in a Herdr pane.
+memory stored outside the repo. There is no daemon or tmux layer. The token-usage
+dashboard is a plain-text refresh loop in a TUI pane or desktop app tab.
 
 ## Layout
 
@@ -69,7 +69,7 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     protocol_owner.py detached protocol I/O, approvals and managed lifetime
   workspace/      layer 4: the Herdr workspace
     dashboard.py    plain-text crew token-usage frame and refresh loop
-    host_ui.py      per-host panel/dashboard strategies; app implementations are pending
+    host_ui.py      per-host dashboard and TUI side-panel strategies
     layout.py       declared tab shapes: slot order, split target, even ratios
     onboarding.py   bootstrap Herdr when captain runs outside a workspace
     panel.py        curses side panel, fixed-width renderer and selection loop
@@ -115,13 +115,23 @@ Key facts:
   host selection is in `foundation/hosts.py`; the app implementation uses bounded
   direct app/Core socket requests without auto-start. Require unique local app
   membership plus matching Core `herdr.space`/`herdr.tab` labels. Legacy records
-  remain TUI; unknown endpoints never prove a writer dead. Panel/dashboard
-  strategies belong to `workspace/host_ui.py`, not foundation. Resume in the saved
-  local app space reattaches crew from saved records. Resume from a local app
-  terminal can rebind a TUI session or a session from another app space when no
-  crew are live. Captain names any live crew that block the move and does not
-  reuse the old TUI crew server or panel. App sessions are not pruned. Managed
-  captain checkouts remain TUI-only.
+  remain TUI; unknown endpoints never prove a writer dead. Panel and dashboard
+  strategies belong to `workspace/host_ui.py`, not foundation. Both hosts rename
+  the captain tab. The app opens an enabled dashboard in an unfocused tab and
+  reads native status from saved terminal bindings, not TUI inventory. The app
+  has no side panel, splits, relayout, managed captain checkouts or legacy-session
+  recruitment. App pane readiness requires Core to report the intended provider.
+  App screen reads use plain text from the visible screen, not scrollback or ANSI.
+- Resume in the saved local app space reattaches crew from saved records. A crew
+  terminal can move if the saved endpoint and incarnation still resolve to one
+  local model pane with matching Core labels. Resume from a local app terminal
+  can rebind a TUI session or a session from another app space when no crew are
+  live. Captain names live crew that block the move and does not reuse the old
+  TUI crew server or panel. App exit uses the same unlanded-work checks as TUI.
+  App protocol viewer closure requires confirmed writer shutdown and a verified
+  viewer identity. Pruning applies the same age and unresolved-work rules on both
+  hosts; app pruning requires saved Core evidence that the captain and any
+  non-dismissed crew terminals are absent.
 - With `[panel] enabled`, `foundation/crew_server.py` owns a short named headless
   Herdr server in the user's registry; crew tabs stay out of the default UI.
   `crew-server.json` records ownership; crew records persist `herdr` endpoints.
@@ -156,7 +166,9 @@ Key facts:
   opts a project out. Crew can neither read nor write it.
 - Recruitment resolves flags/settings/session defaults through `Placement.resolve` under
   the crew metadata lock. Shipped crew agent follows the captain;
-  `[crew] placement = "auto"` reports `defaults.toml`. `status` prints evidence only.
+  TUI's shipped `[crew] placement = "auto"` reports `defaults.toml`. The app
+  reports `Herdr app tabs` and treats `--placement pane` as a tab request unless
+  a concrete direction or split target was given. `status` prints evidence only.
 - Crew never stop at a native permission prompt; the captain owns grants. Hooks pass active
   incarnation grants to `approval.decide`, which stays pure. Claude crew launch with
   `--permission-mode auto`; PreToolUse (crew only, fires on every call) denies a flagged

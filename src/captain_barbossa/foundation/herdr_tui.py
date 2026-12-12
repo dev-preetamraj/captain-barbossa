@@ -150,6 +150,9 @@ class HerdrTui:
         pane = self.checked(terminal)
         return TerminalState(True, pane.get("agent_status"), pane.get("agent"))
 
+    def rename_tab(self, terminal, name):
+        runtime.herdr("tab", "rename", terminal.tab, name, **self.route(terminal))
+
     def focus(self, terminal, *, current_tab=None):
         target = self.agent_name or terminal.pane
         agent = (

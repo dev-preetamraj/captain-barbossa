@@ -75,6 +75,7 @@ class AppSessionResumeTests(GitProjectCase):
         )
 
     def stub_native_launch(self):
+        self.enterContext(patch.object(launch.hosts.HerdrApp, "rename_tab"))
         self.enterContext(patch.object(launch.sys.stdin, "isatty", return_value=True))
         self.enterContext(patch.object(launch, "check_for_update"))
         self.enterContext(patch.object(launch, "prune_sessions"))

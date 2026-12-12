@@ -10,7 +10,8 @@ from unittest import mock
 
 from captain_barbossa.foundation import hosts
 from captain_barbossa.foundation.herdr_app import HerdrApp, request
-from captain_barbossa.foundation.host import TerminalIdentity
+from captain_barbossa.foundation.herdr_tui import HerdrTui
+from captain_barbossa.foundation.host import TerminalIdentity, TerminalState
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.native.pane import Pane
 from captain_barbossa.workspace import host_ui
@@ -123,7 +124,81 @@ class HostTerminalRoutingTests(unittest.TestCase):
         self.host.close(self.terminal)
         self.app.assert_called_with("pane.close", pane="pane1")
         with self.assertRaisesRegex(CaptainError, "another"):
-            self.host.close(replace(self.terminal, space="other"))
+            self.host.close(replace(self.terminal, host="herdr-tui"))
+
+    def test_rename_uses_verified_app_tab(self):
+        self.host.rename_tab(self.terminal, "Captain Barbossa")
+        self.app.assert_called_with("tab.rename", id="tab1", name="Captain Barbossa")
+        self.core.assert_called_once_with(self.terminal.endpoint, "terminal.get", terminal="t1")
+
+    def test_tui_rename_preserves_command_and_endpoint_routing(self):
+        host = HerdrTui()
+        with mock.patch("captain_barbossa.foundation.runtime.herdr") as tui:
+            host.rename_tab(replace(self.terminal, host="herdr-tui", endpoint=None), "Captain")
+            tui.assert_called_once_with("tab", "rename", "tab1", "Captain")
+            tui.reset_mock()
+            host.rename_tab(replace(self.terminal, host="herdr-tui"), "Captain")
+            tui.assert_called_once_with(
+                "tab", "rename", "tab1", "Captain", endpoint=self.terminal.endpoint
+            )
+
+    def test_reported_status_and_provider_are_exposed_without_registration(self):
+        for status in ("idle", "working", "done", "blocked"):
+            for reported, provider in (("claude-code", "claude"), ("pi", "pi"), ("codex", "codex")):
+                with self.subTest(status=status, reported=reported):
+                    self.metadata["status"] = {"state": status, "app": reported}
+                    self.assertEqual(
+                        self.host.terminal_state(self.terminal),
+                        TerminalState(True, status, provider),
+                    )
+        self.assertTrue(all(call.args == () for call in self.app.call_args_list))
+        self.assertTrue(all(call.args[1] == "terminal.get" for call in self.core.call_args_list))
+
+    def test_missing_or_invalid_report_never_invents_provider(self):
+        self.metadata["argv"] = ["claude"]
+        for report, status in (
+            (None, None),
+            ("idle", "idle"),
+            ({"state": "idle"}, "idle"),
+            ({"state": [], "app": {}}, None),
+        ):
+            with self.subTest(report=report):
+                self.metadata["status"] = report
+                self.assertEqual(
+                    self.host.terminal_state(self.terminal), TerminalState(True, status, None)
+                )
+
+    def test_line_counts_trim_only_screen_without_history_reads(self):
+        text = "first\nsecond\nthird\n"
+        self.core.side_effect = lambda endpoint, method, **params: (
+            {"text": text} if method == "terminal.read" else self.metadata
+        )
+        for lines, expected in ((1, "third\n"), (2, "second\nthird\n"), (0, text), (80, text)):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.host.read_screen(self.terminal, lines=lines), expected)
+                self.core.assert_called_with(
+                    self.terminal.endpoint, "terminal.read", terminal="t1", lines=0
+                )
+
+    def test_moved_terminal_rebinds_only_placement_and_routes_operations(self):
+        space = self.inventory["spaces"][0]
+        space["id"] = "space2"
+        space["tabs"][0]["id"] = "tab2"
+        space["tabs"][0]["terminals"][0]["pane"] = "pane2"
+        self.metadata["labels"] = {"herdr.space": "space2", "herdr.tab": "tab2"}
+        actual, _ = self.host.checked(self.terminal)
+        self.assertEqual(actual, replace(self.terminal, space="space2", tab="tab2", pane="pane2"))
+        self.host.focus(self.terminal)
+        self.app.assert_called_with("pane.focus", pane="pane2")
+        self.host.rename_tab(self.terminal, "Captain")
+        self.app.assert_called_with("tab.rename", id="tab2", name="Captain")
+        self.host.send_keys(self.terminal, ("enter",))
+        self.core.assert_called_with(
+            self.terminal.endpoint, "terminal.keys", terminal="t1", keys=["enter"]
+        )
+        self.host.close(self.terminal)
+        self.app.assert_called_with("pane.close", pane="pane2")
+        self.assertEqual(self.terminal.space, "space1")
 
     def test_new_tabs_are_unfocused_and_env_is_shell_quoted(self):
         child = replace(self.terminal, terminal_id="t2", tab="tab2", pane="pane2")
@@ -177,16 +252,14 @@ class HostTerminalRoutingTests(unittest.TestCase):
 
     def test_app_presentation_is_replaceable_not_a_permanent_capability(self):
         self.assertIsNone(host_ui.for_host("herdr-app").panel)
-        self.assertIsNone(host_ui.for_host("herdr-app").dashboard)
+        self.assertIsNotNone(host_ui.for_host("herdr-app").dashboard)
         self.assertIsNotNone(host_ui.for_host("herdr-tui").panel)
         self.assertIsNotNone(host_ui.for_host("herdr-tui").dashboard)
         self.assertFalse(self.host.capabilities.splits)
         self.assertFalse(self.host.capabilities.viewer)
         self.assertFalse(self.host.capabilities.relayout)
 
-    def test_changed_saved_placement_and_unknown_liveness_refuse_mutations(self):
-        with self.assertRaisesRegex(CaptainError, "another"):
-            self.host.send_keys(replace(self.terminal, tab="old"), ("enter",))
+    def test_unknown_liveness_refuses_mutations(self):
         self.metadata["state"] = "unknown"
         with self.assertRaisesRegex(CaptainError, "unknown"):
             self.host.close(self.terminal)

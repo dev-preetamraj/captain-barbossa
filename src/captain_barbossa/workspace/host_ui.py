@@ -70,7 +70,10 @@ IMPLEMENTATIONS = {
         dashboard_runner=run_dashboard,
         owned_crew_server=True,
     ),
-    "herdr-app": Presentation(),
+    "herdr-app": Presentation(
+        dashboard=dashboard.start_app_dashboard,
+        dashboard_runner=run_dashboard,
+    ),
 }
 
 

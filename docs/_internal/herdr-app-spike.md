@@ -2,9 +2,11 @@
 
 ## Scope and evidence
 
-This is a design spike, not implemented support. Captain currently targets the
-Herdr TUI workspace API; desktop Herdr uses Core terminals plus a separate app
-placement API. Exporting fabricated `HERDR_*` variables cannot bridge them.
+This spike records the design and isolated Core tests behind Captain's local
+Herdr desktop app support. Herdr TUI uses a workspace API. The app uses Core
+terminals and a separate placement API. Fabricated `HERDR_*` variables cannot
+bridge the two APIs. See [current behavior](#phase-2-lifecycle-and-placement-coverage)
+and the [public guide](../captain.md#start-in-the-herdr-desktop-app).
 
 Inputs are the read-only dependency inventory by Will and the app/Core inventory
 by Jack in session `4763dcba59c640b38468b096fdb89697`, plus Jack's failure analysis
@@ -25,8 +27,8 @@ by sandbox permissions. Source/help evidence is not a successful integration tes
 **Live Core PoC passed:** the corrected isolated run confirmed P1-P8 in the bounded
 scope below on `hc 0.1.23`. The first run exposed a shutdown-probe hazard:
 `hc server status` auto-starts a stopped Core. Both scratch sessions are cleaned up
-(the first required captain intervention). App placement, agent-provider behavior,
-recovery, and desktop rendering remain untested; this is not desktop support.
+(the first required captain intervention). The isolated run did not exercise app
+placement, agent-provider behavior, recovery or desktop rendering.
 
 ## Feature mapping
 
@@ -36,10 +38,10 @@ recovery, and desktop rendering remain untested; this is not desktop support.
 | Ordinary launch and resume: `commands/launch.py`, `foundation/sessions.py` | Launch native captain in its existing app terminal; app tab rename and backend-aware session binding. | From a local app terminal, the picker, `--resume NAME_OR_ID` and `--session ID` can resume a session saved in Herdr TUI or another app space when no crew are live. Captain names any live crew that block the move. |
 | Outside-host onboarding: `workspace/onboarding.py` | App space/tab creation could open a project terminal. | Current flow installs/attaches TUI. Detect desktop before offering nested TUI; defer desktop bootstrap. |
 | Crew tabs: `commands/agents.py`, `workspace/placement.py` | `tab.new {space,folder,argv,name,focus:false}` returns space/tab/terminal; Core background launch provides cwd/env independently [P1]. | App has no direct env argument. Use a safely quoted launcher or prove a Core-create/app-reveal flow. Resolve pane after tab creation. Test that focus stays put. |
-| Crew splits, moves, relayout: `workspace/placement.py`, `workspace/layout.py` | `pane.split {pane,direction,argv}`; app pane controls. | Split parser lacks explicit env, folder, ratio, and no-focus; resize uses pixels, not TUI cells. No demonstrated equivalent for Captain's complete move/reparent contract. Defer and reject unsupported requests. |
-| Shell startup, native-agent readiness and naming: `native/pane.py` | Core terminal metadata/read [P3]; status via OSC 7501 [P5]; app terminal names. | Core is not TUI's provider-detecting agent registry. Validate provider hooks/readiness; OSC state alone is not permission, mail readiness, or completion. |
+| Crew splits, moves, relayout: `workspace/placement.py`, `workspace/layout.py` | `pane.split {pane,direction,argv}` and app pane controls. | `--placement pane` falls back to a tab without concrete split flags. Splits and relayout remain unsupported. Captain can resolve existing crew tabs after the user moves them. |
+| Shell startup, native-agent readiness and naming: `native/pane.py` | Core terminal metadata and screen reads [P3], Core status [P5], app terminal names. | For pane transport, Core must report the intended provider. Captain accepts `done`, reports `blocked` as startup attention, and checks the composer before accepting stable `idle`. Startup diagnostics use the saved Core endpoint, not TUI registration. |
 | Mail, wait, interrupt, model selection: `native/pane.py`, `coordination/protocol.py`, `commands/agents.py` | Core `read`, `send`, `keys` [P3,P4]; `send` pastes and submits with Enter, with draft/idle controls. | Preserve Claude hook wake-up versus rendered mail semantics. Verify draft safety, modals, ANSI/picker fidelity and keyboard mappings separately. Do not substitute an unconditional paste for `agent prompt`. |
-| Status, dashboard, roster: `workspace/panel_state.py`, `workspace/dashboard.py` | Core status/events [P5,P6], app `agents()`/`terminals()`, Captain's own event and assignment records. | App's viewed `done` becomes `idle`; neither is Captain's done receipt. Core sequence numbers reset on restart; resubscribe from snapshot after gaps/reconnect. |
+| Status, dashboard, roster: `workspace/host_ui.py`, `workspace/dashboard.py` | Core status [P5] from saved terminal bindings and Captain's own execution state. | The app supports one-shot and continuous dashboards. An enabled dashboard opens an unfocused tab. Core `done` or `idle` is not Captain's done receipt. |
 | Background/protocol execution: `coordination/background.py`, `coordination/protocol_owner.py` | Existing pane-independent owner paths remain; Core can host a native terminal without app placement [P1]. | General CLI current-pane gate still blocks arbitrary non-TUI recruitment. Preserve owner authority and inherited-host-env scrubbing. Background app tabs are not `crew --background` read-only headless jobs. |
 | Panel and owned server: `foundation/crew_server.py`, `workspace/panel.py` | Later native app mod with roster/questions/reports; hidden Core terminals are possible [P1]. | Do not start a named TUI server for app sessions. Decide shared app Core versus separate owned Core only when designing panel execution. Never stop the user's shared Core. |
 | Focus and viewer: `commands/agents.py`, `workspace/viewer.py` | App tab/pane focus; `terminal.keep`, `peek`, `show`; Core observe attach. | Distinguish owned terminal from temporary displayed view. Interactive attach/return is not validated; TUI detach binding cannot be reused. Phase 1 focuses crew tabs. |
@@ -275,7 +277,7 @@ No scratch Core/holder was left according to PID, socket and scoped open-file/cw
 checks. The child exited 0 before shutdown; the scratch script, config, state and
 runtime dirs were removed only after those checks. No `hc` call followed stop.
 
-## Phased implementation
+## Implementation phases
 
 ### Phase 1: captain in an app terminal, crew in background tabs
 
@@ -292,9 +294,9 @@ native permissions, hooks, assignment delivery, wait, interrupt and completion.
 Support focus and conservative owned-writer retirement/dismissal before calling the
 phase usable. Leave the user's shared Core running.
 
-Reject unsupported explicit panel/dashboard/split/managed-checkout requests with
-clear errors. Define app-specific defaults intentionally rather than silently
-ignoring configured behavior. Keep TUI launch behavior unchanged.
+The app rejects the side panel, concrete split requests and managed captain
+checkouts. App sessions do not use TUI layout settings. Phase 2 adds the app
+dashboard without changing how TUI opens its dashboard pane.
 
 Acceptance: caller identity survives focus switching; creation preserves focus;
 cwd/env/parent controls are correct; mail reaches only the intended crew; wrong
@@ -310,17 +312,30 @@ records. A move from Herdr TUI or another app space rebinds the captain to the
 calling terminal and does not reuse the old TUI crew server or panel. Captain
 refuses the move if any crew are live and names those crew in the error.
 
-When Captain cannot reattach a crew, `status` names the reason: the terminal
-finished, the writer changed, the terminal moved, or Core is unreachable. For
-that crew, `dismiss` completes cleanup only when the reachable Core reports the
-terminal gone. An unreachable Core does not prove the terminal is gone. Pruning
-retains app sessions.
-Managed captain checkouts remain unsupported in the app.
+Captain renames the app captain tab to **Captain Barbossa**. An enabled dashboard
+opens in its own tab without changing focus. Native status comes from the saved
+Core terminals. Recruitment reports `Herdr app tabs` and falls back from
+`--placement pane` unless the request specifies a concrete split. App startup
+recovery points to the saved Core terminal and Captain's focus and status commands.
 
-Further work includes restart identity checks, remote-ID refusal, event gaps,
-unreachable endpoints, and native-history ownership. Investigate split focus,
-environment, geometry and reparenting before exposing relayout. Outside-app
-bootstrap is separate from the in-terminal launch path.
+Moving a crew tab does not invalidate the saved terminal. Captain re-resolves its
+placement and requires the same incarnation, one local model pane and matching
+Core labels. On failure, `status` reports the reason. `dismiss` can clean up an
+unattached crew only when the saved Core endpoint reports terminal absence.
+
+On exit, Captain applies the TUI unlanded-work checks before retiring foreground
+crew. After writer shutdown, retirement closes a verified app protocol viewer.
+If a lost owner never recorded its process group, the absence check can use saved
+Core evidence along with the owner-lock and process checks. App pruning applies
+the TUI age and unresolved-work rules. The saved Core endpoints must confirm the
+captain and any non-dismissed crew terminals are absent. An unreachable endpoint
+proves neither absence nor writer shutdown.
+
+Captain deliberately reads only the plain-text screen from Core. History reads
+can scroll a native TUI, and plain text cannot distinguish dim suggestions from
+typed drafts. Side panel, splits, relayout, managed captain checkouts and
+legacy-session recruitment remain unsupported. Outside-app bootstrap and remote
+spaces are separate from local app launch.
 
 ### Phase 3: native side-panel mod
 
@@ -345,13 +360,9 @@ the repository gate. This internal spike alone changes no runtime behavior.
 
 1. Is local app launch and resume with crew tabs enough for the first release,
    without panel, splits or managed checkouts?
-2. Should app sessions default to tabs with no dashboard/panel, even when existing
-   TUI-oriented settings enable them, or require an explicit app configuration?
-3. Which native providers must pass live phase-1 acceptance before release?
-4. On captain exit, should visible app crew tabs remain for unresolved work using
-   the same conservative retention contract as TUI? What should settled tabs show?
-5. For the later mod, prefer an independent Captain sidebar block or a custom
+2. Which native providers must pass live phase-1 acceptance before release?
+3. For the later mod, prefer an independent Captain sidebar block or a custom
    layout/sidebar integration? Should crew remain app tabs or become hidden Core
    terminals revealed on demand?
-6. Are remote machines and launch from an ordinary shell required soon, or can
+4. Are remote machines and launch from an ordinary shell required soon, or can
    they remain explicitly unsupported until local lifecycle correctness is proven?

@@ -1341,14 +1341,25 @@ def create_crew(args, pane, project):
                 if record.get("herdr")
                 else f"Inspect pane {new_pane} in Herdr. "
             )
+            recovery = (
+                f"Once Herdr detects {provider} in that pane, "
+                f"register it from the captain pane with: {herdr_command} agent rename "
+                f"{shlex.quote(new_pane)} {shlex.quote(crew_agent)}. "
+                f"Verify with: {herdr_command} agent get {shlex.quote(crew_agent)}. "
+            )
+            if record.get("host"):
+                inspect_pane = f"Inspect Core with: {crew.pane.read_command}. "
+                recovery = (
+                    f"Focus with: captain --session {current.directory.name} focus "
+                    f"{shlex.quote(crew.crew_id)}. "
+                    f"Verify with: captain --session {current.directory.name} status. "
+                    f"Core must report the intended provider {provider}; no agent rename is needed. "
+                )
             raise CaptainError(
                 f"Crew pane {new_pane} was created but startup needs attention: {exc}. "
                 f"{inspect_pane}The pane was preserved, and launcher "
                 f"{launcher} was preserved. If the pane is at a shell prompt, retry there with: "
-                f"/bin/sh {shlex.quote(str(launcher))}. Once Herdr detects {provider} in that pane, "
-                f"register it from the captain pane with: {herdr_command} agent rename "
-                f"{shlex.quote(new_pane)} {shlex.quote(crew_agent)}. "
-                f"Verify with: {herdr_command} agent get {shlex.quote(crew_agent)}. "
+                f"/bin/sh {shlex.quote(str(launcher))}. {recovery}"
                 f"Inspect assignment {assignment['id']} "
                 "before using tell to deliver any unsent task; "
                 "the task was not automatically retried."

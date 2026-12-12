@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import time
 from unittest.mock import patch
 
 from captain_barbossa import cli, lifetime
@@ -12,6 +13,7 @@ from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import hosts, sessions, store
 from captain_barbossa.foundation.herdr_app import HerdrApp, TerminalAbsent
 from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.lifecycle import retention, retirement
 from captain_barbossa.native.pane import Pane
 from tests.home_isolation import SessionCase
 
@@ -215,6 +217,54 @@ class AppCrewReattachTests(SessionCase):
         self.assertEqual(state, "closed")
         self.assertTrue(all(call.args == () for call in self.app.call_args_list))
 
+    def test_lost_owner_requires_core_absence_and_no_carrier(self):
+        record = {
+            "group": None,
+            "incarnation_id": self.saved["incarnation_id"],
+            "pane": {"pane_id": "pane", "terminal_id": "t2", "host": self.saved["host"]},
+        }
+        with patch.object(lifetime, "_carried", return_value=False) as carried:
+            self.assertFalse(lifetime._lost_owner(record, "group").ok)
+            self.rpc.side_effect = CaptainError("unreachable")
+            self.assertFalse(lifetime._lost_owner(record, "group").ok)
+            self.rpc.side_effect = None
+            self.rpc.return_value = self.absent_reply()
+            self.assertTrue(lifetime._lost_owner(record, "group").ok)
+            carried.return_value = True
+            self.assertFalse(lifetime._lost_owner(record, "group").ok)
+        self.app.assert_not_called()
+
+    def test_app_prune_uses_saved_core_and_keeps_unknown_or_unresolved(self):
+        self.current.meta["host"] = self.saved["host"]
+        store.write_json(self.current.meta_path, self.current.meta)
+        store.write_json(self.current.directory / "captain.json", self.saved)
+        with (
+            patch.object(retention, "newest_mtime", return_value=time.time() - 30 * 86400),
+            patch.object(retention, "live_agents") as tui,
+        ):
+            self.assertEqual(retention.prune_sessions(self.project), [])
+            self.rpc.side_effect = CaptainError("unreachable")
+            self.assertEqual(retention.prune_sessions(self.project), [])
+            self.rpc.side_effect = None
+            self.rpc.return_value = self.absent_reply()
+            with patch.object(retention.native_history, "pending", return_value=True):
+                self.assertEqual(retention.prune_sessions(self.project), [])
+            self.assertEqual(retention.prune_sessions(self.project), [self.current.directory])
+        tui.assert_not_called()
+        self.app.assert_not_called()
+
+    def test_protocol_viewer_closes_only_stopped_matching_identity(self):
+        self.saved["execution"] = "protocol"
+        with patch.object(retirement, "gone", return_value=False) as gone:
+            self.assertFalse(retirement.close_viewer(self.crew).ok)
+            self.app.assert_not_called()
+            gone.return_value = True
+            with patch.dict(self.record, pid=5678):
+                self.assertFalse(retirement.close_viewer(self.crew).ok)
+            self.assertTrue(all(call.args == () for call in self.app.call_args_list))
+            self.assertTrue(retirement.close_viewer(self.crew).ok)
+        self.app.assert_called_with("pane.close", pane="pane")
+
     def test_inventory_miss_never_proves_core_absence(self):
         self.inventory["spaces"] = []
         verdict, state = self.close_lifetime()
@@ -256,7 +306,7 @@ class AppCrewReattachTests(SessionCase):
                 self.assertIn(expected, state.detail)
                 self.assertIn("cannot reattach", state.detail)
         self.inventory["spaces"][0]["tabs"][0]["terminals"][0]["pane"] = "moved"
-        self.assertIn("moved", self.crew.current_state().detail)
+        self.assertEqual(self.crew.current_state().state, "working")
         self.app.side_effect = CaptainError("app endpoint unreachable")
         self.assertIn("unreachable", self.crew.current_state().detail)
 

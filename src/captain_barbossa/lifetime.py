@@ -871,8 +871,8 @@ def _terminal_absent(record):
     if not isinstance(pane, dict) or not pane.get("pane_id") or not pane.get("terminal_id"):
         return False
     if pane.get("host"):
-        # Missing app membership is not proof that the Core writer stopped.
-        return False
+        host, terminal = hosts.restore(pane)
+        return host.name == "herdr-app" and host.terminal_absent(terminal)
     try:
         found = runtime.herdr("pane", "get", pane["pane_id"], timeout=5, endpoint=pane.get("herdr"))
     except runtime.HERDR_ERRORS as exc:

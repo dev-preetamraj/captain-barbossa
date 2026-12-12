@@ -21,6 +21,9 @@ class ThirdHost:
     capabilities = Capabilities(splits=True)
     splits = []
 
+    def rename_tab(self, terminal, name):
+        pass
+
     def split_terminal(self, parent, **options):
         self.splits.append((parent, options))
         return replace(parent, terminal_id="child-terminal", pane="child")

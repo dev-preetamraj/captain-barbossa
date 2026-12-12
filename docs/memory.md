@@ -217,11 +217,13 @@ stored labels, not the full text spilled into note files.
 Session directories accumulate as sessions end. `captain memory prune` (also
 run automatically, silently, and best-effort at every launch) removes eligible
 session directories in both the durable and legacy temp roots. A directory must
-be untouched for `--older-than` days (7 by default), and Herdr must report no
-live agent in its panes. Pruning skips Herdr desktop app sessions, even when you
-run the command by hand. Pruning also skips sessions if Herdr is unreachable or
-returns an invalid agent list. A session that still holds unresolved work is kept
-at any age:
+be untouched for `--older-than` days (7 by default). In Herdr TUI, the agent list
+must show no live session agent. In the Herdr desktop app, each saved Core
+endpoint must confirm that the captain and any non-dismissed crew terminals
+recorded there are gone. An unreachable endpoint or invalid reply keeps the
+session.
+
+Pruning keeps a session at any age if unresolved work remains:
 an unfinished assignment or an unacknowledged outcome of a crew that is not
 dismissed, protocol state that cannot be read, unresolved artifacts, an
 unsettled managed lifetime, or native-history cleanup not recorded `complete`.

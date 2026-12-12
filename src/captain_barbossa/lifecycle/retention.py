@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .. import lifetime
 from ..checkout import captain_worktrees, results, worktrees
-from ..foundation import crew_server
+from ..foundation import crew_server, hosts
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, herdr
 from ..foundation.sessions import Session, crew_prefix, newest_mtime, session_directories
 from ..foundation.store import lock, read_json
@@ -66,8 +66,6 @@ def unresolved(directory):
     try:
         path = directory / "session.json"
         meta = read_json(path) if path.exists() else {}
-        if meta.get("host"):
-            return True  # App resume/recovery and automatic retention are not supported yet.
         records, unreadable = captain_worktrees.inventory(Path(meta["project"]))
         if unreadable or captain_worktrees.referenced(meta, records):
             return True
@@ -119,6 +117,21 @@ def unresolved(directory):
     return False
 
 
+def _app_absent(directory, meta):
+    """Saved Core absence, never missing app membership or an unreachable endpoint."""
+    captain = read_json(directory / "captain.json")
+    records = [captain, *meta.get("crew", {}).values()]
+    for record in records:
+        if record.get("status") == "dismissed":
+            continue
+        if not record.get("host"):
+            return False
+        host, terminal = hosts.restore(record)
+        if host.name != "herdr-app" or not host.terminal_absent(terminal):
+            return False
+    return True
+
+
 def prune_sessions(project, days=PRUNE_DAYS, current=None):
     registry = captain_worktrees.directory(project)
     guard = lock(registry / "registry.lock") if registry.exists() else nullcontext()
@@ -135,10 +148,7 @@ def _prune_sessions(project, days, current):
     directories = [path for path in session_directories(project) if path.name != current]
     if not directories:
         return []
-    agents = live_agents()
-    if agents is None:
-        return []
-    terminal_ids, names = agents
+    agents, queried = None, False
     cutoff = time.time() - days * 86400
     removed = []
     for directory in directories:
@@ -148,19 +158,29 @@ def _prune_sessions(project, days, current):
             activity = newest_mtime(directory)
             if activity >= cutoff or unresolved(directory):
                 continue
-            prefix = crew_prefix(directory.name)
-            terminal_id = session_terminal_id(directory)
-            if (terminal_id and terminal_id in terminal_ids) or any(
-                name.startswith(prefix) for name in names
-            ):
-                continue
             try:
+                meta = read_json(directory / "session.json")
+                if meta.get("host"):
+                    if not _app_absent(directory, meta):
+                        continue
+                else:
+                    if not queried:
+                        agents, queried = live_agents(), True
+                    if agents is None:
+                        continue
+                    terminal_ids, names = agents
+                    prefix = crew_prefix(directory.name)
+                    terminal_id = session_terminal_id(directory)
+                    if (terminal_id and terminal_id in terminal_ids) or any(
+                        name.startswith(prefix) for name in names
+                    ):
+                        continue
                 if crew_server.record(directory):
                     # Crew left on it are only those unresolved() proved not_running.
                     with lock(directory / "crew.lock"):
                         crew_server.stop(directory)
                     crew_server.close_panel(crew_server.launch_record(directory))
-            except HERDR_ERRORS:
+            except (*HERDR_ERRORS, ValueError, AttributeError, KeyError, TypeError):
                 continue
             shutil.rmtree(directory, ignore_errors=True)
             if not directory.exists():

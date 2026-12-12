@@ -9,7 +9,9 @@ order: 13
 
 ## Open the dashboard
 
-Use `--interval SECONDS` to change the refresh cadence or `--once` to print one frame and exit.
+Run `captain dashboard` in a Herdr TUI or desktop app terminal. Use
+`--interval SECONDS` to change the refresh cadence or `--once` to print one frame
+and exit.
 
 ```sh
 captain dashboard
@@ -18,10 +20,10 @@ captain dashboard --once
 captain dashboard --refresh-prices
 ```
 
-A captain can also open it for you: set `[dashboard] enabled = true` in
-`.captain/settings.toml` and launching `captain` splits a second pane below
-itself, titled **Dashboard**, running the same table. It is off by default;
-`captain --no-dashboard` skips it for one launch even when it is enabled.
+Set `[dashboard] enabled = true` in `.captain/settings.toml` to open
+**Dashboard** at launch. Herdr TUI splits a pane below the captain. The Herdr
+desktop app opens a separate tab without selecting it. Automatic launch is off
+by default. `captain --no-dashboard` skips the dashboard for one launch.
 A launch that opens the [side panel](captain.md#side-panel) skips the automatic
 Dashboard pane; you can still run `captain dashboard` manually. See
 [settings](settings.md) for configuration.
@@ -37,16 +39,17 @@ TOTAL includes retired(1): 3.10M tok/$0.56; USD list est; rounded
 
 ## Rows and columns
 
-A `CAPTAIN` row leads the table, then one row per current crew in recruit
-order. Captain usage appears when readable native evidence is available; its live status is matched by pane. Every frame re-reads the roster, so crew recruited
-while it runs appear in the next frame, and any row the dashboard cannot read
-degrades to `-` instead of breaking the frame.
+A `CAPTAIN` row leads the table, followed by one row per crew in recruitment
+order. Captain usage appears when the dashboard can read native usage data.
+The dashboard reads the roster each frame, so new recruits appear on the next
+refresh. Unavailable values show `-`.
 
 - `AGENT` is `provider/model`, with a trailing `-YYYYMMDD` and the provider's
   own prefix dropped (`claude-opus-5` reads `claude/opus-5`). The model comes from usage evidence when available, otherwise the launch record.
-- `STATUS` comes from Herdr in one call per frame, like `captain status`. A
-  background crew has no pane, so its `STATUS` is the state `captain status`
-  reports for it (`working`, `done` or `failed`), never its record's `started`.
+- In Herdr TUI, the dashboard reads native `STATUS` from one agent list per frame. In app
+  sessions, the dashboard reads status for the captain and pane-transport crew
+  from their saved terminals. An unavailable terminal shows `-`. Background
+  and protocol crew use their own execution state.
 - `CTX NOW` is the context the last API call actually carried, as a percent of
   the model's window, with a five-cell bar rounded to the nearest fifth. Small
   usage stays visibly small: `.....   7%` is 7%, not an empty reading. It is a
@@ -164,7 +167,7 @@ labels, `TOTAL` and its annotation, and fold the crew that do not fit into one
 individually. Narrow panes drop the optional header line first, then shorten
 model names, then the bar, then the `AGENT` column. The numbers go last.
 
-When a crew pane splits into the captain's own tab, the dashboard is re-nested
+In Herdr TUI, when a crew pane splits into the captain's own tab, the dashboard is re-nested
 directly under the captain; otherwise splitting the captain sideways leaves
 the dashboard stretched under both panes. Herdr can only reparent a pane by
 way of another tab, so the pane leaves and comes straight back and the tab
@@ -178,9 +181,9 @@ as a split target for new crew.
 | `--once` | Off | Print one frame without a refresh loop |
 | `--interval SECONDS` / `interval` | `2.0` | Refresh cadence; restart the dashboard process to reread the setting |
 | `--refresh-prices` | Off | Request a background price-cache refresh in the running dashboard |
-| `enabled` | `false` | Open a dashboard pane at captain launch |
-| `--no-dashboard` | Off | Skip the automatic pane for this launch |
-| `ratio` | `0.8` | Share of the split kept by the captain |
+| `enabled` | `false` | Open a dashboard pane (TUI) or tab (desktop app) at captain launch |
+| `--no-dashboard` | Off | Skip the automatic dashboard for this launch |
+| `ratio` | `0.8` | Share of the TUI split kept by the captain |
 | `context_limit` | `0` | Context-window override; zero derives a limit |
 | `prices_file` | Empty | Optional LiteLLM-shaped JSON price file; expands `~` |
 

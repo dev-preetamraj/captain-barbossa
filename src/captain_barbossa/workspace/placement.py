@@ -581,7 +581,7 @@ class Placement:
         """Resolve under crew.lock so placement and routing share the same roster."""
         host, _ = hosts.restore(self.pane)
         if not host.capabilities.splits and (
-            args.placement == "pane" or args.direction or args.split_pane
+            args.direction not in (None, "auto") or args.split_pane not in (None, "auto")
         ):
             raise CaptainError("Herdr app crew use tabs; splits are not supported yet.")
         agent, model, sources = launch_choices(args, directory)

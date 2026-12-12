@@ -135,8 +135,7 @@ class HerdrApp:
         actual, record = self.resolve(terminal.endpoint, terminal.terminal_id)
         if actual.incarnation != terminal.incarnation:
             raise CaptainError("Herdr app terminal incarnation changed; refusing operation.")
-        if (actual.space, actual.tab, actual.pane) != (terminal.space, terminal.tab, terminal.pane):
-            raise CaptainError("Terminal moved to another Herdr app placement; refusing operation.")
+        # Placement may move; resolve proved unique local membership and matching Core labels.
         if live and record.get("state") != "live":
             raise CaptainError("Herdr app terminal is not live.")
         if record.get("state") not in ("live", "finished"):
@@ -204,10 +203,21 @@ class HerdrApp:
     def terminal_state(self, terminal):
         _, record = self.checked(terminal)
         status = record.get("status")
+        provider = status.get("app") if isinstance(status, dict) else None
+        status = status.get("state") if isinstance(status, dict) else status
+        if not isinstance(provider, str) or not provider:
+            provider = None
+        elif provider == "claude-code":
+            provider = "claude"
         return TerminalState(
             record["state"] == "live",
-            status.get("state") if isinstance(status, dict) else status,
+            status if isinstance(status, str) else None,
+            provider,
         )
+
+    def rename_tab(self, terminal, name):
+        actual, _ = self.checked(terminal, live=True)
+        self.app("tab.rename", id=actual.tab, name=name)
 
     def focus(self, terminal, *, current_tab=None):
         actual, _ = self.checked(terminal, live=True)

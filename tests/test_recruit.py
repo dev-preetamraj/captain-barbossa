@@ -74,11 +74,23 @@ class RecruitTests(SessionCase):
         return TerminalIdentity("herdr-app", "/core.sock", "t2", "w1", "w1:t2", "w1:p2")
 
     def test_app_recruit_routes_creation_and_launcher_without_tui_calls(self):
+        self.assert_app_tab_recruitment()
+
+    def test_app_pane_placement_falls_back_to_tab(self):
+        self.assert_app_tab_recruitment("--placement", "pane")
+
+    def test_app_auto_split_flags_fall_back_to_tab(self):
+        self.assert_app_tab_recruitment(
+            "--placement", "pane", "--direction", "auto", "--split-pane", "auto"
+        )
+
+    def assert_app_tab_recruitment(self, *flags):
         child = self.app_session()
         args = self.args(
-            "crew", "Jack", "--agent", "pi", "--model", "openai/test", "--task", "review"
+            "crew", "Jack", "--agent", "pi", "--model", "openai/test", "--task", "review", *flags
         )
         with (
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
             patch.object(agents, "executable", return_value="/bin/pi"),
             patch.object(models, "resolve_model", return_value="openai/test"),
             patch.object(HerdrApp, "open_terminal", return_value=child) as opened,
@@ -96,22 +108,27 @@ class RecruitTests(SessionCase):
         self.assertEqual(saved["host"]["terminal_id"], "t2")
         self.assertEqual(saved["host"]["app_socket"], "/app.sock")
         self.assertEqual(saved["placement"], "tab")
+        self.assertIn('"placement": "Herdr app tabs"', stderr.getvalue())
         self.assertEqual(saved["status"], "started")
         lifetime = store.read_json(self.directory / "lifetimes" / f"{saved['lifetime_id']}.json")
         self.assertEqual(lifetime["pane"]["host"], saved["host"])
 
     def test_app_explicit_split_refuses_before_terminal_creation(self):
         self.app_session()
-        args = self.args("crew", "--agent", "pi", "--task", "review", "--placement", "pane")
-        with (
-            patch.object(HerdrApp, "open_terminal") as opened,
-            patch.object(runtime, "herdr") as tui,
-            self.assertRaisesRegex(runtime.CaptainError, "splits are not supported"),
-        ):
-            agents.create_crew(args, self.pane, self.project)
-        opened.assert_not_called()
-        tui.assert_not_called()
-        self.assertEqual(store.read_json(self.directory / "session.json")["crew"], {})
+        for flags in (("--direction", "vertical"), ("--split-pane", "w1:p1")):
+            args = self.args(
+                "crew", "--agent", "pi", "--task", "review", "--placement", "pane", *flags
+            )
+            with (
+                self.subTest(flags=flags),
+                patch.object(HerdrApp, "open_terminal") as opened,
+                patch.object(runtime, "herdr") as tui,
+            ):
+                with self.assertRaisesRegex(runtime.CaptainError, "splits are not supported"):
+                    agents.create_crew(args, self.pane, self.project)
+                opened.assert_not_called()
+                tui.assert_not_called()
+                self.assertEqual(store.read_json(self.directory / "session.json")["crew"], {})
 
     def test_recruitment_stores_an_optional_task_label(self):
         current = sessions.Session(self.directory, self.meta)

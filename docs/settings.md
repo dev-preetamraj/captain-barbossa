@@ -10,9 +10,11 @@ Use optional settings files to share project defaults or set your own preference
 ## Herdr desktop app behavior
 
 Host detection needs no new Captain setting. In app sessions, foreground crew use
-tabs instead of `[crew] placement` and the TUI layout shapes. `[panel] enabled`
-and `[dashboard] enabled` are skipped with one launch notice until app-native
-implementations exist. Explicit panel, dashboard and split requests are rejected.
+tabs regardless of `[crew] placement` or TUI layout shapes. The app ignores
+`[panel] enabled` with a launch notice and rejects the `panel` command. Concrete
+split requests also fail. `[dashboard] enabled` opens an unfocused Dashboard tab
+instead of splitting the captain's pane. The app does not use `[dashboard] ratio`.
+
 All provider, model, permission and checkout settings otherwise keep their normal
 layering. `HERDR_APP_HOME` selects the app control socket; the terminal's
 `HC_TERMINAL_SOCKET` independently selects Core, and their placement labels must
@@ -143,7 +145,7 @@ the matching `[models.<provider>]` table, including overrides. `pi` has no fixed
 catalog: tiers use a recognized complete provider family or Gemini variants from `pi --list-models`, not a ranking of arbitrary authenticated models. Overrides use the `provider/model` IDs pi prints.
 
 Dashboard `prices_file` expands `~`. Changing `interval` requires restarting the dashboard process, not the captain, because it reads the setting when its loop starts. A failure to open an enabled
-dashboard prints `captain: no dashboard pane: ...` but does not stop the captain.
+dashboard prints a warning but does not stop the captain.
 
 ## Unknown and invalid values
 

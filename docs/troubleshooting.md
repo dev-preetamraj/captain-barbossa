@@ -22,11 +22,25 @@ Read the affected pane and `captain status` before retrying a blocked action. Th
 | Conflicting TUI and Core identities | Start in a fresh app terminal, without inherited `HERDR_*` workspace IDs. Do not substitute whichever pane is focused. |
 | Core endpoint does not match app placement | Verify `HERDR_APP_HOME` selects the intended running app and the terminal has its original `HC_TERMINAL_SOCKET`. Missing `herdr.space` or `herdr.tab` labels are refused. |
 | App socket refuses the connection | Open the app. A leftover socket file is not evidence of a running window; Captain does not auto-start either server. |
-| Panel or dashboard is unavailable | This initial app integration has no app-native presentation yet. TUI settings are skipped with a launch notice; explicit requests fail. |
-| An app crew cannot reattach | Run `captain status` to see whether the terminal finished, the writer changed, the terminal moved, or Core is unreachable. Inspect the crew's recorded assignment before retrying. For a crew that cannot reattach, `dismiss` completes cleanup only if the reachable Core reports the terminal gone. If Core is unreachable, restore the connection before retrying. |
+| The side panel is unavailable | The desktop app does not support the side panel. Use `captain dashboard` to monitor token usage, or enable `[dashboard]` to open a Dashboard tab at launch. |
+| An app crew cannot reattach | Run `captain status` to check for a finished terminal, a changed writer, invalid placement or an unreachable Core endpoint. Inspect the recorded assignment before retrying. `dismiss` completes cleanup only if the reachable Core reports the terminal gone. Restore the connection if Core is unreachable. |
 | A session is missing from the app picker or fails to move into the app | From a local app terminal, run `captain --resume NAME_OR_ID` or `captain --session ID` to see why Captain refuses. A session from Herdr TUI or another app space can move only when no crew are live. Captain names the live crew in the error. |
 | An app session fails to resume from Herdr TUI | Resume from a local app terminal instead. Herdr TUI cannot resume a session saved in the app. |
 | Managed captain checkout launch fails | Use Herdr TUI for managed captain checkouts. The desktop app does not support them. |
+| Recruitment fails with `legacy-session` | Start a new app session to recruit crew, or use Herdr TUI for the legacy session. |
+
+### Recover an app crew startup
+
+Use the Core read command printed in the error, or run `captain focus NAME` to
+inspect the crew tab. On a native sign-in or trust screen, let the user answer.
+Retry with the printed launcher only if the tab is at a shell prompt. Core must
+report the requested provider; do not run TUI `herdr agent rename` or
+`herdr agent get`. Check `captain status` and inspect the assignment before
+using `tell` to deliver an unsent task. Captain does not retry the task for you.
+
+Captain's app screen reads return plain text from the visible screen, not
+scrollback or ANSI styles. A dim suggestion that looks like a typed draft in
+plain text can delay mail until the composer is clear.
 
 ## Side panel
 

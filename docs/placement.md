@@ -11,10 +11,15 @@ Declare tab shapes to control where foreground crew appear. This guide covers au
 
 App sessions use an explicit local space and create each foreground crew with
 `tab.new` and `focus:false`. They do not create a named TUI server or apply tab
-shapes. Splits, relayout and the in-panel viewer are unavailable; use
-`captain focus NAME` instead. A changed or ambiguous terminal placement refuses
-input and closure rather than targeting the focused pane. See
-[app session limits](captain.md#start-in-the-herdr-desktop-app).
+shapes. `--placement pane` falls back to a tab when `--direction` and
+`--split-pane` are omitted or `auto`. Recruitment reports `Herdr app tabs` as the
+placement source and rejects a concrete split direction or pane ID.
+
+Relayout and the in-panel viewer are unavailable. Use `captain focus NAME` to
+open a crew tab. If you move the tab, Captain uses its new placement only after
+verifying the saved terminal incarnation and matching one local app pane to the
+Core placement labels. Ambiguous or mismatched placement blocks input and closure.
+See [app session limits](captain.md#start-in-the-herdr-desktop-app).
 
 ## Side panel crew server
 
@@ -49,7 +54,8 @@ and server cleanup.
 
 ## Choose a shape
 
-Automatic slots follow the declared grid rather than a minimum pane size.
+In Herdr TUI, automatic slots follow the declared grid rather than a minimum
+pane size.
 
 ```toml
 [placement]
@@ -57,8 +63,8 @@ captain_tab = [1, 2, 2]
 crew_tab = [2, 2, 3]
 ```
 
-Recruitment resolves all choices once under the crew metadata lock. Flags override
-settings; split flags imply pane placement. With no placement setting, omitted
+Recruitment resolves all choices once under the crew metadata lock. In Herdr TUI,
+flags override settings and split flags imply pane placement. With no placement setting, omitted
 placement, direction and split target select the next automatic slot without a
 picker. Agent comes from `[crew] agent` or `captain.json`; model comes from
 `[crew] model`. The command prints these sources and rejects an invalid model

@@ -70,6 +70,37 @@ class LaunchTests(SessionCase):
         self.assertIn("Run captain inside a Herdr workspace", guard_result.stderr)
         self.assertEqual(list(self.project.iterdir()), [])
 
+    def test_app_launcher_renames_the_bound_tab_before_exec(self):
+        binding = {
+            "host": "herdr-app",
+            "endpoint": "/tmp/core.sock",
+            "app_socket": "/tmp/app.sock",
+            "terminal_id": "captain-terminal",
+            "space": "app-space",
+            "tab": "app-tab",
+            "pane": "captain-terminal",
+        }
+        pane = {**self.pane, "host": binding}
+        args = cli.parser().parse_args(["--agent", "claude", "--no-dashboard"])
+        with (
+            patch.object(launch, "executable", return_value="/bin/claude"),
+            patch.object(launch, "prepare_launch", return_value=(["/bin/claude"], {})),
+            patch.object(launch, "prune_sessions"),
+            patch.object(launch, "_publish_launch"),
+            patch.object(launch, "close_panes_on_exit"),
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(os, "execvpe") as execute,
+            patch.object(launch.hosts.HerdrApp, "rename_tab") as rename,
+            patch.object(runtime, "herdr") as tui,
+        ):
+            launch._launch(args, pane, self.project)
+        terminal, title = rename.call_args.args
+        self.assertEqual(terminal.tab, "app-tab")
+        self.assertEqual(terminal.terminal_id, "captain-terminal")
+        self.assertEqual(title, "Captain Barbossa")
+        execute.assert_called_once()
+        tui.assert_not_called()
+
     def test_launcher_renames_live_tab_and_executes_native_cli(self):
         for provider in ("claude", "codex"):
             with (

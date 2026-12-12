@@ -78,12 +78,27 @@ class AppTerminalIncarnationTests(SessionCase):
             lambda: self.host.send_text(self.terminal, "must not reach replacement"),
             lambda: self.host.send_keys(self.terminal, ("enter",)),
             lambda: self.host.close(self.terminal),
+            lambda: self.host.rename_tab(self.terminal, "not renamed"),
         ):
             with self.subTest(operation=operation):
                 self.record["pid"] = 5678
                 with self.assertRaisesRegex(CaptainError, "incarnation changed"):
                     operation()
                 self.assert_no_mutation()
+
+    def test_moved_placement_does_not_weaken_incarnation_or_membership_checks(self):
+        space = self.inventory["spaces"][0]
+        space["id"] = "new-space"
+        space["tabs"][0]["id"] = "new-tab"
+        self.record["labels"] = {"herdr.space": "new-space", "herdr.tab": "new-tab"}
+        self.record["pid"] += 1
+        with self.assertRaisesRegex(CaptainError, "incarnation changed"):
+            self.host.rename_tab(self.terminal, "not renamed")
+        self.record["pid"] -= 1
+        self.inventory["spaces"].append(space)
+        with self.assertRaisesRegex(CaptainError, "exactly one"):
+            self.host.close(self.terminal)
+        self.assert_no_mutation()
 
     def test_same_pid_with_different_terminal_creation_is_refused(self):
         self.record["created_ms"] += 1

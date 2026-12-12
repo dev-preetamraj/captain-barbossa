@@ -1,12 +1,18 @@
+import io
 import json
 import os
 import re
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa.foundation import runtime, sessions, store
+from captain_barbossa import cli
+from captain_barbossa.foundation import hosts, runtime, sessions, store
+from captain_barbossa.foundation.herdr_app import HerdrApp
+from captain_barbossa.foundation.host import TerminalIdentity, TerminalState
 from captain_barbossa.native.usage import RATE_WINDOW
 from captain_barbossa.workspace import dashboard, text
 from tests.home_isolation import HERDR, SessionCase
@@ -87,6 +93,54 @@ class DashboardCase(SessionCase):
             output.splitlines()[0],
             rf"^session {re.escape(self.meta['id'])}  crew {crew_count}  \d{{2}}:\d{{2}}:\d{{2}}$",
         )
+
+
+class AppDashboardStatusTests(DashboardCase):
+    def test_once_and_refresh_read_saved_terminal_status_without_tui(self):
+        app = HerdrApp(app_socket="/saved/herdr-app.sock")
+        captain = TerminalIdentity("herdr-app", "/saved/core.sock", "ct", "space", "tab", "cp")
+        jack = replace(captain, terminal_id="jt", tab="jack-tab", pane="jp")
+        will = replace(captain, terminal_id="wt", tab="will-tab", pane="wp")
+        binding = hosts.binding(app, captain)
+        self.meta.update(host=binding, workspace=captain.space)
+        for name, terminal in (("jack", jack), ("will", will)):
+            self.meta["crew"][name]["host"] = hosts.binding(app, terminal)
+        store.write_json(self.current.meta_path, self.meta)
+        store.write_json(self.directory / "captain.json", {"provider": "pi", "host": binding})
+        viewer = replace(captain, terminal_id="viewer", tab="board", pane="board-pane")
+        pane = {"workspace_id": viewer.space, "host": hosts.binding(app, viewer)}
+
+        def state(host, terminal):
+            self.assertEqual(host.app_socket, app.app_socket)
+            if terminal == will:
+                raise runtime.CaptainError("saved terminal unavailable")
+            return TerminalState(
+                True,
+                {captain.terminal_id: "idle", jack.terminal_id: "blocked"}[terminal.terminal_id],
+            )
+
+        for flags in (["--once"], []):
+            with (
+                patch.object(cli, "current_pane", return_value=pane),
+                patch.object(cli, "active_project", return_value=self.project),
+                patch.object(cli, "pump_mail"),
+                patch.object(HerdrApp, "terminal_state", autospec=True, side_effect=state) as read,
+                patch.object(runtime, "herdr") as tui,
+                patch.object(dashboard.time, "sleep", side_effect=KeyboardInterrupt),
+                patch.object(
+                    dashboard.shutil, "get_terminal_size", return_value=os.terminal_size(ROOMY)
+                ),
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                self.assertEqual(cli.main(["--session", self.meta["id"], "dashboard", *flags]), 0)
+            tui.assert_not_called()
+            self.assertCountEqual(
+                [call.args[1] for call in read.call_args_list], [captain, jack, will]
+            )
+            frame = output.getvalue()
+            self.assertIn("idle", self.line(frame, "CAPTAIN").split())
+            self.assertIn("blocked", self.line(frame, "Jack").split())
+            self.assertEqual(self.line(frame, "Will").split()[2], "-")
 
 
 class DashboardRenderTests(DashboardCase):

@@ -6,9 +6,10 @@ import shutil
 import sys
 import textwrap
 import time
+from pathlib import Path
 
 from ..coordination.crew import Crew
-from ..foundation import config, runtime
+from ..foundation import config, hosts, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
 from ..foundation.sessions import Session, read_session
 from ..foundation.store import read_json, state_root, temp_root
@@ -81,6 +82,19 @@ def _live_agents():
         return runtime.herdr("agent", "list", timeout=5).get("agents", [])
     except HERDR_ERRORS:
         return []
+
+
+def _bound_status(record):
+    """Read live status only from the endpoint and terminal recorded at launch."""
+    if record.get("host") is not None:
+        try:
+            host, terminal = hosts.restore(record)
+            state = host.terminal_state(terminal)
+            if state.live:
+                return state.status
+        except HERDR_ERRORS:
+            pass
+    return None
 
 
 def _crew_status(agents):
@@ -169,7 +183,12 @@ def _captain_row(current, agents):
     if not isinstance(record, dict):
         return None
     crew = Crew("captain", {**record, "name": "CAPTAIN"}, current)
-    return _safe_row(crew, "CAPTAIN", _captain_status(agents, record) or "-")
+    status = (
+        _bound_status(record)
+        if agents is None or record.get("host") is not None
+        else _captain_status(agents, record)
+    )
+    return _safe_row(crew, "CAPTAIN", status or "-")
 
 
 def _fresh(current):
@@ -194,7 +213,7 @@ def _background_status(crew):
 
 def _roster(current, agents):
     """(current rows, dismissed crew's (tokens, cost), current crew count)."""
-    live = _crew_status(agents)
+    live = _crew_status(agents or ())
     rows, retired, claimed = [], [], set()
     for crew in Crew.members(current):
         claimed.add(crew.events.stem)
@@ -207,6 +226,8 @@ def _roster(current, agents):
             continue
         if crew.is_background or crew.is_protocol:
             status = _background_status(crew)
+        elif agents is None or crew.record.get("host") is not None:
+            status = _bound_status(crew.record) or "-"
         else:
             status = live.get(crew.record.get("agent")) or crew.record.get("status") or "-"
         rows.append(_safe_row(crew, name, status))
@@ -330,7 +351,7 @@ def _notice(rows, retired):
 def render(current, size=None):
     """The frame as text: an optional header, the roster, TOTAL, and its annotation."""
     current = _fresh(current)
-    agents = _live_agents()
+    agents = _live_agents() if current.meta.get("host") is None else None
     rows, retired, crew_count = _roster(current, agents)
     width, height = size or shutil.get_terminal_size((80, 24))
     # The last column stays empty so a full-width line cannot autowrap.
@@ -370,24 +391,44 @@ def dashboard_ratio():
     return config.number("dashboard", "ratio", below=1)
 
 
+def _dashboard_argv(current):
+    return [
+        sys.executable,
+        "-P",
+        "-m",
+        "captain_barbossa",
+        "--session",
+        current.meta["id"],
+        "dashboard",
+    ]
+
+
+def _dashboard_env(current, project):
+    return {
+        "CAPTAIN_SESSION": current.meta["id"],
+        "CAPTAIN_PROJECT": str(project.resolve()),
+        "CAPTAIN_STATE_ROOT": str(state_root()),
+        "CAPTAIN_TEMP_ROOT": str(temp_root()),
+    }
+
+
+def start_app_dashboard(current, pane, project):
+    """Start the dashboard in an unfocused app tab and save its terminal binding."""
+    host, parent = hosts.restore(pane)
+    env = _dashboard_env(current, project)
+    env["HERDR_APP_HOME"] = str(Path(host.app_socket).parent)
+    board = host.open_terminal(
+        parent, argv=_dashboard_argv(current), cwd=project, env=env, name="Dashboard"
+    )
+    return {"dashboard": board.pane, "dashboard_host": hosts.binding(host, board)}
+
+
 def start_dashboard(current, pane, project):
     """Split a short pane below the captain and run `captain dashboard` in it."""
     # Env var, not shell text, so a quote in the session path can't inject commands.
     launcher = current.directory / "dashboard.sh"
     launcher.write_text(
-        "#!/bin/sh\nexec "
-        + shlex.join(
-            [
-                sys.executable,
-                "-P",
-                "-m",
-                "captain_barbossa",
-                "--session",
-                current.meta["id"],
-                "dashboard",
-            ]
-        )
-        + "\n",
+        "#!/bin/sh\nexec " + shlex.join(_dashboard_argv(current)) + "\n",
         encoding="utf-8",
     )
     launcher.chmod(0o600)
@@ -401,17 +442,10 @@ def start_dashboard(current, pane, project):
         "--cwd",
         str(project),
         "--no-focus",
-        "--env",
-        f"CAPTAIN_SESSION={current.meta['id']}",
-        "--env",
-        f"CAPTAIN_PROJECT={project.resolve()}",
-        "--env",
-        f"CAPTAIN_STATE_ROOT={state_root()}",
-        "--env",
-        f"CAPTAIN_TEMP_ROOT={temp_root()}",
-        "--env",
-        f"CAPTAIN_DASHBOARD_LAUNCHER={launcher}",
     ]
+    env = dict(_dashboard_env(current, project), CAPTAIN_DASHBOARD_LAUNCHER=str(launcher))
+    for name, value in env.items():
+        split_args.extend(["--env", f"{name}={value}"])
     created = runtime.herdr("pane", "split", *split_args)
     board = created.get("pane", {}).get("pane_id")
     if not isinstance(board, str) or not board:

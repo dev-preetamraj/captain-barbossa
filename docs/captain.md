@@ -16,7 +16,7 @@ captain --agent grok
 captain --prompt "Inspect this project"
 ```
 
-Launch from an interactive Herdr terminal in your project. In Herdr TUI, the tab becomes **Captain Barbossa** and the chosen native CLI receives captain instructions. If you omit `--agent`, `[captain] agent` applies; its shipped empty value prompts for a choice. `[captain] model` can select a model, while its empty default leaves the native CLI's model unchanged.
+Launch from an interactive Herdr terminal in your project. The tab becomes **Captain Barbossa** and the chosen native CLI receives captain instructions. If you omit `--agent`, `[captain] agent` applies; its shipped empty value prompts for a choice. `[captain] model` can select a model, while its empty default leaves the native CLI's model unchanged.
 
 Outside Herdr, the interactive bootstrap can offer to create a workspace. Captain keeps the provider's native input, authentication, history, and permissions.
 
@@ -39,21 +39,24 @@ On a move, Captain rebinds the session to the current terminal without reusing
 the old TUI crew server or panel. If live crew block the move, Captain names them.
 
 When you resume in the saved app space, Captain uses saved records to reattach
-crew without opening replacement tabs. If Captain cannot reattach a crew,
-[`status`](crew.md#checking-crew-status) reports whether the terminal finished,
-the writer changed, the terminal moved, or Core is unreachable.
+crew without opening replacement tabs. Moving a crew tab does not prevent
+reattachment if Captain can still verify its terminal. If reattachment fails,
+[`status`](crew.md#checking-crew-status) reports why.
 
 The app does not support managed captain checkouts, remote spaces, splits,
-relayout or the embedded viewer. Launch prints one notice and skips the TUI
-side panel and dashboard settings. The `panel` and `dashboard` commands fail
-in the app.
+relayout, the side panel or its embedded viewer. Launch skips the side panel
+and prints a notice. The app also refuses recruitment from legacy sessions
+stored in the temp root.
 
-On exit, unresolved app crew assignments remain open. Captain requires proof of
-managed-writer shutdown for dismissal and leaves the shared Core server running.
-For a crew that cannot reattach, [`dismiss`](crew.md#dismissing) completes cleanup
-only when the reachable Core reports that the terminal is gone. An unreachable
-Core does not prove the terminal is gone. Pruning skips app sessions.
-Native readiness, composer and permission gates still apply.
+Run `captain dashboard` in an app terminal, or enable `[dashboard]` to open an
+unfocused Dashboard tab at launch. See [Dashboard](dashboard.md).
+
+On exit, Captain checks for unlanded crew work as in Herdr TUI. Captain preserves
+crew with unlanded work and retires other foreground crew when it can confirm
+managed-writer shutdown. The shared Core server stays running. For a crew that
+cannot reattach, [`dismiss`](crew.md#dismissing) completes cleanup only when the
+reachable Core reports that the terminal is gone. App sessions follow the same
+[age and unresolved-work rules](memory.md#prune-old-sessions) as TUI sessions.
 
 ## Start a captain in a new worktree
 

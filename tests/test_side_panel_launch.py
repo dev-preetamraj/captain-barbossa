@@ -85,7 +85,8 @@ class SidePanelLaunchTests(SessionCase):
             "tab": "tab1",
             "pane": "pane1",
         }
-        notice = self.launch()
+        with patch.object(launch.hosts.HerdrApp, "rename_tab"):
+            notice = self.launch()
         self.assertEqual(notice.count("not available in the Herdr app yet"), 1)
         self.herdr.assert_not_called()
         self.dashboard.assert_not_called()

@@ -560,10 +560,13 @@ class Pane:
         while time.monotonic() < deadline:
             if self.app:
                 state = self.host.terminal_state(self.terminal)
-                ready = state.live and state.status == "idle" and not self.draft_pending(provider)
+                registered = state.live and state.provider == provider
+                ready = registered and state.status == "idle" and not self.draft_pending(provider)
                 idle_polls = idle_polls + 1 if ready else 0
-                if idle_polls >= READY_POLLS:
-                    return "idle"
+                if registered and (
+                    state.status in ("done", "blocked") or idle_polls >= READY_POLLS
+                ):
+                    return state.status
                 time.sleep(POLL_INTERVAL)
                 continue
             pane = self.herdr("pane", "get", pane_id, timeout=5).get("pane", {})

@@ -6,7 +6,7 @@ from .. import lifetime
 from ..checkout import results, worktrees
 from ..coordination import background, background_state, protocol, protocol_owner
 from ..coordination.crew import Crew
-from ..foundation import config, crew_server, store
+from ..foundation import config, crew_server, hosts, store
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
 from ..native import native_history
 
@@ -78,6 +78,24 @@ def gone(crew):
     ).ok
 
 
+def close_viewer(crew):
+    """Close only the saved app viewer identity after its managed writer stopped."""
+    if not crew.is_protocol or not gone(crew):
+        return lifetime.Verdict(False, "writer-shutdown-unconfirmed")
+    try:
+        host, terminal = hosts.restore(crew.record)
+        if host.name != "herdr-app":
+            return lifetime.Verdict(False, "not-app-viewer")
+        try:
+            host.close(terminal)
+        except CaptainError:
+            if not host.terminal_absent(terminal):
+                raise
+        return lifetime.Verdict(True, "viewer-closed")
+    except (*HERDR_ERRORS, KeyError, TypeError, ValueError, AttributeError):
+        return lifetime.Verdict(False, "viewer-close-unconfirmed")
+
+
 def retire(crew):
     """Stop the registered incarnation; keep unresolved artifacts independently."""
 
@@ -90,6 +108,9 @@ def retire(crew):
     verdict = stop(crew.session, ref, scope="group")
     state = {"lifetime": {"ok": verdict.ok, "reason": verdict.reason}}
     state["history"] = native_history.cleanup(crew)
+    if verdict.ok and crew.is_protocol and crew.record.get("host"):
+        viewer = close_viewer(crew)
+        state["viewer"] = {"ok": viewer.ok, "reason": viewer.reason}
     if crew.record.get("worktree_id"):
         assignment = protocol.active_assignment(crew)
         if assignment is None:

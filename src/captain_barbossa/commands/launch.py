@@ -24,7 +24,6 @@ from ..native import instructions
 from ..native.models import PROVIDERS, resolve_model
 from ..native.pi_captain import captain_extension
 from ..workspace import host_ui, worktree_launch
-from ..workspace.dashboard import dashboard_pane
 from ..workspace.prompts import choose
 from .update_check import check_for_update
 
@@ -152,6 +151,15 @@ def _publish_launch(current, record, *, app_pane=None):
         write_json(current.directory / "captain.json", record)
 
 
+def _start_bound_dashboard(current, generation, start, pane, project):
+    # The new tab can read the session immediately; publish the app binding first.
+    with lock(current.directory / "crew.lock"):
+        record = _launch_record(current, generation)
+        if record:
+            board = start(current, pane, project)
+            write_json(current.directory / "captain.json", {**record, **board})
+
+
 def close_session_panes(session_id, project, generation=None):
     """Close this session's recorded panes, keeping crew with unlanded work for the user."""
     current = read_session(project, session_id)
@@ -177,8 +185,6 @@ def _close_crew_panes(current, project):
         for crew in live:
             try:
                 assignment = protocol.active(state, crew)
-                if crew.record.get("host") and assignment["state"] != "done":
-                    continue  # App tabs with unresolved assignments remain for the user.
                 if crew.record.get("worktree_id"):
                     results.collect(
                         current,
@@ -204,9 +210,15 @@ def _close_crew_panes(current, project):
                     pass
             else:
                 closing.append((crew.record.get("pane"), crew.record))
-    board = dashboard_pane(current)
-    if board:
+    captain = crew_server.launch_record(current.directory)
+    board = captain.get("dashboard")
+    if board and not captain.get("host"):
         closing.append((board, None))
+    elif board and captain.get("dashboard_host"):
+        with contextlib.suppress(*HERDR_ERRORS):
+            host, terminal = hosts.restore({"host": captain["dashboard_host"]})
+            if terminal.pane == board:
+                host.close(terminal)
     for pane_id, record in closing:
         stopped = False
         try:
@@ -479,12 +491,10 @@ def _launch(args, pane, project, *, lease_fd=None):
     if not sys.stdin.isatty():
         raise CaptainError("Launch captain from an interactive Herdr terminal.")
     app_host = pane.get("host")
-    presentation = host_ui.for_host(app_host["host"] if app_host else "herdr-tui")
-    if presentation.panel is None or presentation.dashboard is None:
-        print(
-            "captain: side panel and dashboard are not available in the Herdr app yet.",
-            file=sys.stderr,
-        )
+    host_name = app_host["host"] if app_host else "herdr-tui"
+    presentation = host_ui.for_host(host_name)
+    if host_name == "herdr-app" and presentation.panel is None:
+        print("captain: the side panel is not available in the Herdr app yet.", file=sys.stderr)
     check_for_update()
     wanted = args.agent or config.text("captain", "agent")
     if wanted and wanted not in PROVIDERS:
@@ -513,8 +523,8 @@ def _launch(args, pane, project, *, lease_fd=None):
     command, overrides = prepare_launch(
         target, project, provider, binary, model, plugins=not getattr(args, "no_plugins", False)
     )
-    if not app_host:
-        runtime.herdr("tab", "rename", pane["tab_id"], "Captain Barbossa")
+    host, terminal = hosts.restore({"host": app_host} if app_host else {"tab": pane["tab_id"]})
+    host.rename_tab(terminal, "Captain Barbossa")
     env = dict(os.environ, **overrides)
     if args.prompt:
         command.extend(["--", args.prompt])
@@ -534,12 +544,13 @@ def _launch(args, pane, project, *, lease_fd=None):
                     "Set [panel] enabled = false to launch without it."
                 ) from exc
         board = None
-        if (
+        start_board = (
             presentation.dashboard is not None
             and not panel
             and config.flag("dashboard", "enabled")
             and not args.no_dashboard
-        ):
+        )
+        if start_board and host_name != "herdr-app":
             try:
                 board = presentation.dashboard(current, pane, project)
             except Exception as exc:  # a dashboard pane must never cost the captain its launch
@@ -560,6 +571,11 @@ def _launch(args, pane, project, *, lease_fd=None):
             },
             app_pane=pane if app_host and args.session else None,
         )
+        if start_board and host_name == "herdr-app":
+            try:
+                _start_bound_dashboard(current, generation, presentation.dashboard, pane, project)
+            except Exception as exc:
+                print(f"captain: no dashboard tab: {exc}", file=sys.stderr)
         try:
             close_panes_on_exit(meta["id"], project, generation, lease_fd=lease_fd)
         except OSError as exc:
