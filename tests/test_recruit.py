@@ -14,7 +14,9 @@ from unittest.mock import patch
 from captain_barbossa import cli, memory
 from captain_barbossa.commands import agents, launch
 from captain_barbossa.coordination.crew import Crew
-from captain_barbossa.foundation import config, runtime, sessions, store
+from captain_barbossa.foundation import config, hosts, runtime, sessions, store
+from captain_barbossa.foundation.herdr_app import HerdrApp
+from captain_barbossa.foundation.host import TerminalIdentity
 from captain_barbossa.native import instructions as instruction_prompts
 from captain_barbossa.native import models
 from captain_barbossa.native import pane as panes
@@ -63,6 +65,53 @@ class RecruitTests(SessionCase):
 
     def args(self, *args):
         return cli.parser().parse_args(["--session", self.meta["id"], *args])
+
+    def app_session(self):
+        parent = TerminalIdentity("herdr-app", "/core.sock", "t1", "w1", "w1:t1", "w1:p1")
+        self.pane["host"] = hosts.binding(HerdrApp("/app.sock"), parent)
+        self.meta["host"] = self.pane["host"]
+        store.write_json(self.directory / "session.json", self.meta)
+        return TerminalIdentity("herdr-app", "/core.sock", "t2", "w1", "w1:t2", "w1:p2")
+
+    def test_app_recruit_routes_creation_and_launcher_without_tui_calls(self):
+        child = self.app_session()
+        args = self.args(
+            "crew", "Jack", "--agent", "pi", "--model", "openai/test", "--task", "review"
+        )
+        with (
+            patch.object(agents, "executable", return_value="/bin/pi"),
+            patch.object(models, "resolve_model", return_value="openai/test"),
+            patch.object(HerdrApp, "open_terminal", return_value=child) as opened,
+            patch.object(HerdrApp, "send_text") as sent,
+            patch.object(Pane, "wait_for_crew", return_value="idle"),
+            patch.object(runtime, "herdr") as tui,
+        ):
+            agents.create_crew(args, self.pane, self.project)
+        tui.assert_not_called()
+        self.assertEqual(opened.call_args.kwargs["argv"], ["/bin/sh"])
+        self.assertEqual(opened.call_args.kwargs["cwd"], self.project)
+        self.assertEqual(opened.call_args.kwargs["env"]["CAPTAIN_CREW"], "jack")
+        sent.assert_called_once_with(child, '/bin/sh "$CAPTAIN_CREW_LAUNCHER"')
+        saved = store.read_json(self.directory / "session.json")["crew"]["jack"]
+        self.assertEqual(saved["host"]["terminal_id"], "t2")
+        self.assertEqual(saved["host"]["app_socket"], "/app.sock")
+        self.assertEqual(saved["placement"], "tab")
+        self.assertEqual(saved["status"], "started")
+        lifetime = store.read_json(self.directory / "lifetimes" / f"{saved['lifetime_id']}.json")
+        self.assertEqual(lifetime["pane"]["host"], saved["host"])
+
+    def test_app_explicit_split_refuses_before_terminal_creation(self):
+        self.app_session()
+        args = self.args("crew", "--agent", "pi", "--task", "review", "--placement", "pane")
+        with (
+            patch.object(HerdrApp, "open_terminal") as opened,
+            patch.object(runtime, "herdr") as tui,
+            self.assertRaisesRegex(runtime.CaptainError, "splits are not supported"),
+        ):
+            agents.create_crew(args, self.pane, self.project)
+        opened.assert_not_called()
+        tui.assert_not_called()
+        self.assertEqual(store.read_json(self.directory / "session.json")["crew"], {})
 
     def test_recruitment_stores_an_optional_task_label(self):
         current = sessions.Session(self.directory, self.meta)

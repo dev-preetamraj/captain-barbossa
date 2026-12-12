@@ -7,6 +7,15 @@ order: 11
 
 Declare tab shapes to control where foreground crew appear. This guide covers automatic placement, explicit splits, and what changes after dismissal.
 
+## Herdr desktop app
+
+App sessions use an explicit local space and create each foreground crew with
+`tab.new` and `focus:false`. They do not create a named TUI server or apply tab
+shapes. Splits, relayout and the in-panel viewer are unavailable; use
+`captain focus NAME` instead. A changed or ambiguous terminal placement refuses
+input and closure rather than targeting the focused pane. See
+[app session limits](captain.md#start-in-the-herdr-desktop-app).
+
 ## Side panel crew server
 
 A terminal launch with the [side panel](captain.md#side-panel) starts or reuses a

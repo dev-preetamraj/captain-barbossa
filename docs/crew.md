@@ -8,6 +8,12 @@ A crew works one assignment in the captain's checkout or an isolated worktree. T
 
 ## Recruiting crew
 
+In the Herdr desktop app, foreground crew use unfocused tabs in the captain's
+local space. `--placement pane`, `--direction` and `--split-pane` are rejected;
+configured TUI layouts do not apply. `captain focus NAME` selects the crew tab.
+These are native terminal crew, not the read-only `--background` mode. Mail,
+permissions, completion and managed dismissal still use Captain's protocols.
+
 Ask the captain to spin up a crew in plain language; its startup instructions
 carry a recruiting ruleset. When you state no preference it recruits with no
 questions. The command resolves omitted flags, using:
@@ -416,6 +422,10 @@ native idle or done alone does not establish assignment completion. Dismissed
 crew are omitted unless `--all` is given; `captain status` with no crew prints
 `No crew.`
 
+If Captain cannot reattach an app crew after resume, `status` gives the reason:
+the terminal finished, the writer changed, the terminal moved, or Core is
+unreachable.
+
 ## Focusing crew
 
 Tell the captain "focus on Jack", "switch to Will", or "take me to
@@ -505,9 +515,14 @@ Without an acknowledged report, uncommitted work can require `--confirm-unlanded
 `--force` skips the report, acknowledgement, and unlanded checks, but not worktree
 result safety or managed-writer shutdown.
 
-A crew whose Herdr workspace is gone (captain or Herdr exited) can still be
-dismissed from a new workspace with `captain --session ID dismiss Jack`, but only
-when a well-formed Herdr workspace list omits the old workspace. No done report or
+In the Herdr desktop app, resume the session in its saved space. For a crew
+Captain cannot reattach, `captain dismiss NAME` completes cleanup only when the
+reachable Core reports that the terminal is gone. An unreachable Core does not
+prove the terminal is gone.
+
+In the Herdr TUI, you can dismiss a crew from a new workspace with
+`captain --session ID dismiss Jack`, but only when a well-formed Herdr workspace
+list omits the old workspace. No done report or
 acknowledgement is required and no pane is closed, since its ID may be recycled;
 unlanded work is still refused unless `--confirm-unlanded` is given.
 

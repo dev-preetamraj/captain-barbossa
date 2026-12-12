@@ -6,6 +6,20 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Initial local Herdr desktop app support: detect an existing app terminal, start
+  a new captain session, recruit foreground crew in unfocused tabs, and route
+  screen reads, input, focus and managed closure through a host strategy. TUI
+  behavior remains available through its own implementation.
+- Host-specific panel/dashboard lookup. App launch reports that these are not
+  available yet instead of starting TUI UI; explicit UI and split requests fail.
+  Remote spaces and managed captain checkouts remain unsupported in the app.
+- Resume Herdr desktop app sessions in the same local space with the picker,
+  `--resume NAME_OR_ID`, or `--session ID`. Existing crew reattach from saved
+  records. Crew whose terminals are confirmed gone can be dismissed. App session
+  records remain exempt from pruning.
+
 ## [0.63.0] - 2026-12-11
 
 ### Added

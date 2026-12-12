@@ -16,7 +16,7 @@ captain --agent grok
 captain --prompt "Inspect this project"
 ```
 
-Launch from an interactive Herdr terminal in your project. The tab becomes **Captain Barbossa** and the chosen native CLI receives captain instructions. If you omit `--agent`, `[captain] agent` applies; its shipped empty value prompts for a choice. `[captain] model` can select a model, while its empty default leaves the native CLI's model unchanged.
+Launch from an interactive Herdr terminal in your project. In Herdr TUI, the tab becomes **Captain Barbossa** and the chosen native CLI receives captain instructions. If you omit `--agent`, `[captain] agent` applies; its shipped empty value prompts for a choice. `[captain] model` can select a model, while its empty default leaves the native CLI's model unchanged.
 
 Outside Herdr, the interactive bootstrap can offer to create a workspace. Captain keeps the provider's native input, authentication, history, and permissions.
 
@@ -25,6 +25,31 @@ sharing main's project identity. The panel, shared crew, approvals, verification
 dismissal checks, exit cleanup, `inspect`, `do`, `quiet`, and pi RPC launch-plan cwd
 all follow the binding. Coordination stays in the canonical project namespace.
 Settings and repo memory also follow the checkout; see [Settings](settings.md).
+
+## Start in the Herdr desktop app
+
+Run the same `captain --agent pi` command inside an existing local app terminal.
+Captain detects the host from the terminal's own identity, not keyboard focus.
+App crew open in new tabs in the same space without selecting them.
+
+To resume an app session, run `captain --resume` to open the picker, pass a name
+or ID to `--resume`, or run `captain --session ID`. Relaunch from a terminal in
+the same local app space. Captain uses saved crew records to reattach crew
+without opening replacement tabs. If Captain cannot reattach a crew,
+[`status`](crew.md#checking-crew-status) reports whether the terminal finished,
+the writer changed, the terminal moved, or Core is unreachable.
+
+The app does not support managed captain checkouts, remote spaces, splits,
+relayout or the embedded viewer. Launch prints one notice and skips the TUI
+side panel and dashboard settings. The `panel` and `dashboard` commands fail
+in the app.
+
+On exit, unresolved app crew assignments remain open. Captain requires proof of
+managed-writer shutdown for dismissal and leaves the shared Core server running.
+For a crew that cannot reattach, [`dismiss`](crew.md#dismissing) completes cleanup
+only when the reachable Core reports that the terminal is gone. An unreachable
+Core does not prove the terminal is gone. Pruning skips app sessions.
+Native readiness, composer and permission gates still apply.
 
 ## Start a captain in a new worktree
 
@@ -272,7 +297,8 @@ captain --resume "auth refactor"
 shared by multiple sessions is ambiguous; use the ID. Resume validates and starts in
 the saved checkout, including its settings, and refuses a missing or replaced one.
 Legacy sessions without a binding still use their recorded project root. Rename and
-resume do not combine with a subcommand.
+resume do not combine with a subcommand. In the Herdr desktop app, resume from
+[the session's saved local space](#start-in-the-herdr-desktop-app).
 
 Start from the main checkout and pending-session resume lookup skip unreadable checkout records with a warning naming each path.
 Launch from a linked checkout refuses when an unreadable record could hide a reservation.

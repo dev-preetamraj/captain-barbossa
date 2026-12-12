@@ -44,6 +44,9 @@ Omitted terminal agent/model choices use `[captain]` settings. An empty agent se
 with a subcommand, `--session`, `--resume`, or `--rename`. See the
 [captain worktree guide](captain.md#start-a-captain-in-a-new-worktree).
 
+In the Herdr desktop app, use `--resume` or `--session ID` from a terminal in
+[the session's saved local app space](captain.md#start-in-the-herdr-desktop-app).
+
 ### Deterministic work
 
 | Command | Purpose |
@@ -120,6 +123,10 @@ from a local branch or tag. `--confirm-ignored` authorizes deletion of ignored
 files only. See [removal safeguards](captain.md#remove-a-captain-checkout).
 
 `--confirm-unlanded` records the user's acceptance of Git-reported unlanded work. `--force` is for explicitly authorized dismissal without a report: it skips report, acknowledgement, and unlanded checks, not managed shutdown or isolated-result safety.
+
+For app crew that cannot reattach, [`status`](crew.md#checking-crew-status) names
+why. [`dismiss`](crew.md#dismissing) completes cleanup only when the reachable
+Core reports the terminal gone.
 
 ### Assignments and mail
 

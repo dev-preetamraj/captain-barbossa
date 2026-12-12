@@ -15,7 +15,9 @@ from unittest.mock import Mock, call, patch
 from home_isolation import SessionCase
 
 from captain_barbossa import lifetime
-from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation import hosts, sessions, store
+from captain_barbossa.foundation.herdr_app import HerdrApp
+from captain_barbossa.foundation.host import TerminalIdentity
 from captain_barbossa.foundation.runtime import CaptainError
 
 
@@ -43,6 +45,41 @@ class InteractiveLifetimeTests(SessionCase):
         return lifetime.prepare(
             self.session, self.crew, argv or ["native"], env or {}, self.project
         )
+
+    def test_app_close_requires_writer_receipt_and_preserves_uncertain_endpoint(self):
+        terminal = TerminalIdentity("herdr-app", "/core.sock", "t2", "workspace", "tab", "pane")
+        self.crew.update(
+            tab="tab",
+            pane="pane",
+            terminal_id="t2",
+            host=hosts.binding(HerdrApp("/app.sock"), terminal),
+        )
+        store.write_json(self.session.meta_path, self.session.meta)
+        ref = self.prepare()
+        lifetime.bind(self.session, ref, self.crew)
+        store.write_json(
+            self.session.directory / "captain.json",
+            {"pane": "captain", "terminal_id": "t1"},
+        )
+        with (
+            patch.object(lifetime, "check", return_value=lifetime.Verdict(False, "writer-live")),
+            patch.object(lifetime, "_duration", return_value=0),
+            patch.object(HerdrApp, "close") as close,
+        ):
+            self.assertFalse(lifetime.close(self.session, ref).ok)
+            close.assert_not_called()
+        with (
+            patch.object(lifetime, "check", return_value=lifetime.Verdict(True, "stopped")),
+            patch.object(lifetime.runtime, "herdr") as tui,
+            patch.object(HerdrApp, "close", side_effect=CaptainError("unreachable")) as close,
+        ):
+            self.assertEqual(lifetime.close(self.session, ref).reason, "close-unconfirmed")
+            close.assert_called_once_with(terminal)
+            tui.assert_not_called()
+            close.reset_mock(side_effect=True)
+            self.assertTrue(lifetime.close(self.session, ref).ok)
+            close.assert_called_once_with(terminal)
+        self.assertEqual(lifetime.read(self.session, ref)["close_state"], "closed")
 
     def test_close_accepts_moved_tab_but_rejects_reused_terminal(self):
         ref = self.prepare()

@@ -9,7 +9,7 @@ import textwrap
 import tomllib
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import questionary
 
@@ -205,11 +205,15 @@ class LaunchTestCase(unittest.TestCase):
         """Run a captain launch; returns the exec'd command, with self.board the pane call."""
         agent = ["--agent", provider] if provider else []
         args = cli.parser().parse_args(["--session", self.meta["id"], *agent, *flags])
+        board = Mock(return_value="w1:p2")
+        presentation = launch.host_ui.Presentation(
+            panel=launch.host_ui.start_panel, dashboard=board
+        )
         with (
             patch.object(runtime, "herdr", return_value={}),
             patch.object(launch, "executable", side_effect=lambda name: f"/bin/{name}"),
             patch.object(agents.sys.stdin, "isatty", return_value=True),
-            patch.object(launch, "start_dashboard", return_value="w1:p2") as board,
+            patch.dict(launch.host_ui.IMPLEMENTATIONS, {"herdr-tui": presentation}),
             patch.object(os, "execvpe") as execute,
         ):
             launch.launch(args, self.pane, self.project)

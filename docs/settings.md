@@ -7,6 +7,17 @@ order: 14
 
 Use optional settings files to share project defaults or set your own preferences across projects. No configuration file is required; missing files fall back to shipped defaults.
 
+## Herdr desktop app behavior
+
+Host detection needs no new Captain setting. In app sessions, foreground crew use
+tabs instead of `[crew] placement` and the TUI layout shapes. `[panel] enabled`
+and `[dashboard] enabled` are skipped with one launch notice until app-native
+implementations exist. Explicit panel, dashboard and split requests are rejected.
+All provider, model, permission and checkout settings otherwise keep their normal
+layering. `HERDR_APP_HOME` selects the app control socket; the terminal's
+`HC_TERMINAL_SOCKET` independently selects Core, and their placement labels must
+agree. Do not fabricate either terminal identity.
+
 ## Where the files live
 
 | File | Scope |

@@ -10,7 +10,7 @@ import time
 
 import questionary
 
-from ..foundation import runtime
+from ..foundation import hosts, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
 from ..foundation.sessions import local_checkout
 from ..foundation.store import project_root, storage
@@ -110,6 +110,10 @@ def bootstrap(args):
     if os.environ.get("CAPTAIN_BOOTSTRAPPED"):
         # The captain launched into the new pane is the same command re-run from scratch,
         # so it hits this same function; the env var stops it from bootstrapping again.
+        return
+    detected = hosts.detect()
+    if detected is not None and detected.name != "herdr-tui":
+        detected.current_terminal()
         return
     if shutil.which("herdr"):
         if runtime.in_workspace():

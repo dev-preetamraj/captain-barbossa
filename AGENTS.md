@@ -25,6 +25,10 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     checkout_identity.py canonical project discovery and immutable checkout bindings
     config.py       settings layering, typed lookup, range checks
     crew_server.py  owned headless Herdr server for panel crew: start, reuse, stop, panel close
+    host.py         terminal Host protocol, identity, state and capability types
+    hosts.py        detection registry and saved host bindings
+    herdr_tui.py    Herdr TUI implementation through runtime.herdr
+    herdr_app.py    local desktop implementation through explicit app/Core sockets
     processes.py    bounded subprocess runs (process-group reaping), declared Makefile targets
     runtime.py      herdr subprocess wrapper, JSON validation, current pane discovery
     safe_read.py    bounded no-follow file reads and hardened read-only Git
@@ -65,6 +69,7 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     protocol_owner.py detached protocol I/O, approvals and managed lifetime
   workspace/      layer 4: the Herdr workspace
     dashboard.py    plain-text crew token-usage frame and refresh loop
+    host_ui.py      per-host panel/dashboard strategies; app implementations are pending
     layout.py       declared tab shapes: slot order, split target, even ratios
     onboarding.py   bootstrap Herdr when captain runs outside a workspace
     panel.py        curses side panel, fixed-width renderer and selection loop
@@ -105,8 +110,15 @@ docs/             user guides, the source for the website
 
 Key facts:
 
-- Herdr is driven only through `herdr` subprocesses in `runtime.herdr`, which
-  validates the JSON response. Never shell out to Herdr elsewhere.
+- Herdr TUI is driven only through `herdr` subprocesses in `runtime.herdr`, which
+  validates the JSON response. Never shell out to TUI Herdr elsewhere. Terminal
+  host selection is in `foundation/hosts.py`; the app implementation uses bounded
+  direct app/Core socket requests without auto-start. Require unique local app
+  membership plus matching Core `herdr.space`/`herdr.tab` labels. Legacy records
+  remain TUI; unknown endpoints never prove a writer dead. Panel/dashboard
+  strategies belong to `workspace/host_ui.py`, not foundation. App sessions resume
+  only in their saved local app space and reattach crew from saved records.
+  App sessions are not pruned. Managed captain checkouts remain TUI-only.
 - With `[panel] enabled`, `foundation/crew_server.py` owns a short named headless
   Herdr server in the user's registry; crew tabs stay out of the default UI.
   `crew-server.json` records ownership; crew records persist `herdr` endpoints.

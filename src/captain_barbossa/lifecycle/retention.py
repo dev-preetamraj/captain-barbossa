@@ -66,6 +66,8 @@ def unresolved(directory):
     try:
         path = directory / "session.json"
         meta = read_json(path) if path.exists() else {}
+        if meta.get("host"):
+            return True  # App resume/recovery and automatic retention are not supported yet.
         records, unreadable = captain_worktrees.inventory(Path(meta["project"]))
         if unreadable or captain_worktrees.referenced(meta, records):
             return True

@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .foundation import config, crew_server, runtime, sessions, store
+from .foundation import config, crew_server, hosts, runtime, sessions, store
 from .foundation.runtime import CaptainError
 
 
@@ -194,6 +194,8 @@ def bind(session, ref, crew_record):
             raise CaptainError("Lifetime binding requires exact pane and terminal IDs.")
         if crew_record.get("herdr"):
             pane["herdr"] = crew_record["herdr"]
+        if crew_record.get("host"):
+            pane["host"] = crew_record["host"]
         if record["pane"] is not None and record["pane"] != pane:
             raise CaptainError("Lifetime terminal cannot be rebound.")
         record["pane"] = pane
@@ -868,6 +870,9 @@ def _terminal_absent(record):
     pane = record.get("pane")
     if not isinstance(pane, dict) or not pane.get("pane_id") or not pane.get("terminal_id"):
         return False
+    if pane.get("host"):
+        # Missing app membership is not proof that the Core writer stopped.
+        return False
     try:
         found = runtime.herdr("pane", "get", pane["pane_id"], timeout=5, endpoint=pane.get("herdr"))
     except runtime.HERDR_ERRORS as exc:
@@ -1035,11 +1040,21 @@ def close(session, ref):
             or roster.get("incarnation_id") != record["incarnation_id"]
             or (not expected.get("herdr") and captain.get("pane") == expected["pane_id"])
             or roster.get("herdr") != expected.get("herdr")
+            or roster.get("host") != expected.get("host")
             or not captain.get("terminal_id")
             or captain["terminal_id"] == expected["terminal_id"]
         ):
             _close_state(session, ref, "failed")
             return Verdict(False, "unverified-terminal")
+        if expected.get("host"):
+            host, terminal = hosts.restore(expected)
+            try:
+                host.close(terminal)
+            except CaptainError:
+                if host.name != "herdr-app" or not host.terminal_absent(terminal):
+                    raise
+            _close_state(session, ref, "closed")
+            return check(session, ref, **identity, scope=scope)
         try:
             route = {"endpoint": expected["herdr"]} if expected.get("herdr") else {}
             actual = runtime.herdr("pane", "get", expected["pane_id"], timeout=5, **route).get(

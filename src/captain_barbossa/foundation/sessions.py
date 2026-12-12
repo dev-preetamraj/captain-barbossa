@@ -178,6 +178,11 @@ def find_session(current, target):
     return found[0]
 
 
+def host_namespace(record):
+    binding = record.get("host") or {}
+    return tuple(binding.get(key) for key in ("host", "endpoint", "app_socket"))
+
+
 def read_session(project, session_id, pane=None, *, max_bytes=None):
     """Open only the selected session's metadata; never initialize or repair state."""
     if not session_id:
@@ -190,8 +195,11 @@ def read_session(project, session_id, pane=None, *, max_bytes=None):
     meta = read_json(directory / "session.json", max_bytes=max_bytes)
     if not isinstance(meta, dict) or meta.get("project") != str(project.resolve()):
         raise CaptainError("This session belongs to another project.")
-    if pane is not None and meta.get("workspace") != pane["workspace_id"]:
-        raise CaptainError("This session belongs to another Herdr workspace.")
+    if pane is not None and (
+        meta.get("workspace") != pane["workspace_id"]
+        or host_namespace(meta) != host_namespace(pane)
+    ):
+        raise CaptainError("This session belongs to another Herdr workspace or host.")
     return Session(directory, meta)
 
 
@@ -324,6 +332,8 @@ def session(project, pane, session_id=None, create=False, *, allow_dead_workspac
         meta_path = directory / "session.json"
         if meta_path.exists():
             meta = read_json(meta_path)
+            if pane is not None and host_namespace(meta) != host_namespace(pane):
+                raise CaptainError("This session belongs to another terminal host.")
             if meta["project"] != str(project) or (
                 pane is not None
                 and meta["workspace"] != pane["workspace_id"]
@@ -338,6 +348,8 @@ def session(project, pane, session_id=None, create=False, *, allow_dead_workspac
                 "workspace": pane["workspace_id"] if pane is not None else None,
                 "crew": {},
             }
+            if pane is not None and pane.get("host"):
+                meta["host"] = pane["host"]
             write_json(meta_path, meta)
         if pane is not None and meta["workspace"] == pane["workspace_id"]:
             backfill_terminal_id(directory, pane)

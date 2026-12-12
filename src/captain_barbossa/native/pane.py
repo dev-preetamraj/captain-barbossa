@@ -1,9 +1,11 @@
 """Native agent terminal interaction and pane parsing."""
 
 import re
+import shlex
 import time
+from dataclasses import replace
 
-from ..foundation import runtime
+from ..foundation import hosts, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
 from .instructions import captain_command
 from .models import HOOK_DELIVERED, normalized
@@ -268,9 +270,31 @@ def shell_ready_for_input(pane_id, timeout=SHELL_READY_TIMEOUT, *, endpoint=None
 class Pane:
     """One named native agent's terminal."""
 
-    def __init__(self, agent_name, endpoint=None):
+    def __init__(self, agent_name, endpoint=None, record=None):
         self.agent_name = agent_name
         self.endpoint = endpoint
+        self.host, self.terminal = hosts.restore(
+            record
+            or {
+                "agent": agent_name,
+                "pane": agent_name,
+                "herdr": endpoint,
+            }
+        )
+        self.app = bool(record and record.get("host"))
+
+    def send_text(self, text):
+        return self.host.send_text(self.terminal, text)
+
+    def send_keys(self, *keys):
+        return self.host.send_keys(self.terminal, keys)
+
+    def close(self, pane_id):
+        terminal = self.terminal if self.app else replace(self.terminal, pane=pane_id)
+        return self.host.close(terminal)
+
+    def read_screen(self, *, ansi=False, visible=False):
+        return self.host.read_screen(self.terminal, lines=TAIL_LINES, ansi=ansi, visible=visible)
 
     def herdr(self, *args, **kwargs):
         if self.endpoint:
@@ -280,6 +304,11 @@ class Pane:
     @property
     def read_command(self):
         """The Herdr read a user can paste, on this agent's own server."""
+        if self.app:
+            return (
+                f"HC_SOCKET={shlex.quote(self.terminal.endpoint)} "
+                f"hc read {shlex.quote(self.terminal.terminal_id)}"
+            )
         route = runtime.endpoint_args(self.endpoint)
         return " ".join(["herdr", *route, "agent", "read", self.agent_name])
 
@@ -292,23 +321,11 @@ class Pane:
         try:
             if source == "visible":
                 raise CaptainError("agent_not_idle")
-            output = self.herdr(
-                "agent", "read", self.agent_name, "--lines", str(TAIL_LINES), raw=True, timeout=10
-            )
+            output = self.read_screen()
         except CaptainError as exc:
             if not re.search(r"\bagent_not_idle\b", str(exc)):
                 raise
-            output = self.herdr(
-                "agent",
-                "read",
-                self.agent_name,
-                "--source",
-                "visible",
-                "--lines",
-                str(TAIL_LINES),
-                raw=True,
-                timeout=10,
-            )
+            output = self.read_screen(visible=True)
         lines = [line.strip() for line in output.splitlines() if keep_blank or line.strip()]
         if (
             not keep_status
@@ -380,17 +397,7 @@ class Pane:
 
     def _composer(self, provider=None):
         """Read the composer once, retaining styling for the suggestion verdict."""
-        output = self.herdr(
-            "agent",
-            "read",
-            self.agent_name,
-            "--lines",
-            str(TAIL_LINES),
-            "--format",
-            "ansi",
-            raw=True,
-            timeout=10,
-        )
+        output = self.read_screen(ansi=True)
         styled = output.splitlines()
         lines = [
             ANSI_SGR.sub("", line).strip()
@@ -472,18 +479,29 @@ class Pane:
 
     def agent_status(self):
         """Herdr's own view of the agent: idle, working, done, or blocked."""
-        agent = self.herdr("agent", "get", self.agent_name, timeout=5).get("agent", {})
-        return agent.get("agent_status")
+        state = self.host.terminal_state(self.terminal)
+        if self.app and not state.live:
+            raise CaptainError("Herdr app terminal is finished; cannot reattach.")
+        return state.status
 
     def pane_record(self, pane_id):
         """Herdr's record of a pane, readable before its agent is registered by name.
 
         `agent` is absent while no native agent runs in it."""
+        if self.app:
+            state = self.host.terminal_state(self.terminal)
+            return {
+                "pane_id": self.terminal.pane,
+                "terminal_id": self.terminal.terminal_id,
+                "workspace_id": self.terminal.space,
+                "tab_id": self.terminal.tab,
+                "agent_status": state.status,
+            }
         return self.herdr("pane", "get", pane_id, timeout=5).get("pane", {})
 
     def screen(self, pane_id=None):
         """The visible screen's non-blank lines, by pane ID when known."""
-        if not pane_id:
+        if not pane_id or self.app:
             return self.lines(keep_status=True, source="visible")
         output = self.herdr(
             "pane",
@@ -528,12 +546,7 @@ class Pane:
     def nudge(self, crew, text=None):
         """Ring an idle crew. A first ring may carry the mail body as a trusted prompt."""
         body = f"{text}\n{inbox_line(crew)}" if text else inbox_line(crew)
-        self.herdr(
-            "agent",
-            "prompt",
-            self.agent_name,
-            f" {body}" if body.startswith("-") else body,
-        )
+        self.send_text(f" {body}" if body.startswith("-") else body)
 
     def wait_for_crew(self, pane_id, provider, timeout=30):
         """Wait for the native CLI to hold a settled idle state, not just to be detected.
@@ -545,6 +558,14 @@ class Pane:
         deadline = time.monotonic() + timeout
         idle_polls = 0
         while time.monotonic() < deadline:
+            if self.app:
+                state = self.host.terminal_state(self.terminal)
+                ready = state.live and state.status == "idle" and not self.draft_pending(provider)
+                idle_polls = idle_polls + 1 if ready else 0
+                if idle_polls >= READY_POLLS:
+                    return "idle"
+                time.sleep(POLL_INTERVAL)
+                continue
             pane = self.herdr("pane", "get", pane_id, timeout=5).get("pane", {})
             if pane.get("agent") == provider:
                 status = pane.get("agent_status")
@@ -679,12 +700,10 @@ class Pane:
                         f"the picker with esc: {self.read_command}"
                     )
                 baseline = self.claude_session_count()
-                self.herdr("agent", "send-keys", self.agent_name, CLAUDE_PICKER_SESSION_KEY)
+                self.send_keys(CLAUDE_PICKER_SESSION_KEY)
                 self.claude_confirm(label, timeout)
                 return baseline
-            self.herdr(
-                "agent", "send-keys", self.agent_name, claude_picker_key(rows, label, focused)
-            )
+            self.send_keys(claude_picker_key(rows, label, focused))
             moved = self.claude_picker_moved(focused)
             if not moved:
                 raise CaptainError(
@@ -742,7 +761,7 @@ class Pane:
                 f"confirmed. Read the pane and press esc to go back: "
                 f"{self.read_command}"
             )
-        self.herdr("agent", "send-keys", self.agent_name, "enter")
+        self.send_keys("enter")
 
     def claude_picker_moved(self, off):
         """The picker's rows once its focus has left the `off` row, or none on timeout."""
@@ -793,7 +812,7 @@ class Pane:
                 f"Codex did not list {model} in its /model picker. Read the pane and close "
                 f"the picker with esc: {self.read_command}"
             )
-        self.herdr("agent", "send-keys", self.agent_name, digit)
+        self.send_keys(digit)
         # Choosing a model opens a reasoning-level list; Enter keeps the highlighted default.
         if self.await_(effort, timeout):
-            self.herdr("agent", "send-keys", self.agent_name, "enter")
+            self.send_keys("enter")

@@ -5,7 +5,7 @@ import sys
 from dataclasses import dataclass
 
 from ..coordination.crew import Crew
-from ..foundation import config, crew_server, runtime
+from ..foundation import config, crew_server, hosts, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
 from ..foundation.store import read_json
 from ..native.models import PROVIDERS, chosen_model
@@ -579,7 +579,21 @@ class Placement:
 
     def resolve(self, args, directory):
         """Resolve under crew.lock so placement and routing share the same roster."""
+        host, _ = hosts.restore(self.pane)
+        if not host.capabilities.splits and (
+            args.placement == "pane" or args.direction or args.split_pane
+        ):
+            raise CaptainError("Herdr app crew use tabs; splits are not supported yet.")
         agent, model, sources = launch_choices(args, directory)
+        if not host.capabilities.splits:
+            return Recruitment(
+                agent,
+                "tab",
+                Spot(),
+                model,
+                {**sources, "placement": "Herdr app tabs"},
+                workspace=self.pane["workspace_id"],
+            )
         placement, placement_source = crew_placement(args)
         if self.panel:
             server = crew_server.recruitable(directory)
