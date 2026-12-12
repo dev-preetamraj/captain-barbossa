@@ -116,9 +116,12 @@ Key facts:
   direct app/Core socket requests without auto-start. Require unique local app
   membership plus matching Core `herdr.space`/`herdr.tab` labels. Legacy records
   remain TUI; unknown endpoints never prove a writer dead. Panel/dashboard
-  strategies belong to `workspace/host_ui.py`, not foundation. App sessions resume
-  only in their saved local app space and reattach crew from saved records.
-  App sessions are not pruned. Managed captain checkouts remain TUI-only.
+  strategies belong to `workspace/host_ui.py`, not foundation. Resume in the saved
+  local app space reattaches crew from saved records. Resume from a local app
+  terminal can rebind a TUI session or a session from another app space when no
+  crew are live. Captain names any live crew that block the move and does not
+  reuse the old TUI crew server or panel. App sessions are not pruned. Managed
+  captain checkouts remain TUI-only.
 - With `[panel] enabled`, `foundation/crew_server.py` owns a short named headless
   Herdr server in the user's registry; crew tabs stay out of the default UI.
   `crew-server.json` records ownership; crew records persist `herdr` endpoints.

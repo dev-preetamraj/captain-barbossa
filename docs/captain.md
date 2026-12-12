@@ -32,10 +32,14 @@ Run the same `captain --agent pi` command inside an existing local app terminal.
 Captain detects the host from the terminal's own identity, not keyboard focus.
 App crew open in new tabs in the same space without selecting them.
 
-To resume an app session, run `captain --resume` to open the picker, pass a name
-or ID to `--resume`, or run `captain --session ID`. Relaunch from a terminal in
-the same local app space. Captain uses saved crew records to reattach crew
-without opening replacement tabs. If Captain cannot reattach a crew,
+To resume a session from a local app terminal, run `captain --resume` to open
+the picker, pass a name or ID to `--resume`, or run `captain --session ID`.
+A session saved in Herdr TUI or another app space can move if no crew are live.
+On a move, Captain rebinds the session to the current terminal without reusing
+the old TUI crew server or panel. If live crew block the move, Captain names them.
+
+When you resume in the saved app space, Captain uses saved records to reattach
+crew without opening replacement tabs. If Captain cannot reattach a crew,
 [`status`](crew.md#checking-crew-status) reports whether the terminal finished,
 the writer changed, the terminal moved, or Core is unreachable.
 
@@ -282,8 +286,9 @@ main checkout, run `captain --session ID recover` to read the saved state even a
 managed checkout disappears. Recovery reports the missing checkout instead of
 reading repo memory from main. If the launch failed before writing session metadata,
 use `worktree list` to inspect the registration. The nonblocking fleet wait checks
-fresh notifications. Ordinary terminal session use must match its project and Herdr
-workspace; dead-workspace dismissal has a separate recovery path.
+fresh notifications. Commands that act on live crew must match the session's
+project and Herdr workspace. Dismissal has a separate recovery path when the
+workspace is gone.
 
 ## Naming and resuming sessions
 
@@ -297,8 +302,8 @@ captain --resume "auth refactor"
 shared by multiple sessions is ambiguous; use the ID. Resume validates and starts in
 the saved checkout, including its settings, and refuses a missing or replaced one.
 Legacy sessions without a binding still use their recorded project root. Rename and
-resume do not combine with a subcommand. In the Herdr desktop app, resume from
-[the session's saved local space](#start-in-the-herdr-desktop-app).
+resume do not combine with a subcommand. A session with no live crew can move
+from Herdr TUI or another app space to a [local app terminal](#start-in-the-herdr-desktop-app).
 
 Start from the main checkout and pending-session resume lookup skip unreadable checkout records with a warning naming each path.
 Launch from a linked checkout refuses when an unreadable record could hide a reservation.

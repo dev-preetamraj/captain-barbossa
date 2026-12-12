@@ -19,6 +19,10 @@ All notable changes to Captain Barbossa. The format follows
   `--resume NAME_OR_ID`, or `--session ID`. Existing crew reattach from saved
   records. Crew whose terminals are confirmed gone can be dismissed. App session
   records remain exempt from pruning.
+- Move a saved Herdr TUI session or a session from another app space to the
+  current app terminal with the picker, `--resume NAME_OR_ID`, or `--session ID`.
+  Captain names any live crew that block the move and does not reuse the old TUI
+  crew server or panel.
 
 ## [0.63.0] - 2026-12-11
 

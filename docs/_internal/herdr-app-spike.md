@@ -33,7 +33,7 @@ recovery, and desktop rendering remain untested; this is not desktop support.
 | Captain feature and current owners | Desktop/Core equivalent | Gaps and disposition |
 | --- | --- | --- |
 | Caller discovery: `foundation/runtime.py`, `cli.py` | Core injects `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and configured `HC_SESSION` [P2]. Resolve terminal through app inventory to space/tab/pane. | A terminal is not a pane. Never use keyboard focus as caller identity. Reject wrong endpoints and ambiguous/non-model views. |
-| Ordinary launch and resume: `commands/launch.py`, `foundation/sessions.py` | Launch native captain in its existing app terminal; app tab rename and backend-aware session binding. | The picker, `--resume NAME_OR_ID` and `--session ID` resume app sessions in their saved local app space. TUI sessions remain bound to the TUI. |
+| Ordinary launch and resume: `commands/launch.py`, `foundation/sessions.py` | Launch native captain in its existing app terminal; app tab rename and backend-aware session binding. | From a local app terminal, the picker, `--resume NAME_OR_ID` and `--session ID` can resume a session saved in Herdr TUI or another app space when no crew are live. Captain names any live crew that block the move. |
 | Outside-host onboarding: `workspace/onboarding.py` | App space/tab creation could open a project terminal. | Current flow installs/attaches TUI. Detect desktop before offering nested TUI; defer desktop bootstrap. |
 | Crew tabs: `commands/agents.py`, `workspace/placement.py` | `tab.new {space,folder,argv,name,focus:false}` returns space/tab/terminal; Core background launch provides cwd/env independently [P1]. | App has no direct env argument. Use a safely quoted launcher or prove a Core-create/app-reveal flow. Resolve pane after tab creation. Test that focus stays put. |
 | Crew splits, moves, relayout: `workspace/placement.py`, `workspace/layout.py` | `pane.split {pane,direction,argv}`; app pane controls. | Split parser lacks explicit env, folder, ratio, and no-focus; resize uses pixels, not TUI cells. No demonstrated equivalent for Captain's complete move/reparent contract. Defer and reject unsupported requests. |
@@ -102,9 +102,9 @@ Keep dependency layers intact and avoid a giant translator for TUI command strin
 
 Persist backend, app endpoint, Core endpoint/session, machine, space/tab/pane and
 terminal binding separately. Add native-writer/incarnation evidence and endpoint
-restart/recovery handling; a terminal ID alone must not authorize cleanup. Legacy
-records remain TUI records. Cross-backend resume needs a deliberate migration
-policy, not reinterpretation of old workspace IDs.
+restart/recovery handling; a terminal ID alone must not authorize cleanup. Read
+legacy bindings as TUI bindings. On a move into the app, bind the captain to the
+verified caller instead of treating the old workspace IDs as app IDs.
 
 ## Isolated Core proof results
 
@@ -294,8 +294,7 @@ phase usable. Leave the user's shared Core running.
 
 Reject unsupported explicit panel/dashboard/split/managed-checkout requests with
 clear errors. Define app-specific defaults intentionally rather than silently
-ignoring configured behavior. Keep TUI behavior unchanged and reject TUI-to-app
-resume until a migration policy exists.
+ignoring configured behavior. Keep TUI launch behavior unchanged.
 
 Acceptance: caller identity survives focus switching; creation preserves focus;
 cwd/env/parent controls are correct; mail reaches only the intended crew; wrong
@@ -306,11 +305,16 @@ parity. Add focused tests to existing behavior files or new behavior-named files
 
 ### Phase 2: lifecycle and placement coverage
 
-Resume reattaches existing crew from saved terminal records. When Captain cannot
-reattach a crew, `status` names the reason: the terminal finished, the writer
-changed, the terminal moved, or Core is unreachable. For that crew, `dismiss`
-completes cleanup only when the reachable Core reports the terminal gone. An
-unreachable Core does not prove the terminal is gone. Pruning retains app sessions.
+Resume in the saved app space reattaches existing crew from saved terminal
+records. A move from Herdr TUI or another app space rebinds the captain to the
+calling terminal and does not reuse the old TUI crew server or panel. Captain
+refuses the move if any crew are live and names those crew in the error.
+
+When Captain cannot reattach a crew, `status` names the reason: the terminal
+finished, the writer changed, the terminal moved, or Core is unreachable. For
+that crew, `dismiss` completes cleanup only when the reachable Core reports the
+terminal gone. An unreachable Core does not prove the terminal is gone. Pruning
+retains app sessions.
 Managed captain checkouts remain unsupported in the app.
 
 Further work includes restart identity checks, remote-ID refusal, event gaps,
@@ -339,17 +343,15 @@ the repository gate. This internal spike alone changes no runtime behavior.
 
 ## Open questions for the user
 
-1. Is local app launch and same-space resume with crew tabs enough for the first
-   release, without panel, splits, managed checkouts or cross-backend resume?
+1. Is local app launch and resume with crew tabs enough for the first release,
+   without panel, splits or managed checkouts?
 2. Should app sessions default to tabs with no dashboard/panel, even when existing
    TUI-oriented settings enable them, or require an explicit app configuration?
 3. Which native providers must pass live phase-1 acceptance before release?
 4. On captain exit, should visible app crew tabs remain for unresolved work using
    the same conservative retention contract as TUI? What should settled tabs show?
-5. Should future resume migrate settled TUI sessions, or keep histories permanently
-   backend-bound and start a new app session linked to the old one?
-6. For the later mod, prefer an independent Captain sidebar block or a custom
+5. For the later mod, prefer an independent Captain sidebar block or a custom
    layout/sidebar integration? Should crew remain app tabs or become hidden Core
    terminals revealed on demand?
-7. Are remote machines and launch from an ordinary shell required soon, or can
+6. Are remote machines and launch from an ordinary shell required soon, or can
    they remain explicitly unsupported until local lifecycle correctness is proven?

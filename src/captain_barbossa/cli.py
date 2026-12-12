@@ -490,7 +490,7 @@ def resume_target(args):
     if app or saved.meta.get("host"):
         if app and saved.meta.get("captain_checkout"):
             raise CaptainError("Managed captain checkouts are not supported in the Herdr app.")
-        read_session(Path(row[0]), row[2], current_pane())
+        read_session(Path(row[0]), row[2], current_pane(), allow_app_move=app)
     os.chdir(str(checkout_identity.resolve(saved.meta)))
     args.session = row[2]
     return Path(row[0])

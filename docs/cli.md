@@ -44,8 +44,10 @@ Omitted terminal agent/model choices use `[captain]` settings. An empty agent se
 with a subcommand, `--session`, `--resume`, or `--rename`. See the
 [captain worktree guide](captain.md#start-a-captain-in-a-new-worktree).
 
-In the Herdr desktop app, use `--resume` or `--session ID` from a terminal in
-[the session's saved local app space](captain.md#start-in-the-herdr-desktop-app).
+From a [local Herdr app terminal](captain.md#start-in-the-herdr-desktop-app),
+use the `--resume` picker, `--resume NAME_OR_ID`, or `--session ID`. A session
+saved in Herdr TUI or another app space can move to the current terminal if no
+crew are live. The app refuses managed captain checkouts.
 
 ### Deterministic work
 

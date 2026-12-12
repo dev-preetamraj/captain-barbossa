@@ -24,7 +24,8 @@ Read the affected pane and `captain status` before retrying a blocked action. Th
 | App socket refuses the connection | Open the app. A leftover socket file is not evidence of a running window; Captain does not auto-start either server. |
 | Panel or dashboard is unavailable | This initial app integration has no app-native presentation yet. TUI settings are skipped with a launch notice; explicit requests fail. |
 | An app crew cannot reattach | Run `captain status` to see whether the terminal finished, the writer changed, the terminal moved, or Core is unreachable. Inspect the crew's recorded assignment before retrying. For a crew that cannot reattach, `dismiss` completes cleanup only if the reachable Core reports the terminal gone. If Core is unreachable, restore the connection before retrying. |
-| An app session is missing from the picker or fails to resume | Run `captain --resume` or `captain --session ID` from a terminal in the session's saved local app space. A different space or the TUI cannot resume the app session. |
+| A session is missing from the app picker or fails to move into the app | From a local app terminal, run `captain --resume NAME_OR_ID` or `captain --session ID` to see why Captain refuses. A session from Herdr TUI or another app space can move only when no crew are live. Captain names the live crew in the error. |
+| An app session fails to resume from Herdr TUI | Resume from a local app terminal instead. Herdr TUI cannot resume a session saved in the app. |
 | Managed captain checkout launch fails | Use Herdr TUI for managed captain checkouts. The desktop app does not support them. |
 
 ## Side panel
