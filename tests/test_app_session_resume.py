@@ -130,22 +130,75 @@ class AppSessionResumeTests(GitProjectCase):
         self.assertFalse(crew_server.panel_launch(moved.directory))
         self.assertEqual(crew_server.record(moved.directory), owned)
 
-    def test_app_session_can_move_to_another_space(self):
+    def test_exited_captain_with_live_app_shell_can_move_to_another_space(self):
         pane = self.other_space()
-        store.write_json(self.current.directory / "captain.json", {"host": self.pane["host"]})
+        store.write_json(
+            self.current.directory / "captain.json", {"host": self.pane["host"], "pid": 12345}
+        )
         args, _, start = self.stub_native_launch()
-        with patch.object(launch.hosts.HerdrApp, "terminal_state", autospec=True) as old_state:
+        with (
+            patch.object(launch.hosts.HerdrApp, "terminal_state", autospec=True) as old_state,
+            patch.object(launch.os, "kill") as probe,
+        ):
             old_state.return_value = TerminalState(True)
             with self.assertRaisesRegex(CaptainError, "still has a live agent"):
                 launch.launch(args, pane, self.project)
             start.assert_not_called()
-            old_state.return_value = TerminalState(False)
+            probe.side_effect = ProcessLookupError
             launch.launch(args, pane, self.project)
         start.assert_called_once()
+        self.assertEqual(probe.call_count, 3)  # Recheck before publishing the new binding.
+        probe.assert_called_with(12345, 0)
         self.assertEqual(old_state.call_args.args[1].space, self.pane["workspace_id"])
         self.assertEqual(
             sessions.read_session(self.project, args.session, pane).meta["host"], pane["host"]
         )
+        self.assertEqual(
+            crew_server.launch_record(self.current.directory)["pid"], launch.os.getpid()
+        )
+
+    def test_live_app_shell_without_captain_process_evidence_refuses_move(self):
+        args, prepare, start = self.stub_native_launch()
+        for pid in (None, True, 0, -1, "12345"):
+            with (
+                self.subTest(pid=pid),
+                patch.object(
+                    launch.hosts.HerdrApp, "terminal_state", return_value=TerminalState(True)
+                ),
+                patch.object(launch.os, "kill") as probe,
+            ):
+                store.write_json(
+                    self.current.directory / "captain.json",
+                    {"host": self.pane["host"], "pid": pid},
+                )
+                with self.assertRaisesRegex(CaptainError, "liveness is unknown"):
+                    launch.launch(args, self.other_space(), self.project)
+                probe.assert_not_called()
+        prepare.assert_not_called()
+        start.assert_not_called()
+
+    def test_unknown_captain_process_state_refuses_move(self):
+        store.write_json(
+            self.current.directory / "captain.json", {"host": self.pane["host"], "pid": 12345}
+        )
+        args, prepare, start = self.stub_native_launch()
+        with (
+            patch.object(launch.hosts.HerdrApp, "terminal_state", return_value=TerminalState(True)),
+            patch.object(launch.os, "kill", side_effect=PermissionError),
+            self.assertRaisesRegex(CaptainError, "liveness is unknown"),
+        ):
+            launch.launch(args, self.other_space(), self.project)
+        prepare.assert_not_called()
+        start.assert_not_called()
+
+    def test_finished_app_terminal_can_move_without_captain_pid(self):
+        store.write_json(self.current.directory / "captain.json", {"host": self.pane["host"]})
+        args, _, start = self.stub_native_launch()
+        with patch.object(
+            launch.hosts.HerdrApp, "terminal_state", return_value=TerminalState(False)
+        ):
+            launch.launch(args, self.other_space(), self.project)
+        start.assert_called_once()
 
     def test_moves_with_live_crew_refuse_before_chdir_or_launch_and_name_them(self):
         pane = self.other_space()

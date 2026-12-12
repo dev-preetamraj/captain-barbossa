@@ -61,7 +61,6 @@ class Presentation:
     dashboard: Callable | None = None
     dashboard_runner: Callable | None = None
     owned_crew_server: bool = False
-    close_panel: Callable | None = None
 
 
 IMPLEMENTATIONS = {

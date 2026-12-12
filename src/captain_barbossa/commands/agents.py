@@ -908,7 +908,7 @@ def owner_command(crew, kind, data=None, timeout=0.0, settled=None):
 
 
 def open_pane(pane, current, board, rec, cwd, label, environment):
-    """Create the crew's Herdr pane or tab in its resolved spot: (response, pane, tab)."""
+    """Create the crew terminal and return its identity and optional saved host binding."""
     spot, tab_id = rec.spot, rec.spot.tab
     host, parent = hosts.restore(
         pane
@@ -925,12 +925,9 @@ def open_pane(pane, current, board, rec, cwd, label, environment):
             parent,
             argv=["/bin/sh"] if pane.get("host") else [],
             cwd=cwd,
-            env=dict(value.split("=", 1) for value in environment[1::2]),
+            env=environment,
             name=label,
         )
-        created = {"root_pane": {"terminal_id": terminal.terminal_id}}
-        if pane.get("host"):
-            created["root_pane"]["host"] = hosts.binding(host, terminal)
         new_pane, tab_id = terminal.pane, terminal.tab
     else:
         try:
@@ -939,7 +936,7 @@ def open_pane(pane, current, board, rec, cwd, label, environment):
                 pane=spot.pane,
                 direction="right" if spot.direction == "vertical" else "down",
                 cwd=cwd,
-                env=dict(value.split("=", 1) for value in environment[1::2]),
+                env=environment,
             )
         except CaptainError as exc:
             raise CaptainError(
@@ -947,11 +944,6 @@ def open_pane(pane, current, board, rec, cwd, label, environment):
                 "Ask the user which pane to split again."
             ) from exc
         new_pane, tab_id = terminal.pane, terminal.tab
-        created = {
-            "pane": {"pane_id": new_pane, "tab_id": tab_id, "terminal_id": terminal.terminal_id}
-        }
-        if pane.get("host"):
-            created["pane"]["host"] = hosts.binding(host, terminal)
         if host.capabilities.relayout and board and tab_id == pane["tab_id"]:
             try:
                 renest_dashboard(board, pane)
@@ -966,7 +958,7 @@ def open_pane(pane, current, board, rec, cwd, label, environment):
         raise CaptainError(
             "Herdr created a layout but returned no pane ID. Inspect the workspace before retrying."
         )
-    return created, new_pane, tab_id
+    return terminal, hosts.binding(host, terminal) if pane.get("host") else None
 
 
 def create_crew(args, pane, project):
@@ -991,6 +983,11 @@ def create_crew(args, pane, project):
             raise CaptainError("[background-flags] --background takes no --verify.")
     current = session(project, pane, args.session)
     managed = is_durable(current.directory, project)
+    if not managed and pane.get("host"):
+        raise CaptainError(
+            "[legacy-session] Legacy sessions cannot recruit Herdr app crew. "
+            "Start a new captain session."
+        )
     if paneless and not managed:
         raise CaptainError(
             "[legacy-session] This session lives in temporary storage from an older captain, "
@@ -1104,38 +1101,25 @@ def create_crew(args, pane, project):
             )
             write_json(current.meta_path, meta)
             launcher = current.directory / f"crew-{name}.sh"
-            environment = [
-                "--env",
-                "CAPTAIN_ROLE=crew",
-                "--env",
-                f"CAPTAIN_CREW={name}",
-                "--env",
-                f"CAPTAIN_INCARNATION={incarnation}",
-                "--env",
-                f"CAPTAIN_ASSIGNMENT={assignment['id']}",
-                "--env",
-                f"CAPTAIN_SESSION={meta['id']}",
-                "--env",
-                f"CAPTAIN_PROJECT={project.resolve()}",
-                "--env",
-                f"CAPTAIN_STATE_ROOT={state_root()}",
-                "--env",
-                f"CAPTAIN_TEMP_ROOT={temp_root()}",
-                "--env",
-                f"CAPTAIN_CREW_LAUNCHER={launcher}",
-            ]
+            environment = {
+                "CAPTAIN_ROLE": "crew",
+                "CAPTAIN_CREW": name,
+                "CAPTAIN_INCARNATION": incarnation,
+                "CAPTAIN_ASSIGNMENT": assignment["id"],
+                "CAPTAIN_SESSION": meta["id"],
+                "CAPTAIN_PROJECT": str(project.resolve()),
+                "CAPTAIN_STATE_ROOT": str(state_root()),
+                "CAPTAIN_TEMP_ROOT": str(temp_root()),
+                "CAPTAIN_CREW_LAUNCHER": str(launcher),
+                "CAPTAIN_WORKTREE_ID": crew.record.get("worktree_id", ""),
+            }
             execution_root = execution.root(current, crew.record)
-            if crew.record.get("worktree_id"):
-                environment.extend(["--env", f"CAPTAIN_WORKTREE_ID={crew.record['worktree_id']}"])
-            else:
-                environment.extend(["--env", "CAPTAIN_WORKTREE_ID="])
             history = (
                 native_history.prepare(crew, incarnation=incarnation, project=project)
                 if managed
                 else {"argv": [], "env": {}}
             )
-            for key, value in history["env"].items():
-                environment.extend(["--env", f"{key}={value}"])
+            environment.update(history["env"])
             instruction_text = instructions.agent_instructions(
                 current.directory,
                 f"crew member {display_name}",
@@ -1149,7 +1133,7 @@ def create_crew(args, pane, project):
             private_dir(events.parent)
             events.write_text("", encoding="utf-8")
             events.chmod(0o600)
-            overrides = dict(value.split("=", 1) for value in environment[1::2])
+            overrides = environment.copy()
             overrides.pop("CAPTAIN_CREW_LAUNCHER", None)
             if owner_native:
                 base = launch_protocol(
@@ -1273,17 +1257,11 @@ def create_crew(args, pane, project):
         if model:
             add_memory(current.graph, crew_agent, "model", model)
         try:
-            created, new_pane, tab_id = open_pane(
+            terminal, binding = open_pane(
                 pane, current, board, rec, execution_root, display_name, environment
             )
-            record.update(
-                pane=new_pane,
-                tab=tab_id,
-                terminal_id=created.get("root_pane" if placement == "tab" else "pane", {}).get(
-                    "terminal_id"
-                ),
-            )
-            binding = created.get("root_pane" if placement == "tab" else "pane", {}).get("host")
+            new_pane, tab_id = terminal.pane, terminal.tab
+            record.update(pane=new_pane, tab=tab_id, terminal_id=terminal.terminal_id)
             if binding:
                 record["host"] = binding
             write_json(current.meta_path, meta)

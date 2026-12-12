@@ -110,6 +110,17 @@ def _check_captain_stopped(directory, meta):
             if host.terminal_absent(terminal):
                 return
             raise CaptainError(unknown) from None
+        if live:
+            # Core tracks the shell, not the captain exec'd by this launcher.
+            pid = captain.get("pid")
+            if type(pid) is not int or pid <= 0:
+                raise CaptainError(unknown)
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                live = False
+            except OSError:
+                raise CaptainError(unknown) from None
     else:
         terminal_id = captain.get("terminal_id")
         agents = live_agents()
@@ -544,7 +555,7 @@ def _launch(args, pane, project, *, lease_fd=None):
                 "terminal_id": pane.get("terminal_id"),
                 "dashboard": board,
                 "generation": generation,
-                **({"host": app_host} if app_host else {}),
+                **({"host": app_host, "pid": os.getpid()} if app_host else {}),
                 **(panel or kept),
             },
             app_pane=pane if app_host and args.session else None,
@@ -559,16 +570,9 @@ def _launch(args, pane, project, *, lease_fd=None):
             # Only now: a failed start must leave the old panel to its kept crew.
             if presentation.owned_crew_server:
                 crew_server.close_panel(previous)
-            elif previous.get("panel") and presentation.close_panel is not None:
-                presentation.close_panel(previous)
     except BaseException as error:
         if presentation.owned_crew_server:
             _roll_back_panel(current, panel, claimed, error)
-        elif panel and presentation.close_panel is not None:
-            try:
-                presentation.close_panel(panel)
-            except HERDR_ERRORS as cleanup:
-                error.add_note(f"Side panel rollback incomplete: {cleanup}")
         if panel and previous:
             # The old panel stays open, so its record must stay where exit cleanup reads it.
             with contextlib.suppress(OSError):

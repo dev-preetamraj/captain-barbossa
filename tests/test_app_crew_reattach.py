@@ -1,13 +1,18 @@
 """Saved app crew retain their exact writer and explain failed reattachment."""
 
+import contextlib
+import io
 import json
+import os
 from unittest.mock import patch
 
-from captain_barbossa import lifetime
+from captain_barbossa import cli, lifetime
+from captain_barbossa.commands import agents, launch
 from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import hosts, sessions, store
 from captain_barbossa.foundation.herdr_app import HerdrApp, TerminalAbsent
 from captain_barbossa.foundation.runtime import CaptainError
+from captain_barbossa.native.pane import Pane
 from tests.home_isolation import SessionCase
 
 
@@ -93,6 +98,107 @@ class AppCrewReattachTests(SessionCase):
         with patch.object(lifetime, "check", return_value=lifetime.Verdict(True, "stopped")):
             verdict = lifetime.close(self.current, ref)
         return verdict, lifetime.read(self.current, ref)["close_state"]
+
+    def test_legacy_resume_refuses_app_recruit_before_opening_terminal(self):
+        self.enterContext(patch.dict(os.environ, CAPTAIN_TEMP_ROOT=str(self.root / "legacy=tmp")))
+        with patch.object(sessions, "state_storage", return_value=store.storage(self.project)):
+            legacy = sessions.session(self.project, self.pane, create=True)
+        self.assertFalse(sessions.is_durable(legacy.directory, self.project))
+        pane = {
+            "workspace_id": "space",
+            "tab_id": "tab",
+            "pane_id": "pane",
+            "terminal_id": "t2",
+            "host": hosts.binding(self.host, self.terminal),
+        }
+        args = cli.parser().parse_args(["--agent", "pi", "--session", legacy.meta["id"]])
+        with (
+            patch.object(launch.sys.stdin, "isatty", return_value=True),
+            patch.object(launch, "check_for_update"),
+            patch.object(launch, "prune_sessions"),
+            patch.object(launch, "close_panes_on_exit"),
+            patch.object(launch, "executable", return_value="/bin/pi"),
+            patch.object(launch, "prepare_launch", return_value=([], {})),
+            patch.object(launch.os, "execvpe"),
+            patch.object(launch, "live_agents", return_value=(set(), set())),
+        ):
+            launch.launch(args, pane, self.project)
+        resumed = sessions.read_session(self.project, legacy.meta["id"], pane)
+        self.assertEqual(resumed.directory, legacy.directory)
+        self.assertEqual(resumed.meta["host"], pane["host"])
+        args = cli.parser().parse_args(
+            [
+                "--session",
+                legacy.meta["id"],
+                "crew",
+                "Jack",
+                "--agent",
+                "claude",
+                "--task",
+                "standby",
+                "--checkout",
+                "shared",
+                "--placement",
+                "tab",
+            ]
+        )
+        with (
+            patch.object(self.host, "open_terminal") as opened,
+            patch.object(agents, "open_pane") as open_pane,
+            self.assertRaisesRegex(
+                CaptainError,
+                "Legacy sessions cannot recruit Herdr app crew. Start a new captain session.",
+            ),
+        ):
+            agents.create_crew(args, pane, self.project)
+        opened.assert_not_called()
+        open_pane.assert_not_called()
+        self.assertEqual(store.read_json(resumed.meta_path)["crew"], {})
+
+    def test_app_recruit_preserves_environment_and_excludes_launcher_from_native(self):
+        self.enterContext(patch.dict(os.environ, CAPTAIN_TEMP_ROOT=str(self.root / "legacy=tmp")))
+        pane = {
+            "workspace_id": "space",
+            "tab_id": "tab",
+            "pane_id": "pane",
+            "terminal_id": "t2",
+            "host": hosts.binding(self.host, self.terminal),
+        }
+        current = sessions.session(self.project, pane, create=True)
+        args = cli.parser().parse_args(
+            [
+                "--session",
+                current.meta["id"],
+                "crew",
+                "Jack",
+                "--agent",
+                "claude",
+                "--task",
+                "standby",
+                "--checkout",
+                "shared",
+                "--placement",
+                "tab",
+            ]
+        )
+        with (
+            patch.object(agents, "executable", return_value="/bin/claude"),
+            patch.object(self.host, "open_terminal", return_value=self.terminal) as opened,
+            patch.object(Pane, "wait_for_crew"),
+            patch.object(agents.protocol, "ring"),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            agents.create_crew(args, pane, self.project)
+        record = store.read_json(current.meta_path)["crew"]["jack"]
+        saved = lifetime.read(current, record["lifetime_id"])
+        environment = opened.call_args.kwargs["env"]
+        self.assertEqual(environment["CAPTAIN_WORKTREE_ID"], "")
+        self.assertEqual(environment["CAPTAIN_TEMP_ROOT"], str(self.root / "legacy=tmp"))
+        self.assertIn("CAPTAIN_CREW_LAUNCHER", environment)
+        self.assertNotIn("CAPTAIN_CREW_LAUNCHER", saved["env"])
+        self.assertEqual(saved["env"]["CAPTAIN_WORKTREE_ID"], "")
+        self.assertEqual(saved["env"]["CAPTAIN_TEMP_ROOT"], environment["CAPTAIN_TEMP_ROOT"])
+        self.assertEqual(record["host"], hosts.binding(self.host, self.terminal))
 
     def test_saved_live_writer_is_reused_without_launch(self):
         self.assertEqual(self.crew.current_state().state, "working")

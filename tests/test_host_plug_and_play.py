@@ -11,7 +11,6 @@ from captain_barbossa import cli
 from captain_barbossa.commands import agents, launch
 from captain_barbossa.foundation import hosts
 from captain_barbossa.foundation.host import Capabilities, TerminalIdentity
-from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.foundation.sessions import Session
 from captain_barbossa.workspace import host_ui
 from captain_barbossa.workspace.placement import Placement
@@ -70,11 +69,12 @@ class HostPlugAndPlayTests(unittest.TestCase):
             return_value=("pi", None, {}),
         ):
             recruitment = Placement(self.pane, self.current).resolve(args, self.root)
-        created, pane, tab = agents.open_pane(
-            self.pane, self.current, None, recruitment, self.root, "Will", ["--env", "A=b=c"]
+        terminal, binding = agents.open_pane(
+            self.pane, self.current, None, recruitment, self.root, "Will", {"A": "b=c"}
         )
-        self.assertEqual((pane, tab), ("child", "tab"))
-        self.assertEqual(created["pane"]["host"]["terminal_id"], "child-terminal")
+        self.assertEqual((terminal.pane, terminal.tab), ("child", "tab"))
+        self.assertEqual(binding["terminal_id"], "child-terminal")
+        self.assertEqual(hosts.restore({"host": binding})[1], terminal)
         self.assertEqual(
             ThirdHost.splits,
             [
@@ -129,17 +129,6 @@ class HostPlugAndPlayTests(unittest.TestCase):
         self.server.assert_not_called()
         self.herdr.assert_not_called()
         self.assertEqual(self.publish.call_args.args[1]["panel"], "panel")
-
-    def test_non_tui_panel_rollback_uses_registered_cleanup(self):
-        panel = mock.Mock(return_value={"panel": "panel", "panel_terminal_id": "panel-t"})
-        close = mock.Mock()
-        args = self.prepare_launch(host_ui.Presentation(panel=panel, close_panel=close))
-        self.publish.side_effect = CaptainError("publish failed")
-        with self.assertRaisesRegex(CaptainError, "publish failed"):
-            launch._launch(args, self.pane, self.root)
-        close.assert_called_once_with(panel.return_value)
-        self.server.assert_not_called()
-        self.herdr.assert_not_called()
 
     def test_non_tui_dashboard_starts_through_launch(self):
         dashboard = mock.Mock(return_value="dashboard")
