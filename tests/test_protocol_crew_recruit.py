@@ -14,7 +14,9 @@ from captain_barbossa import cli, lifetime
 from captain_barbossa.commands import agents
 from captain_barbossa.coordination import protocol, protocol_owner
 from captain_barbossa.coordination.crew import Crew
-from captain_barbossa.foundation import config, processes, runtime, sessions, store
+from captain_barbossa.foundation import config, hosts, processes, runtime, sessions, store
+from captain_barbossa.foundation.herdr_app import HerdrApp
+from captain_barbossa.foundation.host import TerminalIdentity
 from captain_barbossa.native.pane import Pane
 from captain_barbossa.transport import protocol_state
 
@@ -55,10 +57,16 @@ class ProtocolCrewRecruitTests(SessionCase):
                 "a.txt",
                 "--allow",
                 "edit",
-                "--placement",
-                "pane",
-                "--split-pane",
-                "w1:p1",
+                *(
+                    []
+                    if self.pane.get("host")
+                    else [
+                        "--placement",
+                        "pane",
+                        "--split-pane",
+                        "w1:p1",
+                    ]
+                ),
             ]
         )
 
@@ -238,6 +246,29 @@ class ProtocolCrewRecruitTests(SessionCase):
         self.assertIn(launch["native_id"], json.dumps(history))
         self.assertEqual(launch["options"]["permission_mode"], "auto")
         self.assertIn("PreToolUse", launch["options"]["settings"]["hooks"])
+
+    def test_app_pi_keeps_protocol_mail_and_managed_writer_without_tui_calls(self):
+        parent = TerminalIdentity("herdr-app", "/core.sock", "t1", "w1", "w1:t1", "w1:p1")
+        child = TerminalIdentity("herdr-app", "/core.sock", "t2", "w1", "w1:t2", "w1:p2")
+        self.pane["host"] = hosts.binding(HerdrApp("/app.sock"), parent)
+        self.meta["host"] = self.pane["host"]
+        store.write_json(self.directory / "session.json", self.meta)
+        with (
+            patch("captain_barbossa.native.models.resolve_model", return_value="openai/gpt-test"),
+            patch.object(HerdrApp, "open_terminal", return_value=child),
+            patch.object(HerdrApp, "send_text") as sent,
+        ):
+            crew = self.recruit("pi")
+        self.assertEqual(self.calls, [])
+        sent.assert_called_once_with(child, '/bin/sh "$CAPTAIN_CREW_LAUNCHER"')
+        self.assertEqual(crew.record["host"]["terminal_id"], "t2")
+        self.assertTrue(protocol_state.read_launch(crew.protocol_base)["pane_native"])
+        [command] = protocol_state.paths(crew.protocol_base)["commands"].glob("*.json")
+        self.assertEqual(store.read_json(command)["kind"], "submit")
+        self.assertEqual(
+            lifetime.read(crew.session, crew.record["lifetime_id"])["pane"]["host"],
+            crew.record["host"],
+        )
 
     def test_pi_uses_pane_writer_and_socket_owner(self):
         with patch("captain_barbossa.native.models.resolve_model", return_value="openai/gpt-test"):

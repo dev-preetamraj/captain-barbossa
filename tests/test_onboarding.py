@@ -16,7 +16,8 @@ from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.workspace import onboarding
 
 CREATED = {"root_pane": {"pane_id": "wZ:p1"}}
-OUTSIDE = {key: "" for key in ("HERDR_WORKSPACE_ID", "HERDR_TAB_ID", "HERDR_PANE_ID")}
+TUI_ENV = ("HERDR_WORKSPACE_ID", "HERDR_TAB_ID", "HERDR_PANE_ID")
+OUTSIDE = dict.fromkeys((*TUI_ENV, "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"), "")
 
 
 class Recorder:
@@ -256,7 +257,7 @@ class OnboardingTests(unittest.TestCase):
 
     def test_inside_a_workspace_bootstrap_does_nothing(self):
         confirm = self.answer(True)
-        pane = dict.fromkeys(OUTSIDE, "w1")
+        pane = dict.fromkeys(TUI_ENV, "w1")
         with patch.dict(os.environ, pane):
             with patch.object(onboarding.shutil, "which", lambda name: f"/bin/{name}"):
                 onboarding.bootstrap(self.args())

@@ -96,7 +96,7 @@ class Crew:
 
     @property
     def pane(self):
-        return Pane(self.record["agent"], self.record.get("herdr"))
+        return Pane(self.record["agent"], self.record.get("herdr"), record=self.record)
 
     def current_state(self):
         """Read current evidence, independent of the wait consumer's event cursor."""
@@ -125,7 +125,9 @@ class Crew:
             pane_status = self.pane.agent_status()
             if pane_status is None:
                 reasons.append("pane missing or agent no longer registered")
-        except HERDR_ERRORS:
+        except HERDR_ERRORS as exc:
+            if (self.record.get("host") or {}).get("host") == "herdr-app":
+                return CrewState("unknown", "pane", f"cannot reattach app crew: {exc}")
             reasons.append("pane unreadable")
         try:
             batch, _ = read_events(self.events, 0, incarnation=incarnation)

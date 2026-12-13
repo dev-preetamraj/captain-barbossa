@@ -1,0 +1,9 @@
+[
+  [
+    "      if (!k.parent || k.state !== \"live\") continue;\n      if (!families.has(k.parent)) families.set(k.parent, []);\n      families.get(k.parent).push(k);",
+    "      const captain = !k.address.includes(\"/\") && k.labels?.[\"captain.parent\"];\n      const parent = k.parent || (captain !== k.address && listed.has(captain) ? captain : null);\n      if (!parent || k.state !== \"live\") continue;\n      if (!families.has(parent)) families.set(parent, []);\n      families.get(parent).push(k);"
+  ],
+  ["import { div, image, svg } from \"gpui-kit\";", "import { div, image, svg } from \"gpui-kit\";\nimport { Huddle } from \"./huddle.js\";"],
+  ["    this.persist = persist;", "    this.persist = persist;\n    this.huddle = new Huddle(cx);"],
+  ["        const kids = helpers.get(a.address);", "        const card = this.huddle.card(t, a, all, titles.get(a.address), now - this.changed[a.address].at);\n        if (card) return [card];\n        const kids = helpers.get(a.address);"]
+]

@@ -58,6 +58,8 @@ shutdown_timeout = 5.0
 [panel]
 # Open the side panel to the right of the native captain at launch.
 enabled = false
+# Refill requested empty-state notes with a cheap model turn (12 notes per batch).
+generated_notes = true
 # Share of the split the native captain keeps, so the panel gets the remainder.
 ratio = 0.7
 # Seconds between panel refreshes and viewer restoration.

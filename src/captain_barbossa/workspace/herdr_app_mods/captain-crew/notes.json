@@ -1,0 +1,242 @@
+[
+  {
+    "kind": "concept",
+    "topic": "YAGNI",
+    "title": "Skip the option nobody needs",
+    "body": "Ship one export format. Add a second when a user needs data the first can't deliver."
+  },
+  {
+    "kind": "concept",
+    "topic": "Regression testing",
+    "title": "Make the bug fail twice",
+    "body": "Reproduce the bug by hand, then in a test. Check that the test passes after the fix."
+  },
+  {
+    "kind": "concept",
+    "topic": "Hyrum's law",
+    "title": "Callers may rely on sort order",
+    "body": "Check how callers use the response before changing its order, even if the docs omit it."
+  },
+  {
+    "kind": "tip",
+    "topic": "Background review",
+    "title": "Keep your terminal free",
+    "body": "Ask for a background review. Open the report in Captain when the review finishes."
+  },
+  {
+    "kind": "concept",
+    "topic": "Chesterton's fence",
+    "title": "Find out why the guard exists",
+    "body": "Read the commit and its tests before removing a check. Find the case it protects."
+  },
+  {
+    "kind": "concept",
+    "topic": "DRY",
+    "title": "Put each rule in one place",
+    "body": "If two forms enforce the same limit, have both read the limit from one definition."
+  },
+  {
+    "kind": "concept",
+    "topic": "Idempotency",
+    "title": "Make retries safe",
+    "body": "Give a write a request ID. Reuse the ID on retry so one request creates one record."
+  },
+  {
+    "kind": "tip",
+    "topic": "File ownership",
+    "title": "Give writers separate files",
+    "body": "Name the files each crew can edit. Writers in one checkout need separate files."
+  },
+  {
+    "kind": "concept",
+    "topic": "Boundary testing",
+    "title": "Test both sides of the limit",
+    "body": "If an input allows 10 items, test 9, 10 and 11. Give each case an expected result."
+  },
+  {
+    "kind": "concept",
+    "topic": "Least privilege",
+    "title": "Start with read access",
+    "body": "Give a reporting job read access. Grant writes only to the tables the job updates."
+  },
+  {
+    "kind": "concept",
+    "topic": "Information hiding",
+    "title": "Keep storage details private",
+    "body": "Return the fields callers need. Keep column names and row types in the storage code."
+  },
+  {
+    "kind": "tip",
+    "topic": "Completion checks",
+    "title": "Attach a test receipt",
+    "body": "Use --allow test and --verify test on a crew task. Read the receipt with the report."
+  },
+  {
+    "kind": "concept",
+    "topic": "Dependency injection",
+    "title": "Pass in the clock",
+    "body": "Give expiry code a clock. Advance a fake clock in tests instead of waiting."
+  },
+  {
+    "kind": "concept",
+    "topic": "Git bisect",
+    "title": "Find the first bad commit",
+    "body": "Pick a passing commit and a failing one. Run the same check at each bisect step."
+  },
+  {
+    "kind": "concept",
+    "topic": "Reversible migrations",
+    "title": "Keep the old column for now",
+    "body": "Keep writing to both columns until you no longer need to roll back to the old code."
+  },
+  {
+    "kind": "tip",
+    "topic": "Skill profiles",
+    "title": "Read a profile before using it",
+    "body": "Run captain profile show writing to see the rules that the worker would receive."
+  },
+  {
+    "kind": "concept",
+    "topic": "Property testing",
+    "title": "Test what should never change",
+    "body": "Generate varied lists. Sorting a list should preserve the count of each value."
+  },
+  {
+    "kind": "concept",
+    "topic": "Structured logging",
+    "title": "Log a request ID",
+    "body": "Include the same request ID in each log entry so you can trace a failed request."
+  },
+  {
+    "kind": "concept",
+    "topic": "Tail latency",
+    "title": "Measure slow requests too",
+    "body": "Track the 99th percentile alongside the median. A median can hide long waits."
+  },
+  {
+    "kind": "tip",
+    "topic": "Isolated results",
+    "title": "Preview changes before applying",
+    "body": "Run captain result show with the result ID. Applying a result leaves edits unstaged."
+  },
+  {
+    "kind": "concept",
+    "topic": "Timeout budgets",
+    "title": "Share one request deadline",
+    "body": "Give each downstream call only the time left before the original request expires."
+  },
+  {
+    "kind": "concept",
+    "topic": "Exponential backoff",
+    "title": "Space out retries",
+    "body": "Double the retry delay up to a cap. Vary each wait so clients don't retry together."
+  },
+  {
+    "kind": "concept",
+    "topic": "Backpressure",
+    "title": "Bound the queue",
+    "body": "Set a queue limit. When the queue fills, pause producers until there's room."
+  },
+  {
+    "kind": "tip",
+    "topic": "Session recovery",
+    "title": "Read state without polling",
+    "body": "Run captain recover to see saved reports and questions without acknowledging crew."
+  },
+  {
+    "kind": "concept",
+    "topic": "Deterministic tests",
+    "title": "Record the failing seed",
+    "body": "Print the random seed when a test fails. Reuse the seed to try the same inputs."
+  },
+  {
+    "kind": "concept",
+    "topic": "Batched queries",
+    "title": "Count queries as lists grow",
+    "body": "Check whether each row triggers a query. Fetch related rows together if it does."
+  },
+  {
+    "kind": "concept",
+    "topic": "Small commits",
+    "title": "Separate the rename from the fix",
+    "body": "Commit the rename first. Put the fix in its own commit so each diff has one purpose."
+  },
+  {
+    "kind": "tip",
+    "topic": "Repo memory",
+    "title": "Save the reason with the rule",
+    "body": "Use repo memory for a team decision. Add the rationale with --because."
+  },
+  {
+    "kind": "concept",
+    "topic": "Canary releases",
+    "title": "Roll out to a small group first",
+    "body": "Compare error rates with the old version before sending more traffic to the new one."
+  },
+  {
+    "kind": "concept",
+    "topic": "Feature flag cleanup",
+    "title": "Set a date to remove the flag",
+    "body": "Name an owner and a cleanup date. Remove the flag once every user gets the new behavior."
+  },
+  {
+    "kind": "concept",
+    "topic": "Integration testing",
+    "title": "Test the real database query",
+    "body": "Run a test against the database engine you ship. A mock won't catch invalid SQL."
+  },
+  {
+    "kind": "tip",
+    "topic": "Declared tasks",
+    "title": "Run tests without recruiting",
+    "body": "If the Makefile declares test, use captain do run test. The command needs no model."
+  },
+  {
+    "kind": "concept",
+    "topic": "Explicit defaults",
+    "title": "Tell missing from zero",
+    "body": "Apply a default only to missing input. Test zero if callers can pass it on purpose."
+  },
+  {
+    "kind": "concept",
+    "topic": "Atomic file writes",
+    "title": "Replace the file in one step",
+    "body": "Write to a temp file in the same directory. Rename it after the write completes."
+  },
+  {
+    "kind": "concept",
+    "topic": "Restore drills",
+    "title": "Test the restore, not the copy",
+    "body": "Restore a backup to a clean environment. Check that the app can read the data."
+  },
+  {
+    "kind": "tip",
+    "topic": "Diff preview",
+    "title": "Read one file's diff",
+    "body": "Select a file in Changes to read its diff. The preview does not stage the file."
+  },
+  {
+    "kind": "concept",
+    "topic": "Amdahl's law",
+    "title": "Time each step before tuning",
+    "body": "If parsing takes 5% of a run, removing parsing saves at most 5% of the original time."
+  },
+  {
+    "kind": "concept",
+    "topic": "Input validation",
+    "title": "Reject invalid input early",
+    "body": "Check required fields before writing. Name the invalid field in the error message."
+  },
+  {
+    "kind": "concept",
+    "topic": "Database constraints",
+    "title": "Enforce uniqueness in the database",
+    "body": "Use a unique constraint. Two concurrent writes can both pass a prior lookup."
+  },
+  {
+    "kind": "tip",
+    "topic": "Assignment status",
+    "title": "Idle is not finished",
+    "body": "Read the crew's completion report. An idle terminal does not mean the task is done."
+  }
+]

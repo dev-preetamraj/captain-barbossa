@@ -327,7 +327,7 @@ class CaptainCheckoutBindingTests(GitProjectCase):
         crew.record["pane"] = "crew-pane"
         with (
             patch.object(launch.Crew, "members", return_value=[crew]),
-            patch.object(launch, "dashboard_pane", return_value=None),
+            patch.object(launch.crew_server, "launch_record", return_value={}),
             patch.object(launch.protocol, "unlanded", return_value=["dirty"]) as unlanded,
             contextlib.redirect_stderr(io.StringIO()),
         ):

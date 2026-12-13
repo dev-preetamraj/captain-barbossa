@@ -130,6 +130,8 @@ class LimitTestCase(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"CAPTAIN_STATE_ROOT": str(self.root / "state")}))
+        self.enterContext(patch.object(usage.store, "_warned_temp_state_root", True))
         self.prices = self.root / "prices.json"
         self.prices.write_text(json.dumps(PRICES), encoding="utf-8")
         self.pin(prices_file=str(self.prices))
@@ -172,9 +174,105 @@ class UsageTests(LimitTestCase):
             self.assertIsNone(result["cost"])
             self.assertEqual(result["limit"], 1_000_000)
             refresh.assert_not_called()
-            self.assertFalse(absent.exists())
+            self.assertEqual({path.name for path in absent.iterdir()}, {"read-cache"})
+            self.assertEqual(
+                {path.name for path in (absent / "read-cache").iterdir()}, {"v1.sqlite3"}
+            )
             usage_for_events(self.events, cached_only=False)
             refresh.assert_called()
+
+    def test_claude_usage_does_not_decode_irrelevant_transcript_records(self):
+        _jsonl(
+            self.transcript,
+            [{"type": "user", "message": {"content": "tool result"}}] * 1000
+            + [_turn(input=7, output=3)],
+        )
+        with (
+            patch.object(usage, "_prices", return_value=PRICES),
+            patch.object(usage, "context_limit", return_value=1_000_000),
+            patch.object(usage.json, "loads", wraps=json.loads) as loads,
+        ):
+            result = usage._claude_usage(self.events, transcripts=[self.transcript])
+        self.assertEqual(result["tokens"], 10)
+        self.assertEqual(loads.call_count, 1)
+
+    def test_cached_usage_reads_only_appended_bytes_and_deduplicates_across_calls(self):
+        self.point_at_transcript()
+        _jsonl(self.transcript, [_turn(input=7, call="first")])
+        self.assertEqual(usage_for_events(self.events)["input"], 7)
+        with patch.object(usage, "_complete_records", side_effect=AssertionError("rescanned")):
+            self.assertEqual(usage_for_events(self.events)["input"], 7)
+        offset = self.transcript.stat().st_size
+        with self.transcript.open("a") as handle:
+            handle.write(json.dumps(_turn(input=7, call="first")) + "\n")
+            handle.write(json.dumps(_turn(input=5, call="second")) + "\n")
+        starts = []
+        complete = usage._complete_records
+
+        def read_tail(handle):
+            starts.append(handle.tell())
+            return complete(handle)
+
+        with patch.object(usage, "_complete_records", side_effect=read_tail):
+            self.assertEqual(usage_for_events(self.events)["input"], 12)
+        self.assertEqual(starts, [offset])
+
+    def test_cached_usage_invalidates_rewrite_truncation_replacement_and_prices(self):
+        self.point_at_transcript()
+        _jsonl(self.transcript, [_turn(input=7, call="first")])
+        self.assertEqual(usage_for_events(self.events)["input"], 7)
+        _jsonl(self.transcript, [_turn(input=9, call="first")])
+        self.assertEqual(usage_for_events(self.events)["input"], 9)
+        _jsonl(self.transcript, [_turn(input=11, call="first"), _turn(input=2, call="second")])
+        self.assertEqual(usage_for_events(self.events)["input"], 13)
+        with patch.object(usage, "_complete_records", side_effect=AssertionError("rescanned")):
+            self.assertEqual(usage_for_events(self.events)["input"], 13)
+        replacement = self.root / "replacement"
+        _jsonl(replacement, [_turn(input=3, call="first")])
+        replacement.replace(self.transcript)
+        self.assertEqual(usage_for_events(self.events)["input"], 3)
+        self.prices.write_text("{}")
+        self.assertIsNone(usage_for_events(self.events)["cost"])
+        self.transcript.write_text("")
+        self.assertIsNone(usage_for_events(self.events))
+
+    def test_cached_usage_rechecks_older_transcripts_and_rate_ages_without_appends(self):
+        older = self.root / "older.jsonl"
+        stamp = _stamp(datetime.now(timezone.utc))
+        _jsonl(older, [_turn(input=7, call="old", when=stamp)])
+        _jsonl(self.transcript, [_turn(input=5, call="new", when=stamp)])
+        paths = [older, self.transcript]
+        frame = usage._claude_usage(self.events, transcripts=paths)
+        self.assertEqual((frame["input"], frame["context"]), (12, 5))
+        with patch.object(usage.time, "time", return_value=usage.time.time() + 1000):
+            self.assertEqual(usage._claude_usage(self.events, transcripts=paths)["rate"], 0)
+        self.assertEqual(usage._claude_usage(self.events, transcripts=paths)["rate"], frame["rate"])
+        _jsonl(older, [_turn(input=8, call="old")])
+        frame = usage._claude_usage(self.events, transcripts=paths)
+        self.assertEqual((frame["input"], frame["context"]), (13, 5))
+
+    def test_unwritable_or_corrupt_cache_falls_back_to_read_only_accounting(self):
+        self.point_at_transcript()
+        _jsonl(self.transcript, [_turn(input=7, call="first")])
+        with patch.object(usage.read_cache, "transaction", side_effect=OSError("read only")):
+            self.assertEqual(usage_for_events(self.events)["input"], 7)
+        self.assertFalse((self.root / "state").exists())
+        self.assertEqual(usage_for_events(self.events)["input"], 7)
+        database = self.root / "state/read-cache/v1.sqlite3"
+        database.write_bytes(b"broken database")
+        self.assertEqual(usage_for_events(self.events)["input"], 7)
+        self.assertEqual(database.read_bytes(), b"broken database")
+
+    def test_claude_usage_preserves_escaped_keys_and_partial_lines(self):
+        self.point_at_transcript()
+        turn = json.dumps(_turn(input=7, call="first")).replace('"usage"', '"usag\\u0065"')
+        self.transcript.write_text(
+            turn + "\n" + '{"type": "assistant", "message":', encoding="utf-8"
+        )
+        self.assertEqual(usage_for_events(self.events)["input"], 7)
+        with self.transcript.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(_turn(input=5, call="second")["message"]) + "}\n")
+        self.assertEqual(usage_for_events(self.events)["input"], 12)
 
     def test_sums_totals_and_reports_last_turn_context(self):
         self.point_at_transcript()

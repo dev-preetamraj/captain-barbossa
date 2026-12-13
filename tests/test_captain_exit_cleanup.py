@@ -140,6 +140,69 @@ class CloseSessionPanesTests(SessionCase):
         saved = store.read_json(self.current.directory / "protocol.json")
         self.assertEqual(saved["assignments"][assignment["id"]]["state"], "done")
 
+    def app_assignment(self, paths, actions):
+        record = self.current.meta["crew"]["jack"]
+        record.update(host={"host": "herdr-app"}, lifetime_id="managed", incarnation_id="jack")
+        store.write_json(self.current.meta_path, self.current.meta)
+        crew = Crew("jack", record, self.current)
+        protocol.begin(crew, self.project, "app work", paths, actions)
+        return crew
+
+    def test_read_only_app_work_closes_after_authoritative_shutdown(self):
+        crew = self.app_assignment([], ["read"])
+        with (
+            patch.object(
+                launch.retirement, "retire", return_value={"lifetime": {"ok": True}}
+            ) as retire,
+            patch.object(agents.runtime, "herdr") as tui,
+        ):
+            launch.close_session_panes(self.current.meta["id"], self.project)
+        retire.assert_called_once()
+        tui.assert_not_called()
+        self.assertEqual(protocol.active_assignment(crew)["state"], "done")
+        self.assertEqual(
+            store.read_json(self.current.meta_path)["crew"]["jack"]["status"], "dismissed"
+        )
+
+    def test_settled_app_work_uses_the_same_landing_check_as_tui(self):
+        self.app_assignment(["src"], ["edit"])
+        with (
+            patch.object(protocol, "unlanded", return_value=[]) as unlanded,
+            patch.object(
+                launch.retirement, "retire", return_value={"lifetime": {"ok": True}}
+            ) as retire,
+        ):
+            self.close(lambda *args, **_: {})
+        unlanded.assert_called_once()
+        retire.assert_called_once()
+        self.assertEqual(
+            store.read_json(self.current.meta_path)["crew"]["jack"]["status"], "dismissed"
+        )
+
+    def test_unlanded_app_work_is_not_stopped(self):
+        crew = self.app_assignment(["src"], ["edit"])
+        with (
+            patch.object(protocol, "unlanded", return_value=["[uncommitted] src/a.py"]),
+            patch.object(launch.retirement, "retire") as retire,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            self.close(lambda *args, **_: {})
+        retire.assert_not_called()
+        self.assertIn("kept Jack's pane open", err.getvalue())
+        self.assertEqual(protocol.active_assignment(crew)["state"], "working")
+
+    def test_app_shutdown_failure_does_not_settle_assignment(self):
+        crew = self.app_assignment([], ["read"])
+        with patch.object(
+            launch.retirement, "retire", return_value={"lifetime": {"ok": False}}
+        ) as retire:
+            self.close(lambda *args, **_: {})
+        retire.assert_called_once()
+        self.assertEqual(protocol.active_assignment(crew)["state"], "working")
+        self.assertEqual(
+            store.read_json(self.current.meta_path)["crew"]["jack"]["status"], "cleanup_pending"
+        )
+
     def test_failed_herdr_close_preserves_mail_and_can_be_retried(self):
         record = self.current.meta["crew"]["jack"]
         record["incarnation_id"] = "jack"

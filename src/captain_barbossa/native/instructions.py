@@ -68,9 +68,16 @@ def captain_command(session_id):
     return shlex.join([python_command(), "-P", "-m", "captain_barbossa", "--session", session_id])
 
 
-def agent_instructions(directory, role, provider=None, protocol=False, *, captain_checkout=False):
+def agent_instructions(
+    directory, role, provider=None, protocol=False, *, captain_checkout=False, host="herdr-tui"
+):
     """protocol: a crew whose owner hands it mail as user messages, so it never fetches any."""
     is_crew = role.startswith("crew member ")
+    terminal_help = (
+        "For more detail: herdr agent read <name>"
+        if host == "herdr-tui"
+        else "Herdr app: use CAPTAIN focus NAME to inspect a crew tab; do not use TUI herdr commands."
+    )
     command = captain_command(directory.name)
     name = shlex.quote(role.removeprefix("crew member "))
     memory_block = CREW_MEMORY.format(command=command) if is_crew else CAPTAIN_MEMORY
@@ -225,7 +232,7 @@ Keep original tasks immutable; tell --assignment ID adds follow-ups, never the s
 text twice.
 Use answer NAME QUESTION_ID 'text' --assignment ID for the one pending question.
 Recruiting prints one canonical name; use it for CAPTAIN and Herdr commands:
-{watcher_guidance} For more detail: herdr agent read <name>
+{watcher_guidance} {terminal_help}
 Crew never stop at a native permission prompt; never type into a crew pane to approve.
 Writers edit, build and test in the checkout unasked and claim unowned files themselves.
 Only risky effects are denied with a reason: losing work the assignment did not create,

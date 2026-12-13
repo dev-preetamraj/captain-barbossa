@@ -2,9 +2,7 @@
 
 import os
 import sys
-
-import questionary
-from prompt_toolkit.utils import get_cwidth
+from functools import cache
 
 from ..foundation.runtime import CaptainError
 
@@ -21,29 +19,44 @@ LABELS = {
 }
 PLACEMENTS = ("pane", "tab")
 SESSION_CARDS = 5
-STYLE = questionary.Style(
-    [
-        ("question", "bold"),
-        ("pointer", "fg:#8bd5b5 bold"),
-        ("highlighted", "fg:#8bd5b5 bold noreverse"),
-        ("answer", "fg:#8bd5b5 bold"),
-        ("separator", "fg:#808890"),
-    ]
-)
+_STYLE = [
+    ("question", "bold"),
+    ("pointer", "fg:#8bd5b5 bold"),
+    ("highlighted", "fg:#8bd5b5 bold noreverse"),
+    ("answer", "fg:#8bd5b5 bold"),
+    ("separator", "fg:#808890"),
+]
 
 # Use the terminal's foreground/background and ANSI palette, including on light themes.
-SESSION_STYLE = questionary.Style(
-    [
-        ("heading", "bold"),
-        ("accent", "fg:ansired"),
-        ("selected", "bold noreverse"),
-        ("muted", "fg:ansibrightblack"),
-    ]
-)
+_SESSION_STYLE = [
+    ("heading", "bold"),
+    ("accent", "fg:ansired"),
+    ("selected", "bold noreverse"),
+    ("muted", "fg:ansibrightblack"),
+]
+
+
+@cache
+def _style(session=False):
+    import questionary
+
+    return questionary.Style(_SESSION_STYLE if session else _STYLE)
+
+
+def __getattr__(name):
+    if name == "questionary":
+        import questionary
+
+        return questionary
+    if name in {"STYLE", "SESSION_STYLE"}:
+        return _style(name == "SESSION_STYLE")
+    raise AttributeError(name)
 
 
 def session_columns(cards, width):
     """Title column width when every card fits one marker/title/meta row, else None to stack."""
+    from prompt_toolkit.utils import get_cwidth
+
     titles = max((get_cwidth(title) for _, title, _ in cards), default=0)
     metas = max((get_cwidth(meta) for _, _, meta in cards), default=0)
     return titles if 3 + titles + 3 + metas <= width else None
@@ -51,6 +64,8 @@ def session_columns(cards, width):
 
 def session_frame(project, cards, query, cursor, top, rows, size=SESSION_CARDS, width=80):
     """Style/text fragments of the resume picker; cards are the (value, title, meta) matches."""
+    from prompt_toolkit.utils import get_cwidth
+
     width = max(4, width)
     column = session_columns(cards, width)
     search = query or "search"
@@ -153,7 +168,7 @@ def pick_session(project, cards):
     app = Application(
         layout=Layout(Window(FormattedTextControl(render, show_cursor=False), wrap_lines=False)),
         key_bindings=keys,
-        style=SESSION_STYLE,
+        style=_style(True),
         color_depth=ColorDepth.DEPTH_1_BIT if os.environ.get("NO_COLOR") else None,
         full_screen=False,
     )
@@ -180,6 +195,8 @@ def choose(value, options, question, flag, labels=None, groups=None, setting=Non
             f"Ask the user: {question} ({'; '.join(listed)}). Wait for their answer, "
             f"then rerun with {flag} <choice>. Nothing was created.{lasting}"
         )
+    import questionary
+
     choices = [questionary.Separator(" ")]
     for title, members in grouped:
         if title:
@@ -198,7 +215,7 @@ def choose(value, options, question, flag, labels=None, groups=None, setting=Non
         choices=choices,
         qmark="\n ",
         pointer="   ›",
-        style=STYLE,
+        style=_style(),
         instruction=" ",
         use_arrow_keys=True,
         use_jk_keys=True,

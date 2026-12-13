@@ -13,7 +13,7 @@ from .. import lifetime
 from ..checkout import execution, results, worktrees
 from ..coordination import background, background_state, protocol, protocol_owner
 from ..coordination.crew import Crew, CrewState
-from ..foundation import checkout_identity, config, crew_server, processes, runtime
+from ..foundation import checkout_identity, config, crew_server, hosts, processes, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, check_text, executable
 from ..foundation.sessions import agent_name, crew_meta, is_durable, read_session, session
 from ..foundation.store import (
@@ -156,25 +156,20 @@ def wait_crew(args, pane, project):
 def focus_crew(args, pane, project):
     _, crew = Crew.for_args(args, pane, project)
     refuse_background(crew, "focus")
-    if crew.record.get("herdr"):
+    host, terminal = hosts.restore(crew.record)
+    if crew.record.get("herdr") and host.capabilities.viewer:
         viewer.open(crew.session, crew.crew_id)
         return
-    if crew.is_protocol:
+    if crew.is_protocol and host.capabilities.viewer:
         # Its viewer is a plain pane, not a Herdr agent; its tab is what can be focused.
         tab_id = crew.record.get("tab")
         if not tab_id:
             raise CaptainError(f"{crew.display_name} has no viewer pane to focus.")
-        if tab_id != pane["tab_id"]:
-            runtime.herdr("tab", "focus", tab_id)
+        host.focus(terminal, current_tab=pane["tab_id"])
         print(f"Focused {crew.display_name}'s tab; its pane is {crew.record.get('pane')}.")
         return
     try:
-        agent = runtime.herdr("agent", "get", crew.record["agent"]).get("agent", {})
-        # The live agent wins over the recorded tab when its pane has moved.
-        tab_id = agent.get("tab_id") or crew.record.get("tab")
-        if tab_id and tab_id != pane["tab_id"]:
-            runtime.herdr("tab", "focus", tab_id)
-        runtime.herdr("agent", "focus", crew.record["agent"])
+        host.focus(terminal, current_tab=pane["tab_id"])
     except CaptainError as exc:
         raise CaptainError(f"Could not focus {crew.display_name}: {exc}") from exc
     print(f"Focused {crew.display_name}.")
@@ -208,7 +203,7 @@ def interrupt_crew(args, pane, project):
             print(f"{crew.display_name}: interrupt sent; its outcome is not known yet.")
         return
     try:
-        crew.pane.herdr("agent", "send-keys", crew.record["agent"], "escape")
+        crew.pane.send_keys("escape")
     except CaptainError as exc:
         raise CaptainError(f"Could not interrupt {crew.display_name}: {exc}") from exc
     add_memory(current.graph, crew.record["agent"], "interrupted", args.reason or "captain")
@@ -350,7 +345,6 @@ def switch_model(args, pane, project):
         add_memory(current.graph, crew.display_name, "model", model)
         print(f"{crew.display_name} switched to {model}.")
         return
-    crew_agent = crew.record["agent"]
     names = [name.casefold() for name in model_names(provider, model)]
     if (
         crew.pane.agent_status() not in ("idle", "working", "done")
@@ -364,7 +358,7 @@ def switch_model(args, pane, project):
     if provider == "claude":
         # Named inline, /model also saves the model as the user's default for new sessions,
         # so a retier goes through the picker, whose own key switches this session alone.
-        crew.pane.herdr("agent", "prompt", crew_agent, "/model")
+        crew.pane.send_text("/model")
         if not crew.pane.claude_picker_open(PROMPT_TIMEOUT):
             # Claude Code can leave a submitted line as an unsent draft in its input box.
             if (
@@ -375,13 +369,13 @@ def switch_model(args, pane, project):
                 raise CaptainError(
                     "Model switch delivery is unknown; inspect the pane before retrying."
                 )
-            crew.pane.herdr("agent", "send-keys", crew_agent, "enter")
+            crew.pane.send_keys("enter")
         baseline = crew.pane.claude_pick_model(claude_label(model), MODEL_TIMEOUT)
     elif provider in HOOKLESS:
         # An exact model ID selects straight away, with no picker and no draft state.
-        crew.pane.herdr("agent", "prompt", crew_agent, f"/model {model}")
+        crew.pane.send_text(f"/model {model}")
     else:
-        crew.pane.herdr("agent", "prompt", crew_agent, "/model")
+        crew.pane.send_text("/model")
         crew.pane.codex_pick_model(model, MODEL_TIMEOUT)
     if not crew.pane.model_landed(names, MODEL_TIMEOUT, provider, after=baseline):
         raise CaptainError(
@@ -447,7 +441,7 @@ def dismiss_gone(crew):
     if crew.is_background or not crew.record.get("pane"):
         return False
     try:
-        crew.pane.herdr("pane", "get", crew.record["pane"], timeout=5)
+        crew.pane.pane_record(crew.record["pane"])
     except HERDR_ERRORS as exc:
         return bool(re.search(r"\bpane_not_found\b", str(exc)))
     return False
@@ -461,7 +455,7 @@ def close_viewer(crew):
             if owned.get("deleted") and owned["endpoint"] == crew.record["herdr"]:
                 return  # retirement's last-crew finish deleted the server and its panes
     try:
-        crew.pane.herdr("pane", "close", crew.record["pane"])
+        crew.pane.close(crew.record["pane"])
     except HERDR_ERRORS as exc:
         if not re.search(r"\bpane_not_found\b", str(exc)):
             print(f"captain: viewer pane {crew.record['pane']} not closed: {exc}", file=sys.stderr)
@@ -485,7 +479,7 @@ def dismiss_crew(args, pane, project):
         try:
             evening = (
                 []
-                if dead_workspace or crew.record.get("herdr")
+                if dead_workspace or crew.record.get("herdr") or crew.record.get("host")
                 else placement.even_after_close(crew.record)
             )
         except HERDR_ERRORS as exc:  # geometry is cosmetic; never lose the dismissal over it
@@ -527,14 +521,15 @@ def dismiss_crew(args, pane, project):
                     raise CaptainError("shutdown unconfirmed")
                 if (
                     crew.is_protocol
+                    and not crew.record.get("host")
                     and crew.record.get("pane")
                     and (not dead_workspace or crew.record.get("herdr"))
                 ):
                     close_viewer(crew)
-            elif crew.is_background and dead_workspace:
-                raise CaptainError("background writer has no managed lifetime")
+            elif crew.record.get("host") or (crew.is_background and dead_workspace):
+                raise CaptainError("writer has no managed lifetime")
             elif crew.record.get("pane") and (not dead_workspace or crew.record.get("herdr")):
-                crew.pane.herdr("pane", "close", crew.record["pane"])
+                crew.pane.close(crew.record["pane"])
         except HERDR_ERRORS as exc:
             closed = re.search(r"\bpane_not_found\b", str(exc)) is not None
             if not closed and crew.record.get("herdr") and not crew.record.get("lifetime_id"):
@@ -610,6 +605,7 @@ def dismiss_crew(args, pane, project):
             Crew.tab_label(current, tab_id)
             if not dead_workspace
             and not crew.record.get("herdr")
+            and not crew.record.get("host")
             and tab_id
             and tab_id != pane["tab_id"]
             else None
@@ -629,6 +625,9 @@ def dismiss_crew(args, pane, project):
 
 def relayout_session(current):
     """Repack only after dismissal is durable; layout failures are cosmetic."""
+    host, _ = hosts.restore(current.meta)
+    if not host.capabilities.relayout:
+        return
     try:
         captain = read_json(current.directory / "captain.json")
         origin = (
@@ -909,61 +908,58 @@ def owner_command(crew, kind, data=None, timeout=0.0, settled=None):
 
 
 def open_pane(pane, current, board, rec, cwd, label, environment):
-    """Create the crew's Herdr pane or tab in its resolved spot: (response, pane, tab)."""
+    """Create the crew terminal and return its identity and optional saved host binding."""
     spot, tab_id = rec.spot, rec.spot.tab
-    route = {"endpoint": rec.endpoint} if rec.endpoint else {}
-    if rec.placement == "tab":
-        created = runtime.herdr(
-            "tab",
-            "create",
-            "--workspace",
-            rec.workspace,
-            "--cwd",
-            str(cwd),
-            "--label",
-            label,
-            "--no-focus",
-            *environment,
-            **route,
+    host, parent = hosts.restore(
+        pane
+        if pane.get("host")
+        else {
+            "workspace": rec.workspace,
+            "tab": spot.tab or pane["tab_id"],
+            "pane": pane["pane_id"],
+            "herdr": rec.endpoint,
+        }
+    )
+    if rec.placement in ("tab", "paneless"):
+        opener = host.open_panel_terminal if rec.placement == "paneless" else host.open_terminal
+        terminal = opener(
+            parent,
+            argv=["/bin/sh"] if pane.get("host") else [],
+            cwd=cwd,
+            env=environment,
+            name=label,
         )
-        new_pane = created.get("root_pane", {}).get("pane_id")
-        tab_id = created.get("tab_id") or created.get("root_pane", {}).get("tab_id")
+        new_pane, tab_id = terminal.pane, terminal.tab
     else:
         try:
-            created = runtime.herdr(
-                "pane",
-                "split",
-                "--pane",
-                spot.pane,
-                "--direction",
-                "right" if spot.direction == "vertical" else "down",
-                "--cwd",
-                str(cwd),
-                "--no-focus",
-                *environment,
+            terminal = host.split_terminal(
+                parent,
+                pane=spot.pane,
+                direction="right" if spot.direction == "vertical" else "down",
+                cwd=cwd,
+                env=environment,
             )
         except CaptainError as exc:
             raise CaptainError(
                 f"Could not split pane {spot.pane}; it may have closed: {exc}. "
                 "Ask the user which pane to split again."
             ) from exc
-        new_pane = created.get("pane", {}).get("pane_id")
-        tab_id = created.get("pane", {}).get("tab_id") or tab_id
-        if board and tab_id == pane["tab_id"]:
+        new_pane, tab_id = terminal.pane, terminal.tab
+        if host.capabilities.relayout and board and tab_id == pane["tab_id"]:
             try:
                 renest_dashboard(board, pane)
             except HERDR_ERRORS as exc:  # geometry is cosmetic; never lose the crew over it
                 print(f"captain: dashboard not re-nested: {exc}", file=sys.stderr)
-        if new_pane:
+        if new_pane and host.capabilities.relayout:
             try:
                 Placement(pane, current, board).even_new_pane(spot, new_pane)
             except HERDR_ERRORS as exc:
                 print(f"captain: tab not evened: {exc}", file=sys.stderr)
-    if not new_pane:
+    if not new_pane and rec.placement != "paneless":
         raise CaptainError(
             "Herdr created a layout but returned no pane ID. Inspect the workspace before retrying."
         )
-    return created, new_pane, tab_id
+    return terminal, hosts.binding(host, terminal) if pane.get("host") else None
 
 
 def create_crew(args, pane, project):
@@ -988,6 +984,11 @@ def create_crew(args, pane, project):
             raise CaptainError("[background-flags] --background takes no --verify.")
     current = session(project, pane, args.session)
     managed = is_durable(current.directory, project)
+    if not managed and pane.get("host"):
+        raise CaptainError(
+            "[legacy-session] Legacy sessions cannot recruit Herdr app crew. "
+            "Start a new captain session."
+        )
     if paneless and not managed:
         raise CaptainError(
             "[legacy-session] This session lives in temporary storage from an older captain, "
@@ -1062,6 +1063,8 @@ def create_crew(args, pane, project):
         if rec.endpoint:
             crew.record["herdr"] = rec.endpoint
         use_protocol = protocol_transport(provider, managed)
+        if pane.get("host") and provider != "pi":
+            use_protocol = False
         version = native_version(binary) if use_protocol and provider != "pi" else None
         if use_protocol and provider == "codex":
             found = re.search(r"\d+\.\d+\.\d+", version)
@@ -1099,38 +1102,27 @@ def create_crew(args, pane, project):
             )
             write_json(current.meta_path, meta)
             launcher = current.directory / f"crew-{name}.sh"
-            environment = [
-                "--env",
-                "CAPTAIN_ROLE=crew",
-                "--env",
-                f"CAPTAIN_CREW={name}",
-                "--env",
-                f"CAPTAIN_INCARNATION={incarnation}",
-                "--env",
-                f"CAPTAIN_ASSIGNMENT={assignment['id']}",
-                "--env",
-                f"CAPTAIN_SESSION={meta['id']}",
-                "--env",
-                f"CAPTAIN_PROJECT={project.resolve()}",
-                "--env",
-                f"CAPTAIN_STATE_ROOT={state_root()}",
-                "--env",
-                f"CAPTAIN_TEMP_ROOT={temp_root()}",
-                "--env",
-                f"CAPTAIN_CREW_LAUNCHER={launcher}",
-            ]
+            environment = {
+                "CAPTAIN_ROLE": "crew",
+                "CAPTAIN_CREW": name,
+                "CAPTAIN_INCARNATION": incarnation,
+                "CAPTAIN_ASSIGNMENT": assignment["id"],
+                "CAPTAIN_SESSION": meta["id"],
+                "CAPTAIN_PROJECT": str(project.resolve()),
+                "CAPTAIN_STATE_ROOT": str(state_root()),
+                "CAPTAIN_TEMP_ROOT": str(temp_root()),
+                "CAPTAIN_CREW_LAUNCHER": str(launcher),
+                "CAPTAIN_WORKTREE_ID": crew.record.get("worktree_id", ""),
+            }
+            if model:
+                environment["CAPTAIN_MODEL"] = model
             execution_root = execution.root(current, crew.record)
-            if crew.record.get("worktree_id"):
-                environment.extend(["--env", f"CAPTAIN_WORKTREE_ID={crew.record['worktree_id']}"])
-            else:
-                environment.extend(["--env", "CAPTAIN_WORKTREE_ID="])
             history = (
                 native_history.prepare(crew, incarnation=incarnation, project=project)
                 if managed
                 else {"argv": [], "env": {}}
             )
-            for key, value in history["env"].items():
-                environment.extend(["--env", f"{key}={value}"])
+            environment.update(history["env"])
             instruction_text = instructions.agent_instructions(
                 current.directory,
                 f"crew member {display_name}",
@@ -1144,7 +1136,7 @@ def create_crew(args, pane, project):
             private_dir(events.parent)
             events.write_text("", encoding="utf-8")
             events.chmod(0o600)
-            overrides = dict(value.split("=", 1) for value in environment[1::2])
+            overrides = environment.copy()
             overrides.pop("CAPTAIN_CREW_LAUNCHER", None)
             if owner_native:
                 base = launch_protocol(
@@ -1268,16 +1260,13 @@ def create_crew(args, pane, project):
         if model:
             add_memory(current.graph, crew_agent, "model", model)
         try:
-            created, new_pane, tab_id = open_pane(
+            terminal, binding = open_pane(
                 pane, current, board, rec, execution_root, display_name, environment
             )
-            record.update(
-                pane=new_pane,
-                tab=tab_id,
-                terminal_id=created.get("root_pane" if placement == "tab" else "pane", {}).get(
-                    "terminal_id"
-                ),
-            )
+            new_pane, tab_id = terminal.pane, terminal.tab
+            record.update(pane=new_pane, tab=tab_id, terminal_id=terminal.terminal_id)
+            if binding:
+                record["host"] = binding
             write_json(current.meta_path, meta)
             if managed and not owner_native:
                 if not record["terminal_id"]:
@@ -1288,9 +1277,10 @@ def create_crew(args, pane, project):
                 lifetime.bind(current, ref, record)
             if auto:
                 add_memory(current.graph, crew_agent, "placement", f"auto: {auto}")
-            crew.pane.herdr("pane", "rename", new_pane, display_name)
+            if not record.get("host"):
+                crew.pane.herdr("pane", "rename", new_pane, display_name)
             route = {"endpoint": record["herdr"]} if record.get("herdr") else {}
-            if not shell_ready_for_input(new_pane, **route):
+            if not record.get("host") and not shell_ready_for_input(new_pane, **route):
                 raise CaptainError(
                     f"Shell in pane {new_pane} is not ready for input; answer any interactive "
                     "question before retrying."
@@ -1299,9 +1289,12 @@ def create_crew(args, pane, project):
                 message_id = protocol.deliver(
                     crew, args.task, assignment_id=assignment["id"], initial=True, queue_only=True
                 )
-            crew.pane.herdr(
-                "pane", "run", new_pane, '/bin/sh "$CAPTAIN_CREW_LAUNCHER"', expect_output=False
-            )
+            if record.get("host"):
+                crew.pane.send_text('/bin/sh "$CAPTAIN_CREW_LAUNCHER"')
+            else:
+                crew.pane.herdr(
+                    "pane", "run", new_pane, '/bin/sh "$CAPTAIN_CREW_LAUNCHER"', expect_output=False
+                )
             if not crew.is_protocol and crew.pane.wait_for_crew(new_pane, provider) == "blocked":
                 # Running but held at a screen: the pane stays, and the captain's wait gets
                 # the one needs_attention it would raise itself; the held ring adds none.
@@ -1309,7 +1302,7 @@ def create_crew(args, pane, project):
             if not owner_native:
                 protocol.ring(crew, message_id)
             record["status"] = "started"
-            if (record.get("herdr"), tab_id) != (None, pane["tab_id"]):
+            if not record.get("host") and (record.get("herdr"), tab_id) != (None, pane["tab_id"]):
                 label = Crew.tab_label(current, tab_id, record.get("herdr"))
                 if label:
                     crew.pane.herdr("tab", "rename", tab_id, label)
@@ -1326,13 +1319,14 @@ def create_crew(args, pane, project):
                 return
             record["status"] = "needs_attention"
             write_json(current.meta_path, meta)
-            if not record.get("pane"):
+            if not record.get("pane") and not record.get("host"):
                 with protocol.checkpoint(current.directory) as state:
                     failed = protocol.active(state, crew)
                     failed.update(state="done", report=f"Recruitment failed before launch: {exc}")
                 record.update(status="dismissed", startup_error=str(exc))
                 write_json(current.meta_path, meta)
                 raise
+            new_pane = record.get("pane") or record.get("terminal_id")
             try:
                 screen = crew.pane.startup_screen()
             except Exception:  # a diagnostic read must never mask the startup failure
@@ -1351,14 +1345,25 @@ def create_crew(args, pane, project):
                 if record.get("herdr")
                 else f"Inspect pane {new_pane} in Herdr. "
             )
+            recovery = (
+                f"Once Herdr detects {provider} in that pane, "
+                f"register it from the captain pane with: {herdr_command} agent rename "
+                f"{shlex.quote(new_pane)} {shlex.quote(crew_agent)}. "
+                f"Verify with: {herdr_command} agent get {shlex.quote(crew_agent)}. "
+            )
+            if record.get("host"):
+                inspect_pane = f"Inspect Core with: {crew.pane.read_command}. "
+                recovery = (
+                    f"Focus with: captain --session {current.directory.name} focus "
+                    f"{shlex.quote(crew.crew_id)}. "
+                    f"Verify with: captain --session {current.directory.name} status. "
+                    f"Core must report the intended provider {provider}; no agent rename is needed. "
+                )
             raise CaptainError(
                 f"Crew pane {new_pane} was created but startup needs attention: {exc}. "
                 f"{inspect_pane}The pane was preserved, and launcher "
                 f"{launcher} was preserved. If the pane is at a shell prompt, retry there with: "
-                f"/bin/sh {shlex.quote(str(launcher))}. Once Herdr detects {provider} in that pane, "
-                f"register it from the captain pane with: {herdr_command} agent rename "
-                f"{shlex.quote(new_pane)} {shlex.quote(crew_agent)}. "
-                f"Verify with: {herdr_command} agent get {shlex.quote(crew_agent)}. "
+                f"/bin/sh {shlex.quote(str(launcher))}. {recovery}"
                 f"Inspect assignment {assignment['id']} "
                 "before using tell to deliver any unsent task; "
                 "the task was not automatically retried."

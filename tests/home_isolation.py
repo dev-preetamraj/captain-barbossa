@@ -1,6 +1,6 @@
-"""Cut the suite off from the developer's own HOME and captain memory roots.
+"""Isolate the suite from the developer's HOME, captain state, and Herdr app host.
 
-Two things outside the checkout would otherwise decide what the tests see:
+The caller's environment would otherwise decide what the tests see:
 
 - config reads its middle settings layer from Path.home()/.captain/settings.toml, so a
   developer's own uncommented setting there (a custom [placement] shape, say) turns the
@@ -9,6 +9,7 @@ Two things outside the checkout would otherwise decide what the tests see:
   store._root reads those before CAPTAIN_MEMORY_ROOT. A test that sets only
   CAPTAIN_MEMORY_ROOT is then overruled and writes into the real memory root, leaving a
   project directory behind on every run.
+- a Herdr app terminal exports host identity and routing that can override test fixtures.
 
 Importing this module once isolates every test in the process: imports all happen before
 any test runs, and nothing reads these variables at import time. Dropping the two
@@ -47,6 +48,10 @@ INHERITED = (
     "CAPTAIN_CREW",
     "CAPTAIN_INCARNATION",
     "CAPTAIN_ASSIGNMENT",
+    # Herdr app routing must come from the test, not the caller's terminal.
+    "HC_TERMINAL_ID",
+    "HC_TERMINAL_SOCKET",
+    "HC_SCOPE",
 )
 
 os.makedirs(HOME)

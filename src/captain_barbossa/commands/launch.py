@@ -13,18 +13,17 @@ from uuid import uuid4
 from ..checkout import captain_worktrees, execution, results
 from ..coordination import protocol
 from ..coordination.crew import Crew
-from ..foundation import checkout_identity, config, crew_server, runtime
+from ..foundation import checkout_identity, config, crew_server, hosts, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, executable
-from ..foundation.sessions import crew_meta, read_session, session
+from ..foundation.sessions import check_session_pane, crew_meta, read_session, session
 from ..foundation.store import lock, private_dir, read_json, state_root, temp_root, write_json
 from ..lifecycle import captain_removal, recovery, retirement
-from ..lifecycle.retention import prune_sessions
+from ..lifecycle.retention import live_agents, prune_sessions
 from ..memory import add_memory
 from ..native import instructions
 from ..native.models import PROVIDERS, resolve_model
 from ..native.pi_captain import captain_extension
-from ..workspace import worktree_launch
-from ..workspace.dashboard import dashboard_pane, start_dashboard
+from ..workspace import app_panel, host_ui, worktree_launch
 from ..workspace.prompts import choose
 from .update_check import check_for_update
 
@@ -90,10 +89,90 @@ def _finish_panel(current, generation):
             print(f"captain: crew server cleanup pending: {exc}", file=sys.stderr)
 
 
-def _publish_launch(current, record):
+def _check_captain_stopped(directory, meta):
+    """Check the old host, never the destination, before replacing its launch record."""
+    path = directory / "captain.json"
+    try:
+        captain = read_json(path, max_bytes=crew_server.LAUNCH_LIMIT)
+    except CaptainError as exc:
+        if isinstance(exc.__cause__, FileNotFoundError):
+            return  # Session was created but no captain launch was recorded.
+        raise
+    unknown = "Captain liveness is unknown; resume refused."
+    if not isinstance(captain, dict):
+        raise CaptainError(unknown)
+    if meta.get("host"):
+        host, terminal = hosts.restore(meta)
+        try:
+            live = host.terminal_state(terminal).live
+        except HERDR_ERRORS:
+            if host.terminal_absent(terminal):
+                return
+            raise CaptainError(unknown) from None
+        if live:
+            # Core tracks the shell, not the captain exec'd by this launcher.
+            pid = captain.get("pid")
+            if type(pid) is not int or pid <= 0:
+                raise CaptainError(unknown)
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                live = False
+            except OSError:
+                raise CaptainError(unknown) from None
+    else:
+        terminal_id = captain.get("terminal_id")
+        agents = live_agents()
+        if agents is None:
+            status = runtime.herdr("status", "server", "--json", envelope=False)
+            if status.get("running") is False and status.get("status") == "not_running":
+                return
+            raise CaptainError(unknown)
+        if not isinstance(terminal_id, str) or not terminal_id:
+            raise CaptainError(unknown)
+        live = terminal_id in agents[0]
+    if live:
+        raise CaptainError("The saved captain terminal still has a live agent.")
+
+
+def _publish_launch(current, record, *, app_pane=None):
     """Same lock as close_session_panes, so an old exit watcher never sees a half-handover."""
     with lock(current.directory / "crew.lock"):
+        if record.get("host"):
+            meta = read_json(current.meta_path)
+            if app_pane is not None:
+                if any(meta.get(key) != current.meta.get(key) for key in ("workspace", "host")):
+                    raise CaptainError("The saved captain binding changed; retry resume.")
+                if check_session_pane(meta, app_pane, allow_app_move=True):
+                    _check_captain_stopped(current.directory, meta)
+                    meta["workspace"] = app_pane["workspace_id"]
+            meta["host"] = record["host"]
+            write_json(current.meta_path, meta)
         write_json(current.directory / "captain.json", record)
+
+
+def _restore_launch(current, previous, generation):
+    """Undo this launch's binding without replacing concurrent roster updates."""
+    with lock(current.directory / "crew.lock"):
+        if not _launch_record(current, generation):
+            return
+        meta = read_json(current.meta_path)
+        for key in ("workspace", "host"):
+            if key in current.meta:
+                meta[key] = current.meta[key]
+            else:
+                meta.pop(key, None)
+        write_json(current.meta_path, meta)
+        write_json(current.directory / "captain.json", previous)
+
+
+def _start_bound_dashboard(current, generation, start, pane, project):
+    # The new tab can read the session immediately; publish the app binding first.
+    with lock(current.directory / "crew.lock"):
+        record = _launch_record(current, generation)
+        if record:
+            board = start(current, pane, project)
+            write_json(current.directory / "captain.json", {**record, **board})
 
 
 def close_session_panes(session_id, project, generation=None):
@@ -106,16 +185,20 @@ def close_session_panes(session_id, project, generation=None):
             _close_crew_panes(current._replace(meta=meta), project)
         finally:
             # A crew that fails to settle must not cost the panel and server their teardown.
-            _finish_panel(current._replace(meta=meta), generation)
+            try:
+                _finish_panel(current._replace(meta=meta), generation)
+            finally:
+                app_panel.end_panel(crew_server.launch_record(current.directory), project)
 
 
 def _close_crew_panes(current, project):
     closing = []
-    # A protocol crew's owner outlives a missing viewer, so it is retired either way.
+    # App panel crew and protocol owners can survive without a viewer pane.
     live = [
         crew
         for crew in Crew.members(current)
-        if not crew.is_dismissed and (crew.record.get("pane") or crew.is_protocol)
+        if not crew.is_dismissed
+        and (crew.record.get("pane") or crew.record.get("host") or crew.is_protocol)
     ]
     with protocol.checkpoint(current.directory) as state:
         for crew in live:
@@ -146,9 +229,15 @@ def _close_crew_panes(current, project):
                     pass
             else:
                 closing.append((crew.record.get("pane"), crew.record))
-    board = dashboard_pane(current)
-    if board:
+    captain = crew_server.launch_record(current.directory)
+    board = captain.get("dashboard")
+    if board and not captain.get("host"):
         closing.append((board, None))
+    elif board and captain.get("dashboard_host"):
+        with contextlib.suppress(*HERDR_ERRORS):
+            host, terminal = hosts.restore({"host": captain["dashboard_host"]})
+            if terminal.pane == board:
+                host.close(terminal)
     for pane_id, record in closing:
         stopped = False
         try:
@@ -156,9 +245,11 @@ def _close_crew_panes(current, project):
                 crew = Crew(record["id"], record, current)
                 record["cleanup"] = retirement.retire(crew)
                 stopped = record["cleanup"]["lifetime"]["ok"]
-                if stopped and crew.is_protocol and pane_id:
+                if stopped and crew.is_protocol and pane_id and not record.get("host"):
                     with contextlib.suppress(*HERDR_ERRORS):  # a stray viewer is cosmetic
-                        crew.pane.herdr("pane", "close", pane_id)
+                        crew.pane.close(pane_id)
+            elif record and record.get("host"):
+                continue  # No authoritative writer receipt: do not close an app terminal.
             else:
                 route = {"endpoint": record["herdr"]} if record and record.get("herdr") else {}
                 runtime.herdr("pane", "close", pane_id, **route)
@@ -225,6 +316,7 @@ def prepare_launch(current, project, provider, binary, model, plugins=True):
         "Captain Barbossa",
         provider,
         captain_checkout=bool(meta.get("captain_checkout")),
+        host=current.meta.get("host", {}).get("host", "herdr-tui"),
     )
     state = json.dumps(recovery.digest(current, project))
     context = ""
@@ -326,48 +418,6 @@ def launch_plan(args, project):
     }
 
 
-def _start_panel(pane, project, overrides):
-    environment = dict(overrides, CAPTAIN_PANEL_PYTHON=sys.executable)
-    split = [
-        "--pane",
-        pane["pane_id"],
-        "--direction",
-        "right",
-        "--ratio",
-        str(config.number("panel", "ratio", below=1)),
-        "--cwd",
-        str(project),
-        "--no-focus",
-    ]
-    for name, value in environment.items():
-        split.extend(["--env", f"{name}={value}"])
-    panel = runtime.herdr("pane", "split", *split).get("pane", {})
-    pane_id = panel.get("pane_id")
-    if not isinstance(pane_id, str) or not pane_id:
-        raise CaptainError("Herdr split a pane for the side panel but returned no pane ID.")
-    try:
-        terminal = panel.get("terminal_id") or runtime.created_terminal_id(
-            pane_id, pane["workspace_id"], pane["tab_id"]
-        )
-        if not isinstance(terminal, str) or not terminal:
-            # Without it exit cleanup could not tell this panel from a reused pane ID.
-            raise CaptainError("Herdr gave the side panel no terminal identity.")
-        runtime.herdr("pane", "rename", pane_id, "Side panel")
-        runtime.herdr(
-            "pane",
-            "run",
-            pane_id,
-            # -I: the project cwd must not shadow the installed package.
-            '"$CAPTAIN_PANEL_PYTHON" -I -m captain_barbossa panel',
-            expect_output=False,
-        )
-    except HERDR_ERRORS:
-        with contextlib.suppress(*HERDR_ERRORS):
-            runtime.herdr("pane", "close", pane_id)
-        raise
-    return {"panel": pane_id, "panel_terminal_id": terminal}
-
-
 def _kept_panel(current, previous):
     """Carry a panel kept for crew on the old server; without a server it fronts nothing."""
     if not previous.get("panel"):
@@ -421,6 +471,15 @@ def _managed_checkout(project, current):
 
 
 def launch(args, pane, project, *, lease_fd=None):
+    saved = None
+    app_host = (pane or {}).get("host")
+    if args.session:
+        with contextlib.suppress(CaptainError):
+            saved = read_session(project, args.session)
+    if app_host and _managed_checkout(project, saved):
+        raise CaptainError("Managed captain checkouts are not supported in the Herdr app.")
+    if args.session and (app_host or (saved is not None and saved.meta.get("host"))):
+        read_session(project, args.session, pane, allow_app_move=bool(app_host))
     if lease_fd is not None:
         return _launch(args, pane, project, lease_fd=lease_fd)
     current = None
@@ -450,6 +509,11 @@ def launch(args, pane, project, *, lease_fd=None):
 def _launch(args, pane, project, *, lease_fd=None):
     if not sys.stdin.isatty():
         raise CaptainError("Launch captain from an interactive Herdr terminal.")
+    app_host = pane.get("host")
+    host_name = app_host["host"] if app_host else "herdr-tui"
+    presentation = host_ui.for_host(host_name)
+    if host_name == "herdr-app" and presentation.panel is None:
+        print("captain: the side panel is not available in the Herdr app yet.", file=sys.stderr)
     check_for_update()
     wanted = args.agent or config.text("captain", "agent")
     if wanted and wanted not in PROVIDERS:
@@ -460,17 +524,27 @@ def _launch(args, pane, project, *, lease_fd=None):
         )
     provider = choose(wanted, PROVIDERS, "Choose your captain", "--agent")
     binary = executable(provider)
-    current = session(project, pane, args.session, create=args.session is None)
+    moving = False
+    if app_host and args.session:
+        current = read_session(project, args.session)
+        moving = check_session_pane(current.meta, pane, allow_app_move=True)
+        if moving:
+            _check_captain_stopped(current.directory, current.meta)
+    if not moving:
+        current = session(project, pane, args.session, create=args.session is None)
     meta = current.meta
     try:
         prune_sessions(project, current=meta["id"])
     except HERDR_ERRORS:
         pass  # retention is housekeeping; never block a launch on it
     model = config.text("captain", "model")
+    model = resolve_model(provider, model) if model else None
+    target = current._replace(meta={**meta, "host": app_host}) if moving else current
     command, overrides = prepare_launch(
-        current, project, provider, binary, model, plugins=not getattr(args, "no_plugins", False)
+        target, project, provider, binary, model, plugins=not getattr(args, "no_plugins", False)
     )
-    runtime.herdr("tab", "rename", pane["tab_id"], "Captain Barbossa")
+    host, terminal = hosts.restore({"host": app_host} if app_host else {"tab": pane["tab_id"]})
+    host.rename_tab(terminal, "Captain Barbossa")
     env = dict(os.environ, **overrides)
     if args.prompt:
         command.extend(["--", args.prompt])
@@ -478,49 +552,73 @@ def _launch(args, pane, project, *, lease_fd=None):
     panel, claimed = {}, False
     previous = crew_server.launch_record(current.directory)
     try:
-        if config.lookup("panel", "enabled", kind=bool):
-            crew_server.start(current.directory, project, generation)
-            claimed = True
+        if presentation.panel is not None and config.lookup("panel", "enabled", kind=bool):
+            if presentation.owned_crew_server:
+                crew_server.start(current.directory, project, generation)
+                claimed = True
             try:
-                panel = _start_panel(pane, project, overrides)
+                panel = presentation.panel(pane, project, overrides)
             except HERDR_ERRORS as exc:
                 raise CaptainError(
                     f"The side panel did not start: {exc}. "
                     "Set [panel] enabled = false to launch without it."
                 ) from exc
         board = None
-        if not panel and config.flag("dashboard", "enabled") and not args.no_dashboard:
+        start_board = (
+            presentation.dashboard is not None
+            and not panel
+            and config.flag("dashboard", "enabled")
+            and not args.no_dashboard
+        )
+        if start_board and host_name != "herdr-app":
             try:
-                board = start_dashboard(current, pane, project)
+                board = presentation.dashboard(current, pane, project)
             except Exception as exc:  # a dashboard pane must never cost the captain its launch
                 print(f"captain: no dashboard pane: {exc}", file=sys.stderr)
-        kept = _kept_panel(current, previous) if not panel else {}
+        kept = (
+            _kept_panel(current, previous) if not panel and presentation.owned_crew_server else {}
+        )
         _publish_launch(
             current,
             {
                 "provider": provider,
+                "model": model,
                 "pane": pane["pane_id"],
                 "terminal_id": pane.get("terminal_id"),
                 "dashboard": board,
                 "generation": generation,
+                **({"host": app_host, "pid": os.getpid()} if app_host else {}),
                 **(panel or kept),
             },
+            app_pane=pane if app_host and args.session else None,
         )
+        if host_name == "herdr-app":
+            host.label_captain(terminal, session=meta["id"], project=project, model=model)
+        if start_board and host_name == "herdr-app":
+            try:
+                _start_bound_dashboard(current, generation, presentation.dashboard, pane, project)
+            except Exception as exc:
+                print(f"captain: no dashboard tab: {exc}", file=sys.stderr)
         try:
             close_panes_on_exit(meta["id"], project, generation, lease_fd=lease_fd)
         except OSError as exc:
             if panel or lease_fd is not None:  # A checkout needs its lease-owning watcher.
                 raise
             print(f"captain: no exit teardown: {exc}", file=sys.stderr)
-        if panel and previous.get("panel_terminal_id") != panel["panel_terminal_id"]:
+        if panel.get("panel_terminal_id") and (
+            previous.get("panel_terminal_id") != panel["panel_terminal_id"]
+        ):
             # Only now: a failed start must leave the old panel to its kept crew.
-            crew_server.close_panel(previous)
+            if presentation.owned_crew_server:
+                crew_server.close_panel(previous)
     except BaseException as error:
-        _roll_back_panel(current, panel, claimed, error)
-        if panel and previous:
-            # The old panel stays open, so its record must stay where exit cleanup reads it.
+        app_panel.end_panel(panel, project)
+        if presentation.owned_crew_server:
+            _roll_back_panel(current, panel, claimed, error)
+        if app_host or (panel and previous):
+            # Keep the saved binding and old panel record together after a failed start.
             with contextlib.suppress(OSError):
-                _publish_launch(current, previous)
+                _restore_launch(current, previous, generation)
         raise
     previous_cwd = Path.cwd()
     try:
@@ -529,6 +627,7 @@ def _launch(args, pane, project, *, lease_fd=None):
         worktree_launch.launched(current, generation)
         os.execvpe(binary, command, env)
     except BaseException as exc:
+        app_panel.end_panel(panel, project)
         worktree_launch.failed(current, exc)
         raise
     finally:

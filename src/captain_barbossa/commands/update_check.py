@@ -4,8 +4,6 @@ import json
 import subprocess
 import urllib.request
 
-import questionary
-
 from .. import __version__
 from ..foundation import store
 from ..foundation.runtime import CaptainError
@@ -14,6 +12,14 @@ from ..transport import protocol_state
 PYPI_URL = "https://pypi.org/pypi/captain-barbossa/json"
 TIMEOUT = 2
 UPGRADE_COMMAND = ["uv", "tool", "upgrade", "captain-barbossa"]
+
+
+def __getattr__(name):
+    if name == "questionary":
+        import questionary
+
+        return questionary
+    raise AttributeError(name)
 
 
 def _latest_version():
@@ -56,6 +62,8 @@ def check_for_update():
     latest = _latest_version()
     if not latest or not _is_newer(latest, __version__):
         return
+    import questionary
+
     try:
         confirmed = questionary.confirm(
             f"captain-barbossa {latest} is available (installed {__version__}). Update now?",

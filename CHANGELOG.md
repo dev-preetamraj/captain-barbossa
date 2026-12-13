@@ -6,6 +6,45 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.64.0] - 2026-12-14
+
+### Added
+
+- Initial local Herdr desktop app support: detect an existing app terminal, start
+  a new captain session, recruit foreground crew in unfocused tabs, and route
+  screen reads, input, focus and managed closure through a host strategy. TUI
+  behavior remains available through its own implementation.
+- The Herdr desktop app installs a personal `captain` layout at launch when
+  `[panel] enabled` is true. Huddle cards group crew under captains; the Captain
+  tab shows a crew overview, background reports and installed-version release
+  notes. Verified pane-less crew terminals open inline. The separate crew details
+  screen is removed. Changes shows checkout diffs and a commit action.
+- Installing over the active Captain layout reloads its mods and restores pane
+  focus while preserving edited or unowned assets.
+- Empty Captain overviews show bundled concepts and tips. Only a Next tip click
+  requests a generated note. Refills use the captain provider's cheap tier;
+  `[panel] generated_notes = false` disables model calls.
+- Passive panel reads cache usage and file counts outside the checkout. The
+  disposable cache falls back to ordinary reads on failure.
+- The manual `panel` command, splits, relayout, remote spaces, managed captain
+  checkouts and recruitment from legacy temp-root sessions are unsupported in
+  the desktop app.
+- Resume Herdr desktop app sessions in the same local space with the picker,
+  `--resume NAME_OR_ID`, or `--session ID`. Existing crew reattach from saved
+  records. Crew whose terminals are confirmed gone can be dismissed.
+- Move a saved Herdr TUI session or a session from another app space to the
+  current app terminal with the picker, `--resume NAME_OR_ID`, or `--session ID`.
+  Captain names any live crew that block the move and does not reuse the old TUI
+  crew server or panel.
+- The Herdr desktop app names the captain tab **Captain Barbossa**, opens an
+  enabled dashboard in its own tab when no panel opens, and reads live native
+  status from the saved Core terminals. `--placement pane` falls back to a tab when no concrete split
+  is requested. Pane-transport startup checks Core's reported provider and gives
+  app-specific recovery steps when startup fails. Moved crew tabs reattach when
+  Captain can verify their terminal identity. Retirement closes verified protocol
+  viewers after writer shutdown. Exit uses the TUI unlanded-work checks, and
+  pruning uses the same age and unresolved-work rules with saved Core evidence.
+
 ## [0.63.0] - 2026-12-11
 
 ### Added

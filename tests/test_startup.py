@@ -11,13 +11,14 @@ import tempfile
 import unittest
 from itertools import count, repeat
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, PropertyMock, patch
 
 from captain_barbossa import cli
 from captain_barbossa.commands import agents
 from captain_barbossa.coordination import events, protocol
 from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import runtime, sessions, store
+from captain_barbossa.foundation.host import TerminalIdentity, TerminalState
 from captain_barbossa.native import pane as panes
 from captain_barbossa.native.pane import Pane
 
@@ -184,6 +185,70 @@ class StartupTests(SessionCase):
         self.assertIn(f"{prefix} pane get w1:p2", message)
         self.assertIn(f"{prefix} agent rename w1:p2 {saved['agent']}", message)
         self.assertIn(f"{prefix} agent get {saved['agent']}", message)
+
+    def test_app_startup_requires_expected_provider_and_settled_idle(self):
+        terminal = TerminalIdentity("herdr-app", "/tmp/core.sock", "t2", "s", "tab", "p")
+        host = Mock()
+        host.terminal_state.side_effect = [
+            TerminalState(True, "idle"),
+            TerminalState(True, "idle", "claude"),
+            TerminalState(False, "idle", "codex"),
+            TerminalState(True, "idle", "codex"),
+            TerminalState(True, "working", "codex"),
+            TerminalState(True, "idle", "codex"),
+            TerminalState(True, "idle", "codex"),
+        ]
+        with (
+            patch.object(panes.hosts, "restore", return_value=(host, terminal)),
+            patch.object(panes, "READY_POLLS", 2),
+            patch.object(panes.time, "sleep"),
+            patch.object(Pane, "draft_pending", return_value=False),
+            patch.object(runtime, "herdr") as tui,
+        ):
+            result = Pane("jack", record={"host": True}).wait_for_crew("p", "codex")
+        self.assertEqual(result, "idle")
+        self.assertEqual(host.terminal_state.call_count, 7)
+        tui.assert_not_called()
+
+    def test_app_startup_accepts_registered_done_and_blocked(self):
+        for status in ("done", "blocked"):
+            host = Mock()
+            host.terminal_state.side_effect = [
+                TerminalState(True, status, "claude"),
+                TerminalState(False, status, "codex"),
+                TerminalState(True, status, "codex"),
+            ]
+            with (
+                self.subTest(status=status),
+                patch.object(panes.hosts, "restore", return_value=(host, Mock())),
+                patch.object(panes.time, "sleep"),
+                patch.object(runtime, "herdr") as tui,
+            ):
+                result = Pane("jack", record={"host": True}).wait_for_crew("p", "codex")
+            self.assertEqual(result, status)
+            self.assertEqual(host.terminal_state.call_count, 3)
+            tui.assert_not_called()
+
+    def test_app_startup_failure_reports_core_recovery_not_tui_registration(self):
+        terminal = TerminalIdentity("herdr-app", "/tmp/core.sock", "t2", "s", "tab", "p")
+        pane = Mock()
+        pane.wait_for_crew.side_effect = runtime.CaptainError("not ready")
+        pane.startup_screen.return_value = None
+        pane.read_command = "HC_SOCKET=/tmp/core.sock hc read t2"
+        with (
+            patch.object(agents, "executable", return_value="/bin/codex"),
+            patch.object(agents, "open_pane", return_value=(terminal, {"kind": "herdr-app"})),
+            patch.object(Crew, "pane", new_callable=PropertyMock, return_value=pane),
+            self.assertRaises(runtime.CaptainError) as raised,
+        ):
+            agents.create_crew(self.codex_args(), self.pane, self.project)
+        message = str(raised.exception)
+        self.assertIn(pane.read_command, message)
+        self.assertIn(f"captain --session {self.meta['id']} focus jack", message)
+        self.assertIn(f"captain --session {self.meta['id']} status", message)
+        self.assertIn("pane was preserved", message)
+        self.assertNotIn("herdr agent", message)
+        self.assertNotIn("herdr pane", message)
 
     def test_startup_waits_for_the_expected_native_agent(self):
         states = [

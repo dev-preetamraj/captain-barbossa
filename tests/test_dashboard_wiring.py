@@ -2,14 +2,19 @@ import contextlib
 import io
 import json
 import os
+import shlex
+import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from captain_barbossa import cli
 from captain_barbossa.commands import agents, launch
-from captain_barbossa.foundation import runtime, sessions, store
+from captain_barbossa.foundation import hosts, runtime, sessions, store
+from captain_barbossa.foundation.herdr_app import HerdrApp
+from captain_barbossa.foundation.host import TerminalIdentity
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.foundation.sessions import Session
 from captain_barbossa.native.pane import Pane
@@ -81,11 +86,11 @@ class LaunchHarness(SessionCase):
             return "~/project $ "
         return {}
 
-    def launch(self, argv=()):
+    def launch(self, argv=(), pane=PANE):
         args = cli.parser().parse_args(list(argv))
         stderr = io.StringIO()
         with redirect_stderr(stderr):
-            launch.launch(args, PANE, self.project)
+            launch.launch(args, pane, self.project)
         return stderr.getvalue()
 
     def split_call(self):
@@ -193,6 +198,70 @@ class DashboardWiringTests(LaunchHarness):
         self.launch(["--agent", "claude", "--no-dashboard"])
         record = json.loads((self.session_dir() / "captain.json").read_text(encoding="utf-8"))
         self.assertIsNone(record["dashboard"])
+
+
+class AppDashboardWiringTests(LaunchHarness):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(HerdrApp, "rename_tab"))
+        self.enterContext(patch.object(HerdrApp, "label_captain"))
+        self.enterContext(patch.object(launch, "prune_sessions"))
+        self.enterContext(patch.object(launch, "close_panes_on_exit"))
+        self.app = HerdrApp(app_socket="/saved/herdr-app.sock")
+        self.parent = TerminalIdentity("herdr-app", "/saved/core.sock", "ct", "space", "tab", "cp")
+        self.board = replace(self.parent, terminal_id="dt", tab="board-tab", pane="board-pane")
+        self.pane = {
+            "workspace_id": self.parent.space,
+            "tab_id": self.parent.tab,
+            "pane_id": self.parent.pane,
+            "terminal_id": self.parent.terminal_id,
+            "host": hosts.binding(self.app, self.parent),
+        }
+
+    def test_resumed_app_dashboard_starts_after_rebinding_and_closes_via_saved_host(self):
+        current = sessions.session(self.project, PANE, create=True)
+        session_id = current.meta["id"]
+
+        def tab_new(method, **options):
+            board_pane = {**self.pane, "host": hosts.binding(self.app, self.board)}
+            sessions.read_session(self.project, session_id, board_pane)
+            self.assertEqual(method, "tab.new")
+            self.assertEqual(options["space"], self.parent.space)
+            self.assertEqual(options["folder"], str(self.project))
+            self.assertEqual(options["name"], "Dashboard")
+            self.assertIs(options["focus"], False)
+            _, _, command = options["argv"]
+            argv = shlex.split(command)
+            self.assertIn("HERDR_APP_HOME=/saved", argv)
+            self.assertEqual(argv[-7:-3], [sys.executable, "-P", "-m", "captain_barbossa"])
+            self.assertEqual(argv[-3:], ["--session", session_id, "dashboard"])
+            return {"terminal": self.board.terminal_id, "tab": self.board.tab}
+
+        with (
+            patch.object(HerdrApp, "checked", return_value=(self.parent, {})),
+            patch.object(HerdrApp, "app", side_effect=tab_new) as app,
+            patch.object(HerdrApp, "resolve", return_value=(self.board, {"parent": None})),
+        ):
+            stderr = self.launch(["--agent", "claude", "--session", session_id], pane=self.pane)
+        app.assert_called_once()
+        self.assertNotIn("no dashboard", stderr)
+        record = store.read_json(current.directory / "captain.json")
+        self.assertEqual(record["dashboard"], self.board.pane)
+        self.assertEqual(record["dashboard_host"], hosts.binding(self.app, self.board))
+        with patch.object(HerdrApp, "close", autospec=True) as close:
+            launch.close_session_panes(session_id, self.project, record["generation"])
+        close.assert_called_once()
+        host, terminal = close.call_args.args
+        self.assertEqual(host.app_socket, self.app.app_socket)
+        self.assertEqual(terminal, self.board)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(self.execs), 1)
+
+    def test_app_no_dashboard_does_not_open_a_tab(self):
+        with patch.object(HerdrApp, "open_terminal") as open_terminal:
+            self.launch(["--agent", "claude", "--no-dashboard"], pane=self.pane)
+        open_terminal.assert_not_called()
+        self.assertEqual(self.calls, [])
 
 
 class DashboardCommandTests(SessionCase):

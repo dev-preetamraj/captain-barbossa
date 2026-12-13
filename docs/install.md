@@ -10,10 +10,14 @@ Install Captain Barbossa before starting a captain in your project. You need you
 
 - macOS or Linux and Python 3.11 or newer.
 - `curl` for the installer, or [uv](https://docs.astral.sh/uv/getting-started/installation/) for manual installation.
-- [Herdr](https://herdr.dev/docs/cli-reference/) for terminal captains and pane crew.
+- [Herdr](https://herdr.dev/docs/cli-reference/) TUI, or the running Herdr desktop app with its Core server, for terminal captains and foreground crew.
 - Claude Code, Codex, pi, or Grok, installed and signed in.
 
-A desktop host using a pi RPC launch plan needs no Herdr to prepare its captain launch.
+The Herdr app path starts inside an existing local app terminal. It does not
+install, start or stop Core, and does not bootstrap the app from an ordinary
+shell. See [initial app support](captain.md#start-in-the-herdr-desktop-app).
+
+A separate desktop host using a pi RPC launch plan needs no Herdr to prepare its captain launch.
 
 ## Install the tool
 

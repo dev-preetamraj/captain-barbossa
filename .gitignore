@@ -11,3 +11,5 @@ dist/
 .coverage
 .coverage.*
 htmlcov/
+/src/captain_barbossa/workspace/herdr_app_mods/**/gpui-kit.d.ts
+/src/captain_barbossa/workspace/herdr_app_mods/**/jsconfig.json

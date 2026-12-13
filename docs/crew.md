@@ -8,6 +8,14 @@ A crew works one assignment in the captain's checkout or an isolated worktree. T
 
 ## Recruiting crew
 
+In the Herdr desktop app, foreground crew use unfocused tabs in the captain's
+local space. With automatic split direction and target, the app treats
+[`--placement pane`](placement.md#herdr-desktop-app) as a tab request. The app
+rejects concrete split requests and ignores TUI layouts. `captain focus NAME`
+selects the crew tab.
+These are native terminal crew, not the read-only `--background` mode. Mail,
+permissions, completion and managed dismissal still use Captain's protocols.
+
 Ask the captain to spin up a crew in plain language; its startup instructions
 carry a recruiting ruleset. When you state no preference it recruits with no
 questions. The command resolves omitted flags, using:
@@ -17,8 +25,9 @@ questions. The command resolves omitted flags, using:
   opening a new tab when the existing shapes are full
 - **model**: `[crew] model` (`cheap` as shipped), stepped up for harder work
 
-Explicit flags win; split flags imply pane placement. The command prints the
-source of agent, model and placement; shipped placement reports `defaults.toml`.
+In Herdr TUI, explicit flags win and split flags imply pane placement. The command
+prints the source of agent, model and placement. The TUI placement default reports
+`defaults.toml`; the app reports `Herdr app tabs`.
 Only an empty crew agent with no captain metadata needs a picker or explicit
 `--agent` in a non-TTY.
 
@@ -56,8 +65,12 @@ read repo state, add session memory, and use `ask`, `done`, and `check` for thei
 own assignment. `memory show` is forced to repo scope. Crew cannot inspect other
 session/project state or recruit, answer, reassign, or dismiss crew.
 
-A direct command without `--background` opens a pane;
-the read-only background default is a captain instruction, not automatic CLI conversion.
+For app crew using pane transport, Core must report the requested provider
+before Captain treats the agent as ready. If startup needs attention, see
+[app startup recovery](troubleshooting.md#herdr-desktop-app).
+
+A direct command without `--background` opens a terminal. The read-only
+background default is a captain instruction, not automatic CLI conversion.
 
 ## Checkout and results
 
@@ -416,6 +429,11 @@ native idle or done alone does not establish assignment completion. Dismissed
 crew are omitted unless `--all` is given; `captain status` with no crew prints
 `No crew.`
 
+Captain can reattach a moved app crew tab if the saved Core endpoint and
+terminal incarnation still match a single local app pane. If reattachment fails,
+`status` reports the reason, such as a finished terminal, a changed writer,
+ambiguous placement or an unreachable Core endpoint.
+
 ## Focusing crew
 
 Tell the captain "focus on Jack", "switch to Will", or "take me to
@@ -505,9 +523,15 @@ Without an acknowledged report, uncommitted work can require `--confirm-unlanded
 `--force` skips the report, acknowledgement, and unlanded checks, but not worktree
 result safety or managed-writer shutdown.
 
-A crew whose Herdr workspace is gone (captain or Herdr exited) can still be
-dismissed from a new workspace with `captain --session ID dismiss Jack`, but only
-when a well-formed Herdr workspace list omits the old workspace. No done report or
+In the Herdr desktop app, resume the session in its saved space. Captain closes
+a protocol crew's viewer tab only after confirming writer shutdown and verifying
+that the tab still contains the recorded viewer terminal. For a crew Captain
+cannot reattach, `captain dismiss NAME` completes cleanup only when the reachable
+Core reports that the terminal is gone. An unreachable Core does not prove absence.
+
+In the Herdr TUI, you can dismiss a crew from a new workspace with
+`captain --session ID dismiss Jack`, but only when a well-formed Herdr workspace
+list omits the old workspace. No done report or
 acknowledgement is required and no pane is closed, since its ID may be recycled;
 unlanded work is still refused unless `--confirm-unlanded` is given.
 

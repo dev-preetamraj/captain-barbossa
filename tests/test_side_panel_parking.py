@@ -123,7 +123,7 @@ class SidePanelParkingTests(unittest.TestCase):
         store.write_json(self.session.directory / "crew-server.json", {"deleted": True})
         response = {"root_pane": {"pane_id": "p1", "tab_id": "t1"}}
         with patch.object(runtime, "herdr", return_value=response) as herdr:
-            agents.open_pane(self.pane, self.session, None, rec, Path(self.temp.name), "Jack", [])
+            agents.open_pane(self.pane, self.session, None, rec, Path(self.temp.name), "Jack", {})
         self.assertEqual(herdr.call_args.kwargs, {"endpoint": endpoint})
         self.assertEqual(herdr.call_args.args[:4], ("tab", "create", "--workspace", "hidden"))
 
@@ -147,7 +147,7 @@ class SidePanelParkingTests(unittest.TestCase):
         self.assertIsNone(rec.endpoint)
         self.assertEqual(rec.workspace, "w1")
         with patch.object(runtime, "herdr", return_value={"root_pane": {"pane_id": "p2"}}) as herdr:
-            agents.open_pane(self.pane, self.session, None, rec, Path(self.temp.name), "Jack", [])
+            agents.open_pane(self.pane, self.session, None, rec, Path(self.temp.name), "Jack", {})
         self.assertEqual(herdr.call_args.args[:4], ("tab", "create", "--workspace", "w1"))
         self.assertEqual(herdr.call_args.kwargs, {})
 

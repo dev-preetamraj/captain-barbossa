@@ -8,18 +8,23 @@ import sys
 import tempfile
 import time
 
-import questionary
-
-from ..foundation import runtime
+from ..foundation import hosts, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
 from ..foundation.sessions import local_checkout
 from ..foundation.store import project_root, storage
-from .prompts import STYLE
 
 INSTALL_URL = "https://herdr.dev/install.sh"
 INSTALL_BIN = os.path.expanduser("~/.local/bin")
 SERVER_TIMEOUT = 20
 POLL_SECONDS = 0.3
+
+
+def __getattr__(name):
+    if name == "questionary":
+        import questionary
+
+        return questionary
+    raise AttributeError(name)
 
 
 def install():
@@ -111,6 +116,10 @@ def bootstrap(args):
         # The captain launched into the new pane is the same command re-run from scratch,
         # so it hits this same function; the env var stops it from bootstrapping again.
         return
+    detected = hosts.detect()
+    if detected is not None and detected.name != "herdr-tui":
+        detected.current_terminal()
+        return
     if shutil.which("herdr"):
         if runtime.in_workspace():
             return
@@ -119,6 +128,10 @@ def bootstrap(args):
         question = f"Herdr is not installed. Install it with `curl -fsSL {INSTALL_URL} | sh`?"
     if not sys.stdin.isatty():
         return
+    import questionary
+
+    from .prompts import STYLE
+
     if not questionary.confirm(question, default=False, style=STYLE).unsafe_ask():
         return
     if not shutil.which("herdr"):

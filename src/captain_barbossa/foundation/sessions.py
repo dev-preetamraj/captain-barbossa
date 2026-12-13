@@ -178,7 +178,39 @@ def find_session(current, target):
     return found[0]
 
 
-def read_session(project, session_id, pane=None, *, max_bytes=None):
+def host_namespace(record):
+    binding = record.get("host") or {}
+    return tuple(binding.get(key) for key in ("host", "endpoint", "app_socket"))
+
+
+def check_session_pane(meta, pane, *, allow_app_move=False):
+    """Validate a launch destination and return whether it would change the binding."""
+    if pane is None or (
+        meta.get("workspace") == pane["workspace_id"]
+        and host_namespace(meta) == host_namespace(pane)
+    ):
+        return False
+    host = pane.get("host") or {}
+    if not (
+        allow_app_move
+        and host.get("host") == "herdr-app"
+        and host.get("space") == pane["workspace_id"]
+    ):
+        raise CaptainError("This session belongs to another Herdr workspace or host.")
+    roster = meta.get("crew", {})
+    if not isinstance(roster, dict) or not all(isinstance(row, dict) for row in roster.values()):
+        raise CaptainError("Cannot verify the saved crew roster; resume refused.")
+    live = [
+        str(row.get("name", key)) for key, row in roster.items() if row.get("status") != "dismissed"
+    ]
+    if live:
+        raise CaptainError(
+            f"Cannot move this session to the Herdr app with live crew: {', '.join(live)}."
+        )
+    return True
+
+
+def read_session(project, session_id, pane=None, *, max_bytes=None, allow_app_move=False):
     """Open only the selected session's metadata; never initialize or repair state."""
     if not session_id:
         raise CaptainError("Start captain first, or pass --session <id>.")
@@ -190,8 +222,7 @@ def read_session(project, session_id, pane=None, *, max_bytes=None):
     meta = read_json(directory / "session.json", max_bytes=max_bytes)
     if not isinstance(meta, dict) or meta.get("project") != str(project.resolve()):
         raise CaptainError("This session belongs to another project.")
-    if pane is not None and meta.get("workspace") != pane["workspace_id"]:
-        raise CaptainError("This session belongs to another Herdr workspace.")
+    check_session_pane(meta, pane, allow_app_move=allow_app_move)
     return Session(directory, meta)
 
 
@@ -324,6 +355,8 @@ def session(project, pane, session_id=None, create=False, *, allow_dead_workspac
         meta_path = directory / "session.json"
         if meta_path.exists():
             meta = read_json(meta_path)
+            if pane is not None and host_namespace(meta) != host_namespace(pane):
+                raise CaptainError("This session belongs to another terminal host.")
             if meta["project"] != str(project) or (
                 pane is not None
                 and meta["workspace"] != pane["workspace_id"]
@@ -338,6 +371,8 @@ def session(project, pane, session_id=None, create=False, *, allow_dead_workspac
                 "workspace": pane["workspace_id"] if pane is not None else None,
                 "crew": {},
             }
+            if pane is not None and pane.get("host"):
+                meta["host"] = pane["host"]
             write_json(meta_path, meta)
         if pane is not None and meta["workspace"] == pane["workspace_id"]:
             backfill_terminal_id(directory, pane)

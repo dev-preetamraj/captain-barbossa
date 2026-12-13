@@ -7,6 +7,20 @@ order: 14
 
 Use optional settings files to share project defaults or set your own preferences across projects. No configuration file is required; missing files fall back to shipped defaults.
 
+## Herdr desktop app behavior
+
+Host detection needs no new Captain setting. In app sessions, foreground crew use
+tabs regardless of `[crew] placement` or TUI layout shapes. Concrete split requests
+fail. `[panel] enabled` installs and selects the [desktop side panel](captain.md#desktop-side-panel)
+at launch. The manual `panel` command is for Herdr TUI only. If no panel opens,
+`[dashboard] enabled` opens an unfocused Dashboard tab instead of splitting the
+captain's pane. The app does not use `[dashboard] ratio`.
+
+All provider, model, permission and checkout settings otherwise keep their normal
+layering. `HERDR_APP_HOME` selects the app control socket; the terminal's
+`HC_TERMINAL_SOCKET` independently selects Core, and their placement labels must
+agree. Do not fabricate either terminal identity.
+
 ## Where the files live
 
 | File | Scope |
@@ -132,7 +146,7 @@ the matching `[models.<provider>]` table, including overrides. `pi` has no fixed
 catalog: tiers use a recognized complete provider family or Gemini variants from `pi --list-models`, not a ranking of arbitrary authenticated models. Overrides use the `provider/model` IDs pi prints.
 
 Dashboard `prices_file` expands `~`. Changing `interval` requires restarting the dashboard process, not the captain, because it reads the setting when its loop starts. A failure to open an enabled
-dashboard prints `captain: no dashboard pane: ...` but does not stop the captain.
+dashboard prints a warning but does not stop the captain.
 
 ## Unknown and invalid values
 
@@ -190,14 +204,19 @@ Dashboard, placement, model, and plugin defaults are listed on their own pages. 
 | `[panel]` key | Shipped default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Open the side panel at terminal captain launch |
-| `ratio` | `0.7` | Share of the split the captain keeps; the panel gets the rest |
-| `interval` | `1.0` | Seconds between panel refreshes and viewer return checks |
+| `generated_notes` | `true` | Desktop Next tip requests may refill the generated tip pool with a model call; `false` uses bundled notes only |
+| `ratio` | `0.7` | Herdr TUI only. Share of the split the captain keeps |
+| `interval` | `1.0` | Herdr TUI only. Seconds between panel refreshes and viewer return checks |
 | `query_timeout` | `0.5` | Seconds allowed per Git or Herdr snapshot query; not the per-file diff timeout |
 | `git_recheck` | `60.0` | Seconds before repeating Git metadata and executable safety checks, including previously refused checks |
 
-`enabled` and `ratio` apply on the next captain launch. The other keys are read
-when the panel starts, so restart the panel to apply changes. The ratio must be
-above 0 and below 1, and all three time values must be positive.
+`enabled` and `ratio` apply on the next captain launch. `generated_notes` is read
+on each note request and refill; see [generated notes](dashboard.md#generated-empty-state-notes)
+for token costs. Herdr TUI reads its remaining settings when the panel starts,
+so restart the TUI panel to apply changes. The desktop
+mods set their own refresh intervals. Desktop Git reads still use `query_timeout`
+and `git_recheck`. The ratio must be above 0 and below 1, and all three time values
+must be positive.
 
 ## See also
 

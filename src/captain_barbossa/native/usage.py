@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -12,7 +13,7 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-from ..foundation import config, store
+from ..foundation import config, read_cache, store
 from ..foundation.runtime import CaptainError
 from ..transport import protocol_state
 from . import history_manifest, models
@@ -285,8 +286,6 @@ def _claude_usage(events_path, *, cached_only=True, transcripts=None):
     we resolve. Returns None when neither yields a usable turn. Never raises, and never
     blocks on the network. Pass cached_only=False to opt into price-cache refresh writes.
     """
-    # ponytail: re-reads every transcript whole on each call, so a long session re-parses
-    # a large file each refresh tick; carry byte offsets like read_cursor if it drags.
     if transcripts == []:
         return None
     transcripts = _transcript_paths(events_path) if transcripts is None else transcripts
@@ -294,50 +293,152 @@ def _claude_usage(events_path, *, cached_only=True, transcripts=None):
         return _codex_usage(events_path, cached_only=cached_only)
 
     prices = _prices(cached_only=cached_only)
-    totals = dict.fromkeys(_FIELDS, 0)
-    cost, spend, last = 0.0, [], None
-    seen = set()
-    for transcript in transcripts:
-        for record in records(transcript):
-            if record.get("type") != "assistant":
-                continue
-            message = record.get("message")
-            if not isinstance(message, dict):
-                continue
-            usage = message.get("usage")
-            if not isinstance(usage, dict):
-                continue
-            # One API response is written once per content block (thinking, then each
-            # tool_use) and every copy repeats the whole response's usage.
-            call = message.get("id")
-            if isinstance(call, str):
-                if call in seen:
-                    continue
-                seen.add(call)
-            counts = {name: _count(usage.get(field)) for name, field in _FIELDS.items()}
-            for name, value in counts.items():
-                totals[name] += value
-            # Synthetic turns report all-zero usage; they would blank the context.
-            if not any(counts.values()):
-                continue
-            model = message.get("model")
-            last = (counts, model)
-            price = _for_model(prices, model)
-            if price is None:
-                cost = None
-            elif cost is not None:
-                turn = _turn_cost(price, counts, _write_1h(usage))
-                cost += turn
-                stamp = _epoch(record.get("timestamp"))
-                if stamp is not None:
-                    spend.append((stamp, turn))
+    try:
+        return _cached_claude_usage(transcripts, prices, cached_only)
+    except read_cache.ERRORS:
+        pass
+    state, seen = _claude_state(), set()
 
-    if last is None:
+    def first(call):
+        if call in seen:
+            return False
+        seen.add(call)
+        return True
+
+    for transcript in transcripts:
+        _claude_accumulate(records(transcript, required_key="usage"), prices, state, first)
+    return _claude_frame(state, cached_only)
+
+
+def _claude_state():
+    return {"totals": dict.fromkeys(_FIELDS, 0), "cost": 0.0, "spend": [], "last": None}
+
+
+def _claude_accumulate(rows, prices, state, first):
+    for record in rows:
+        if record.get("type") != "assistant":
+            continue
+        message = record.get("message")
+        if not isinstance(message, dict):
+            continue
+        usage = message.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        # Each content block repeats the response's usage, even across append boundaries.
+        call = message.get("id")
+        if isinstance(call, str) and not first(call):
+            continue
+        counts = {name: _count(usage.get(field)) for name, field in _FIELDS.items()}
+        for name, value in counts.items():
+            state["totals"][name] += value
+        if not any(counts.values()):
+            continue
+        model = message.get("model")
+        state["last"] = counts, model
+        price = _for_model(prices, model)
+        if price is None:
+            state["cost"] = None
+        elif state["cost"] is not None:
+            turn = _turn_cost(price, counts, _write_1h(usage))
+            state["cost"] += turn
+            stamp = _epoch(record.get("timestamp"))
+            if stamp is not None:
+                state["spend"].append((stamp, turn))
+
+
+def _claude_frame(state, cached_only):
+    if state["last"] is None:
         return None
-    counts, model = last
-    return _frame(
-        totals, _context(counts), context_limit(model, cached_only=cached_only), model, cost, spend
+    counts, model = state["last"]
+    frame = _frame(
+        state["totals"],
+        _context(counts),
+        context_limit(model, cached_only=cached_only),
+        model,
+        state["cost"],
+        state["spend"],
     )
+    if not state["spend"] and state.get("timed") and state["cost"] is not None:
+        frame["rate"] = 0.0
+    return frame
+
+
+def _transcript_edges(handle, size):
+    handle.seek(0)
+    head = handle.read(min(size, 256))
+    handle.seek(max(0, size - 256))
+    return hashlib.sha256(head + handle.read(min(size, 256))).hexdigest()
+
+
+def _complete_records(handle):
+    for line in handle:
+        if not line.endswith(b"\n"):
+            # A partial final record is retried, never committed into the cursor.
+            raise ValueError("Transcript has an incomplete final line")
+        text = line.decode("utf-8", errors="replace")
+        if '"usage"' not in text and "\\u" not in text:
+            continue
+        try:
+            record = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            yield record
+
+
+def _cached_claude_usage(transcripts, prices, cached_only):
+    paths = [Path(path) for path in transcripts]
+    stamps = [read_cache.signature(path.stat()) for path in paths]
+    namespace = "claude:" + read_cache.key([list(map(str, paths)), prices])
+    with read_cache.transaction(namespace) as cache:
+        state = cache.get("state")
+        previous = state.get("stamps", []) if isinstance(state, dict) else []
+        reusable = len(previous) == len(stamps) and all(
+            old == new or (index == len(stamps) - 1 and old[:2] == new[:2] and old[2] < new[2])
+            for index, (old, new) in enumerate(zip(previous, stamps))
+        )
+        cutoff = time.time() - RATE_WINDOW
+        if reusable and state.get("cutoff", cutoff) > cutoff:
+            reusable = False  # A backward clock jump can bring pruned spend back into view.
+        if reusable and previous[-1] != stamps[-1]:
+            with paths[-1].open("rb") as handle:
+                reusable = _transcript_edges(handle, previous[-1][2]) == state["edges"][-1]
+        if not reusable:
+            cache.clear()
+            state = _claude_state()
+            state.update(stamps=[], edges=[])
+        for index, (path, stamp) in enumerate(zip(paths, stamps)):
+            if reusable and previous[index] == stamp:
+                continue
+            offset = previous[index][2] if reusable else 0
+            with path.open("rb") as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode) or read_cache.signature(info) != stamp:
+                    raise ValueError("Transcript changed while opening")
+                if offset and _transcript_edges(handle, offset) != state["edges"][index]:
+                    # Replacement or rewrite, not the native writer's append-only tail.
+                    cache.clear()
+                    raise ValueError("Transcript prefix changed")
+                handle.seek(offset)
+                _claude_accumulate(
+                    _complete_records(handle),
+                    prices,
+                    state,
+                    lambda call: cache.first("call:" + read_cache.key(call)),
+                )
+                if read_cache.signature(os.fstat(handle.fileno())) != stamp:
+                    raise ValueError("Transcript changed while reading")
+                edge = _transcript_edges(handle, stamp[2])
+            if reusable:
+                state["edges"][index] = edge
+            else:
+                state["edges"].append(edge)
+        state["stamps"] = stamps
+        state["timed"] = state.get("timed", False) or bool(state["spend"])
+        state["cutoff"] = cutoff
+        state["spend"] = [entry for entry in state["spend"] if entry[0] >= cutoff]
+        cache.put("state", state)
+        return _claude_frame(state, cached_only)
 
 
 def _codex_usage(events_path, *, cached_only=True, rollout=None, sessions_root=None):
@@ -650,11 +751,15 @@ def journal(path, max_bytes=JOURNAL_BYTES):
     return result
 
 
-def records(path):
-    """Yield the JSON objects of a JSONL file, skipping anything unreadable."""
+def records(path, *, required_key=None):
+    """Yield JSONL objects, optionally skipping lines that cannot contain a required key."""
+    marker = json.dumps(required_key) if required_key is not None else None
     try:
         with Path(path).open(encoding="utf-8", errors="replace") as handle:
             for line in handle:
+                # Escaped keys still need decoding; tool results usually need none.
+                if marker is not None and marker not in line and "\\u" not in line:
+                    continue
                 try:
                     record = json.loads(line)
                 except ValueError:

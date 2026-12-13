@@ -2,6 +2,7 @@ import io
 import subprocess
 import sys
 from contextlib import chdir, redirect_stderr
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -40,7 +41,17 @@ class SidePanelLaunchTests(SessionCase):
         )
         self.exec = self.enterContext(patch.object(launch.os, "execvpe"))
         self.herdr = self.enterContext(patch.object(runtime, "herdr", side_effect=self._herdr))
-        self.dashboard = self.enterContext(patch.object(launch, "start_dashboard"))
+        self.dashboard = Mock()
+        self.enterContext(
+            patch.dict(
+                launch.host_ui.IMPLEMENTATIONS,
+                {
+                    "herdr-tui": replace(
+                        launch.host_ui.for_host("herdr-tui"), dashboard=self.dashboard
+                    ),
+                },
+            )
+        )
         self.panel = {"pane_id": "w1:p2", "terminal_id": "panel-terminal"}
 
     def _herdr(self, *args, **kwargs):
@@ -62,6 +73,44 @@ class SidePanelLaunchTests(SessionCase):
 
     def calls(self):
         return [call.args for call in self.herdr.call_args_list]
+
+    def test_app_panel_suppresses_dashboard_without_tui_presentations(self):
+        self.configure("\n[dashboard]\nenabled = true\n")
+        self.pane["host"] = {
+            "host": "herdr-app",
+            "endpoint": "/core.sock",
+            "app_socket": "/app.sock",
+            "terminal_id": "t1",
+            "space": "space1",
+            "tab": "tab1",
+            "pane": "pane1",
+        }
+        panel = Mock(return_value={"app_panel": {"space": "space1"}})
+        board = Mock()
+        presentation = replace(launch.host_ui.for_host("herdr-app"), panel=panel, dashboard=board)
+        with (
+            patch.object(launch.hosts.HerdrApp, "rename_tab"),
+            patch.object(launch.hosts.HerdrApp, "label_captain"),
+            patch.dict(launch.host_ui.IMPLEMENTATIONS, {"herdr-app": presentation}),
+        ):
+            notice = self.launch()
+        self.assertEqual(notice, "")
+        panel.assert_called_once_with(self.pane, self.project, self.overrides)
+        board.assert_not_called()
+        self.assertEqual(store.read_json(self.captain_record)["app_panel"], {"space": "space1"})
+        self.herdr.assert_not_called()
+        self.dashboard.assert_not_called()
+        self.server.assert_not_called()
+        self.exec.assert_called_once()
+        self.assertEqual(store.read_json(self.captain_record)["host"], self.pane["host"])
+
+    def test_app_cannot_resume_tui_session_before_native_or_tui_launch(self):
+        self.pane["host"] = {"host": "herdr-app"}
+        args = cli.parser().parse_args(["--agent", "pi", "--session", self.session_id])
+        with self.assertRaisesRegex(CaptainError, "another Herdr workspace or host"):
+            launch.launch(args, self.pane, self.project)
+        self.herdr.assert_not_called()
+        self.exec.assert_not_called()
 
     def test_defaults_leave_the_native_captain_alone(self):
         self.assertEqual(self.launch(), "")

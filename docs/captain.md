@@ -26,6 +26,38 @@ dismissal checks, exit cleanup, `inspect`, `do`, `quiet`, and pi RPC launch-plan
 all follow the binding. Coordination stays in the canonical project namespace.
 Settings and repo memory also follow the checkout; see [Settings](settings.md).
 
+## Start in the Herdr desktop app
+
+Run the same `captain --agent pi` command inside an existing local app terminal.
+Captain detects the host from the terminal's own identity, not keyboard focus.
+App crew open in new tabs in the same space without selecting them.
+
+To resume a session from a local app terminal, run `captain --resume` to open
+the picker, pass a name or ID to `--resume`, or run `captain --session ID`.
+A session saved in Herdr TUI or another app space can move if no crew are live.
+On a move, Captain rebinds the session to the current terminal without reusing
+the old TUI crew server or panel. If live crew block the move, Captain names them.
+
+When you resume in the saved app space, Captain uses saved records to reattach
+crew without opening replacement tabs. Moving a crew tab does not prevent
+reattachment if Captain can still verify its terminal. If reattachment fails,
+[`status`](crew.md#checking-crew-status) reports why.
+
+Enable the [desktop side panel](#desktop-side-panel) to monitor crew and review
+changes in Herdr. The app does not support managed captain checkouts, remote
+spaces, splits, relayout, the TUI panel's embedded viewer or recruitment from
+legacy sessions stored in the temp root.
+
+Run `captain dashboard` in an app terminal, or enable `[dashboard]` to open an
+unfocused Dashboard tab at launch when no panel opens. See [Dashboard](dashboard.md).
+
+On exit, Captain checks for unlanded crew work as in Herdr TUI. Captain preserves
+crew with unlanded work and retires other foreground crew when it can confirm
+managed-writer shutdown. The shared Core server stays running. For a crew that
+cannot reattach, [`dismiss`](crew.md#dismissing) completes cleanup only when the
+reachable Core reports that the terminal is gone. App sessions follow the same
+[age and unresolved-work rules](memory.md#prune-old-sessions) as TUI sessions.
+
 ## Start a captain in a new worktree
 
 ```sh
@@ -130,11 +162,55 @@ resume a terminal captain:
 enabled = true
 ```
 
-The panel opens on the right and the native captain keeps keyboard focus.
-Click the panel or use Herdr's pane navigation before using the
+A successful panel launch replaces the automatic usage dashboard on either host.
+
+### Desktop side panel
+
+The Agents sidebar's Huddle cards discover captains from terminal session labels,
+including captains with no crew or an absent or ended space-registry entry.
+Crew avatars appear immediately from their parent labels and native status;
+finished terminals remain visible. Session snapshots enrich the cards with the
+captain model, questions, background reports and usage. Unknown totals are omitted.
+Click a card or title to focus its captain, or a crew avatar to select and focus
+that crew; navigation rechecks terminal identity before focusing.
+
+Captain installs and selects a personal `captain` layout without editing Herdr's
+shipped layout or mods. Huddle cards replace the Agents block on the left;
+Spaces and unrelated agents remain available. If the Captain layout is already
+active, installation switches to the main layout and back to reload the mods,
+then restores the previously focused pane.
+
+The Captain tab on the right shows the active space's captain and crew, with
+status and task rows. Click a row or Huddle avatar to open a background report
+or a verified live terminal. A terminal with an existing pane opens there;
+a pane-less terminal opens inline in the panel. Click the same avatar again to
+restore the previous panel view without stopping the crew. There is no separate
+crew details screen or return binding.
+
+The overview includes expandable installed-version release notes. With no crew,
+it shows a bundled engineering concept or Captain tip. Only clicking **Next tip**
+requests a generated note; polling and reopening consume none. Generated refills
+spend model tokens and can be disabled with `[panel] generated_notes = false`.
+See the [Captain panel guide](dashboard.md#herdr-app-captain-panel) for details.
+
+The right-hand Files tab stays unchanged. Changes reads the checkout containing
+the focused pane's working directory, or the space's folder when no pane working
+directory is available. Select a file to see a wrapped diff with line numbers,
+changed-word emphasis and Python syntax colors. The diff preview is read-only.
+The separate **Commit** button stages all changes in the displayed checkout,
+not just the selected file, and commits them with the entered message.
+
+See [desktop troubleshooting](troubleshooting.md#desktop-side-panel) to resolve
+an installation warning or switch back to your previous layout. The mods read
+session and checkout data through [`captain panel-data`](cli.md#side-panel-and-dashboard).
+
+### TUI side panel
+
+In Herdr TUI, the panel opens on the right and the native captain keeps keyboard
+focus. Click the panel or use Herdr's pane navigation before using the
 [panel controls](#side-panel-controls). See [panel settings](settings.md#side-panel-settings)
 to change the split or refresh cadence, and [placement](placement.md#side-panel-crew-server)
-for where foreground crew run. The panel replaces the automatic usage dashboard.
+for where foreground crew run. The remaining panel instructions apply to Herdr TUI.
 
 ### Read the session at a glance
 
@@ -257,8 +333,9 @@ main checkout, run `captain --session ID recover` to read the saved state even a
 managed checkout disappears. Recovery reports the missing checkout instead of
 reading repo memory from main. If the launch failed before writing session metadata,
 use `worktree list` to inspect the registration. The nonblocking fleet wait checks
-fresh notifications. Ordinary terminal session use must match its project and Herdr
-workspace; dead-workspace dismissal has a separate recovery path.
+fresh notifications. Commands that act on live crew must match the session's
+project and Herdr workspace. Dismissal has a separate recovery path when the
+workspace is gone.
 
 ## Naming and resuming sessions
 
@@ -272,7 +349,8 @@ captain --resume "auth refactor"
 shared by multiple sessions is ambiguous; use the ID. Resume validates and starts in
 the saved checkout, including its settings, and refuses a missing or replaced one.
 Legacy sessions without a binding still use their recorded project root. Rename and
-resume do not combine with a subcommand.
+resume do not combine with a subcommand. A session with no live crew can move
+from Herdr TUI or another app space to a [local app terminal](#start-in-the-herdr-desktop-app).
 
 Start from the main checkout and pending-session resume lookup skip unreadable checkout records with a warning naming each path.
 Launch from a linked checkout refuses when an unreadable record could hide a reservation.

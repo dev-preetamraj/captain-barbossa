@@ -28,8 +28,9 @@ from .commands.update_check import upgrade
 from .coordination import events, protocol
 from .coordination.crew import Crew
 from .coordination.events import mail_context, receipt_for
-from .foundation import checkout_identity, config
-from .foundation.runtime import HERDR_ERRORS, CaptainError, current_pane
+from .foundation import checkout_identity, config, hosts
+from .foundation.hosts import current_pane
+from .foundation.runtime import HERDR_ERRORS, CaptainError
 from .foundation.sessions import (
     checkout_session,
     find_session,
@@ -44,7 +45,7 @@ from .lifecycle.retention import PRUNE_DAYS
 from .lifecycle.retirement import artifact_command
 from .memory import REPO_RELATIONS, RULEBOOK_FILES, memory
 from .native.models import PROVIDERS, TIER_NAMES, models_for, tiers_for
-from .workspace import dashboard, worktree_launch, worktree_resume
+from .workspace import dashboard, host_ui, worktree_launch, worktree_resume
 from .workspace.layout import HERDR_DIRECTIONS
 from .workspace.onboarding import bootstrap
 from .workspace.prompts import PLACEMENTS, pick_session
@@ -314,6 +315,19 @@ def parser(*, plan=False):
         action="store_true",
         help="print one frame and exit, for a token and cost reading with no pane",
     )
+    data = commands.add_parser("panel-data", help="read versioned panel JSON")
+    data_commands = data.add_subparsers(dest="panel_data_command", required=True)
+    data_commands.add_parser("snapshot", help="read crew, accounting and changed files")
+    data_commands.add_parser("captain", help="verify the existing live captain app terminal")
+    data_commands.add_parser("changes", help="read changed files; session optional")
+    data_commands.add_parser("note", help="consume a cached plain-text note; refill asynchronously")
+    for name in ("report", "terminal"):
+        selection = data_commands.add_parser(name, help=f"read a crew's {name}")
+        selection.add_argument("--crew", required=True, help="exact crew name")
+        selection.add_argument("--incarnation", required=True, help="selected crew incarnation")
+    diff = data_commands.add_parser("diff", help="read pre-laid-out changed-file diff rows")
+    diff.add_argument("--path", required=True, help="relative changed-file path")
+    diff.add_argument("--width", type=int, required=True, help="viewport width in cells (20..500)")
     panel = commands.add_parser("panel", help="open the captain side panel in this pane")
     panel_commands = panel.add_subparsers(dest="panel_command")
     panel_return = panel_commands.add_parser(
@@ -440,6 +454,8 @@ def print_session(args):
 def resume_target(args):
     """Choose a session and validate its saved checkout before changing cwd."""
     current = active_project()
+    detected = hosts.detect()
+    app = detected is not None and detected.name == "herdr-app"
     if args.resume:
         try:
             row = find_session(current, args.resume)
@@ -458,6 +474,8 @@ def resume_target(args):
                         f"{captain_worktrees.format_unreadable(unreadable)}"
                     ) from exc
                 raise
+            if app:
+                raise CaptainError("Managed captain checkouts are not supported in the Herdr app.")
             if pending["phase"] in ("removing", "removed") or pending.get("removal_request"):
                 raise CaptainError("Captain checkout is removed or pending removal.")
             checkout = captain_worktrees.validate(pending, branch=False)
@@ -482,6 +500,10 @@ def resume_target(args):
     if not os.path.isdir(row[0]):
         raise CaptainError(f"Project {row[0]} of session {row[2]} is not a directory here.")
     saved = read_session(Path(row[0]), row[2])
+    if app or saved.meta.get("host"):
+        if app and saved.meta.get("captain_checkout"):
+            raise CaptainError("Managed captain checkouts are not supported in the Herdr app.")
+        read_session(Path(row[0]), row[2], current_pane(), allow_app_move=app)
     os.chdir(str(checkout_identity.resolve(saved.meta)))
     args.session = row[2]
     return Path(row[0])
@@ -611,6 +633,11 @@ def main(argv=None):
                 "invalid-arguments", "--base and --worktree-path require --worktree."
             )
         if args.worktree is not None:
+            detected = hosts.detect()
+            if detected is not None and detected.name != "herdr-tui":
+                raise CaptainError(
+                    "Managed captain checkouts are not supported in the Herdr app yet."
+                )
             if (
                 args.command
                 or args.session
@@ -744,7 +771,19 @@ def main(argv=None):
         if args.command == "status":
             status_crew(args, None, active_project())
             return 0
+        if args.command == "panel-data":
+            from .workspace import panel_data
+
+            resolver = (
+                checkout_identity.enclosing
+                if not args.session and args.panel_data_command in ("changes", "diff")
+                else active_project
+            )
+            return panel_data.run(args, resolve_project=resolver)
         if args.command == "panel":
+            detected = hosts.detect()
+            if detected is not None and detected.name != "herdr-tui":
+                raise CaptainError("The side panel is not available in the Herdr app yet.")
             if args.panel_command == "return":
                 from .workspace.panel_binding import return_to_list
 
@@ -768,6 +807,8 @@ def main(argv=None):
         pane = None if paneless or paneless_target(args) else current_pane()
         project = project_root() if as_crew and args.command in CREW_VERBS else active_project()
         if pane is not None:
+            if args.command == "relayout" and not hosts.restore(pane)[0].capabilities.relayout:
+                raise CaptainError(f"{args.command} is not available for this terminal host.")
             pump_mail(args, pane, project)
         if args.command == "crew":
             create_crew(args, pane, project)
@@ -792,10 +833,13 @@ def main(argv=None):
             current = read_session(project, args.session, pane)
             do.run(args, current.directory, project, current.meta)
         elif args.command == "dashboard":
+            presentation = host_ui.for_host(hosts.restore(pane)[0].name)
             if args.once:
                 print(dashboard.render(read_session(project, args.session, pane)))
+            elif presentation.dashboard_runner is None:
+                raise CaptainError("dashboard is not available for this terminal host.")
             else:
-                dashboard.run_dashboard(args, pane, project)
+                presentation.dashboard_runner(args, pane, project)
         elif args.command == "dismiss":
             dismiss_crew(args, pane, project)
         elif args.command == "relayout":

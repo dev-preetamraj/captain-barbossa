@@ -7,9 +7,17 @@ import subprocess
 import time
 from dataclasses import dataclass
 
+from ..foundation import read_cache
 from ..foundation.processes import terminate_process_group
 from ..foundation.runtime import CaptainError
-from ..foundation.safe_read import check_deadline, decode_text, git_command, private_git, read_bytes
+from ..foundation.safe_read import (
+    byte_reader,
+    check_deadline,
+    decode_text,
+    git_command,
+    private_git,
+    read_bytes,
+)
 
 # One flag set for the counts, the file list and each file's diff, so they agree.
 DIFF = (
@@ -146,9 +154,9 @@ def _base(executable, root, timeout):
     return base.decode("ascii").strip()
 
 
-def _read_text(root, path):
+def _read_text(root, path, *, reader=None):
     try:
-        data, cut = read_bytes(root, path, DIFF_LIMIT)
+        data, cut = reader(path, DIFF_LIMIT) if reader else read_bytes(root, path, DIFF_LIMIT)
         if cut:
             data = data[: data.rfind(b"\n") + 1]
         return decode_text(data), cut
@@ -188,20 +196,56 @@ def _untracked(executable, root, timeout):
         raise UntrackedLimitError("Too many untracked files to read.")
     deadline = time.monotonic() + timeout
     paths = [path for path in data.decode("utf-8", errors="replace").split("\0") if path]
+    if not paths:
+        return (), 0, 0
+    try:
+        with read_cache.transaction(
+            "untracked:" + read_cache.key([str(root), DIFF_LIMIT])
+        ) as cache:
+            return _untracked_entries(root, paths, deadline, cache)
+    except read_cache.ERRORS:
+        return _untracked_entries(root, paths, deadline)
+
+
+def _untracked_entries(root, paths, deadline, cache=None):
     entries, added = [], 0
-    for path in paths:
-        check_deadline(deadline)
-        # A file past DIFF_LIMIT undercounts.
-        text, _ = _read_text(root, path)
-        count = None if text is None else text.count("\n") + bool(text and not text.endswith("\n"))
-        added += count or 0
-        entries.append(FileChange(UNTRACKED, path, count, None if count is None else 0))
+    with byte_reader(root) as reader:
+        for path in paths:
+            check_deadline(deadline)
+            count = _untracked_count(root, path, reader, cache)
+            added += count or 0
+            entries.append(FileChange(UNTRACKED, path, count, None if count is None else 0))
     return tuple(entries), added, len(paths)
 
 
+def _untracked_count(root, path, reader, cache):
+    stamp = None
+    if cache is not None:
+        try:
+            stamp = read_cache.signature(reader.metadata(path))
+        except (CaptainError, OSError):
+            return None
+        saved = cache.get(path)
+        if saved is not None and saved[0] == stamp:
+            count = saved[1]
+            if count is None or type(count) is int and count >= 0:
+                return count
+            raise ValueError("Invalid cached line count")
+    # A file past DIFF_LIMIT undercounts, just as its bounded diff does.
+    text, _ = _read_text(root, path, reader=reader)
+    count = None if text is None else text.count("\n") + bool(text and not text.endswith("\n"))
+    if cache is not None and stamp == read_cache.signature(reader.metadata(path)):
+        cache.put(path, [stamp, count])
+    return count
+
+
 def read(executable, root, timeout):
-    base = _base(executable, root, timeout)
-    tracked, tracked_cut = _tracked(executable, root, base, timeout)
+    try:
+        tracked, tracked_cut = _tracked(executable, root, "HEAD", timeout)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 128:
+            raise
+        tracked, tracked_cut = _tracked(executable, root, _base(executable, root, timeout), timeout)
     entries, added, count = _untracked(executable, root, timeout)
     files = (*tracked.files, *entries) if not tracked_cut else ()
     return Changes(

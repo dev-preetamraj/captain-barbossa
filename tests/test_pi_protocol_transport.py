@@ -87,6 +87,62 @@ class PiProtocolTransportTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_priced_tool_turn_emits_cumulative_usage_before_settlement(self):
+        source = extension("/unused/socket", "x" * 64)
+        probe = source.replace(
+            "import { createConnection } from 'node:net';",
+            "const createConnection = () => socket;",
+        ).replace("export default function(pi)", "function install(pi)")
+        probe += r"""
+const handlers = {}, listeners = {}, frames = [], entries = [];
+const socket = {
+  writableLength: 0,
+  on: (name, fn) => { listeners[name] = fn; },
+  write: line => frames.push(JSON.parse(line)),
+  destroy: () => {},
+};
+const ctx = {
+  sessionManager: {getSessionId: () => 'native', getEntries: () => entries},
+  getContextUsage: () => ({tokens:12, contextWindow:100}),
+};
+install({on: (name, fn) => { handlers[name] = fn; }});
+handlers.session_start({}, ctx);
+listeners.data(Buffer.from('{"authenticated":true}\n'));
+handlers.agent_start();
+const message = {role:'assistant', stopReason:'toolUse', usage:{input:10, cost:{total:0.125}}};
+entries.push({type:'message', message}, {type:'usage', usage:{output:2, cost:{total:0.25}}});
+handlers.turn_end({outcome:'completed', message, toolResults:[{role:'toolResult'}]}, ctx);
+const beforeSettle = frames.splice(0);
+entries.push({type:'message', message:{usage:{input:12, cost:{total:0.5}}}});
+handlers.turn_end({outcome:'completed'}, ctx);
+handlers.agent_settled({aborted:false}, ctx);
+handlers.session_shutdown();
+console.log(JSON.stringify({beforeSettle, frames}));
+"""
+        result = subprocess.run(
+            ["node", "--input-type=module"],
+            input=probe,
+            text=True,
+            capture_output=True,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        trace = json.loads(result.stdout)
+        before_settle = trace["beforeSettle"]
+        self.assertEqual([frame["kind"] for frame in before_settle], ["ready", "turn", "usage"])
+        snapshot = before_settle[-1]["data"]
+        self.assertEqual(snapshot["cost"], 0.375)
+        self.assertEqual(snapshot["totals"]["input"], 10)
+        self.assertEqual(snapshot["totals"]["output"], 2)
+        self.assertEqual(snapshot["context"], {"tokens": 12, "contextWindow": 100})
+        next_usage, settlement, final_usage = trace["frames"]
+        self.assertEqual(next_usage["kind"], "usage")
+        self.assertEqual(next_usage["data"]["cost"], 0.875)
+        self.assertEqual(next_usage["data"]["totals"]["input"], 22)
+        self.assertEqual(settlement, {"kind": "turn", "data": {"state": "completed"}})
+        self.assertEqual(final_usage, next_usage)
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
     def test_abort_requires_confirmed_settlement(self):
         source = extension("/unused/socket", "x" * 64)
         probe = source.replace(
