@@ -166,7 +166,9 @@ Actions are `read`, `search`, `edit`, `test`, `build`, `format`, `commit`, `vers
 
 The [desktop side panel](captain.md#desktop-side-panel) uses `panel-data` for
 read-only JSON. Run `captain --session ID panel-data ...` with the project as the
-working directory.
+working directory. Passive reads may maintain a bounded, disposable accounting and
+file-count cache under the state root's `read-cache/`, never in the checkout. Cache
+failures fall back to ordinary reads; no assignments, receipts or source files change.
 A selected session is required except for `changes` and `diff`: without
 `--session`, those read the checkout enclosing cwd and return `session_id: null`.
 A linked worktree reads its own changes, not the primary checkout's. No request

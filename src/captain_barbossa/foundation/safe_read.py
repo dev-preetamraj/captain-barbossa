@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack, contextmanager
+from functools import lru_cache
 from pathlib import Path
 
 from .runtime import CaptainError
@@ -91,30 +92,95 @@ def _open_root(root):
 def _open(root, path):
     """Walk from an authorized canonical root without following swapped-in symlinks."""
     path = relative(root, path)
-    with _open_root(root) as root_fd:
-        fd = root_fd
-        try:
-            for index, part in enumerate(path.parts):
-                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                if index < len(path.parts) - 1:
-                    flags |= os.O_DIRECTORY
-                next_fd = os.open(part, flags, dir_fd=fd)
-                if fd != root_fd:
-                    os.close(fd)
-                fd = next_fd
-            yield fd
-        finally:
+    with _open_root(root) as root_fd, _open_at(root_fd, path) as fd:
+        yield fd
+
+
+@contextmanager
+def _open_at(root_fd, path):
+    fd = root_fd
+    try:
+        for index, part in enumerate(path.parts):
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            if index < len(path.parts) - 1:
+                flags |= os.O_DIRECTORY
+            next_fd = os.open(part, flags, dir_fd=fd)
             if fd != root_fd:
+                os.close(fd)
+            fd = next_fd
+        yield fd
+    finally:
+        if fd != root_fd:
+            os.close(fd)
+
+
+class _ByteReader:
+    def __init__(self, root, root_fd):
+        self.root, self.root_fd = root, root_fd
+        self.directories = {}
+
+    @contextmanager
+    def parent(self, path):
+        parts = relative(self.root, path).parts
+        fd = self.root_fd
+        with ExitStack() as temporary:
+            for index, part in enumerate(parts[:-1]):
+                info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISDIR(info.st_mode):
+                    raise NotADirectoryError("Path component is not a no-follow directory")
+                key = parts[: index + 1]
+                identity = info.st_dev, info.st_ino
+                saved = self.directories.get(key)
+                if saved is not None and saved[0] != identity:
+                    os.close(saved[1])
+                    del self.directories[key]
+                    saved = None
+                if saved is None:
+                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                    opened = os.fstat(child)
+                    saved = ((opened.st_dev, opened.st_ino), child)
+                    if len(self.directories) < 256:
+                        self.directories[key] = saved
+                    else:
+                        temporary.callback(os.close, child)
+                fd = saved[1]
+            yield fd, parts[-1] if parts else "."
+
+    def metadata(self, path):
+        with self.parent(path) as (fd, name):
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                fail("unsupported-file", "only regular files can be read.")
+            return info
+
+    def __call__(self, path, limit=MAX_BYTES):
+        with self.parent(path) as (parent, name):
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    fail("unsupported-file", "only regular files can be read.")
+                with os.fdopen(fd, "rb", closefd=False) as file:
+                    data = file.read(limit + 1)
+            finally:
+                os.close(fd)
+            return data[:limit], len(data) > limit
+
+
+@contextmanager
+def byte_reader(root):
+    """Pin the root and reuse bounded directory FDs, rechecking every component per read."""
+    with _open_root(root) as root_fd:
+        reader = _ByteReader(root, root_fd)
+        try:
+            yield reader
+        finally:
+            for _, fd in reader.directories.values():
                 os.close(fd)
 
 
 def read_bytes(root, path, limit=MAX_BYTES):
-    with _open(root, path) as fd:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            fail("unsupported-file", "only regular files can be read.")
-        with os.fdopen(fd, "rb", closefd=False) as file:
-            data = file.read(limit + 1)
-    return data[:limit], len(data) > limit
+    with byte_reader(root) as read:
+        return read(path, limit)
 
 
 def walk_files(root, path, deadline, *, metadata=False):
@@ -250,15 +316,9 @@ def _git_bool(data, key, value):
     return result.stdout.split(b"\0")[-2] == b"true"
 
 
-def _validate_config(root, gitdir, checkout, name, *, metadata_only=False):
-    submodule = gitdir.parts[:2] == (".git", "modules")
-    worktree_seen = False
-    booleans = {"core.bare": False, "extensions.worktreeconfig": False}
-    data, cut = read_bytes(root, gitdir / name, limit=1024 * 1024)
-    if cut:
-        fail("unsupported-git", "Git config exceeds 1048576 bytes.")
-    decode_text(data)
-    # Parse stdin, not a repository: includes are never opened and no drivers run.
+@lru_cache(maxsize=32)
+def _config_entries(data):
+    # Only parsing is memoized: config bytes and path safety are rechecked per command.
     result = subprocess.run(
         [*git_command(GIT), "config", "--null", "--list", "--no-includes", "--file", "-"],
         input=data,
@@ -269,7 +329,18 @@ def _validate_config(root, gitdir, checkout, name, *, metadata_only=False):
     )
     if result.returncode:
         fail("unsupported-git", "Git config contains unsupported syntax.")
-    for entry in result.stdout.split(b"\0"):
+    return result.stdout.split(b"\0")
+
+
+def _validate_config(root, gitdir, checkout, name, *, metadata_only=False):
+    submodule = gitdir.parts[:2] == (".git", "modules")
+    worktree_seen = False
+    booleans = {"core.bare": False, "extensions.worktreeconfig": False}
+    data, cut = read_bytes(root, gitdir / name, limit=1024 * 1024)
+    if cut:
+        fail("unsupported-git", "Git config exceeds 1048576 bytes.")
+    decode_text(data)
+    for entry in _config_entries(data):
         if not entry:
             continue
         key, _, value = entry.partition(b"\n")

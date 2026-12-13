@@ -1,4 +1,4 @@
-"""Versioned read-only panel data for desktop renderers."""
+"""Versioned panel data for desktop renderers."""
 
 import json
 import subprocess
@@ -10,7 +10,7 @@ from ..foundation import checkout_identity, hosts
 from ..foundation.runtime import CaptainError
 from ..foundation.sessions import Session, read_session
 from ..foundation.store import read_json
-from . import panel_changes, panel_diff, panel_state, viewer
+from . import panel_changes, panel_diff, panel_notes, panel_state, viewer
 
 SCHEMA_VERSION = 1
 
@@ -140,25 +140,31 @@ def diff(session, path, width, *, project=None):
     }
 
 
-def run(args, project):
+def run(args, project=None, *, resolve_project=None):
     envelope = {
         "schema_version": SCHEMA_VERSION,
         "kind": args.panel_data_command,
         "generated_at": time.time(),
         "session_id": args.session,
         "project_path": None,
+        "checkout_path": None,
         "ok": False,
         "data": None,
         "error": None,
     }
     try:
+        if resolve_project is not None:
+            project = resolve_project()
         session = None
         if args.session:
             session = read_session(project, args.session)
             project = checkout_identity.resolve(session.meta)
+            envelope["project_path"] = str(checkout_identity.canonical(session.meta["project"]))
         elif args.panel_data_command not in ("changes", "diff"):
             raise RequestError("invalid_request", "Select a session with --session ID.")
-        envelope["project_path"] = str(project)
+        else:
+            envelope["project_path"] = str(project)
+        envelope["checkout_path"] = str(project)
         if args.panel_data_command == "snapshot":
             data = asdict(panel_state.snapshot(session))
         elif args.panel_data_command == "report":
@@ -169,6 +175,8 @@ def run(args, project):
             data = captain(session)
         elif args.panel_data_command == "changes":
             data = changes(project)
+        elif args.panel_data_command == "note":
+            data = panel_notes.take(session)
         else:
             data = diff(session, args.path, args.width, project=project)
         envelope.update(ok=True, data=data)

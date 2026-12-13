@@ -1,4 +1,5 @@
-import { appHome, exec, focused, layout, panes, readTextFile, run, setShared, shared, terminals } from "herdr";
+import { div } from "gpui-kit";
+import { appHome, exec, focused, layout, layoutOptions, panes, readTextFile, run, setShared, shared, terminals } from "herdr";
 
 export const INLINE = "captain.inline";
 export const SELECTED = "captain.selected";
@@ -13,14 +14,42 @@ function resolveColor(theme, value) {
   return [theme?.[value], theme?.colors?.[value]].find(hexColor) ?? null;
 }
 
-export function spaceDotColor(theme, space) {
-  return resolveColor(theme, shared("space.colors")?.[space?.id])
-    ?? resolveColor(theme, space?.color) ?? resolveColor(theme, "ansi6") ?? "#8dcec6";
+// Match the letter palette and leading emoji in Herdr's sheet-side Spaces list.
+const LETTER_COLORS = {ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", ansi5: "#7461e0", ansi2: "#2f8f55", ansi1: "#c24f84"};
+const LEADING_EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
+
+function markForeground(fill) {
+  if (!/^#[0-9a-f]{6}$/i.test(fill) || Object.values(LETTER_COLORS).includes(fill)) return "#ffffff";
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(fill.slice(i, i + 2), 16) / 255)
+    .map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? "#1b1b1b" : "#ffffff";
 }
 
-export function captainTerminals(space) {
-  return terminals().filter(k => k.address && !k.address.includes("/") && k.state === "live"
+export function spaceMark(theme, space) {
+  const saved = shared("space.colors")?.[space?.id];
+  const fill = resolveColor(theme, saved) ?? resolveColor(theme, space?.color)
+    ?? resolveColor(theme, "ansi6") ?? "#8dcec6";
+  if (layoutOptions().space_marks !== "letter") return div().size(7).flex_none().rounded(2).bg(fill);
+  const color = saved ?? space?.color ?? "ansi6";
+  const strong = typeof color === "string" && Object.hasOwn(LETTER_COLORS, color) ? LETTER_COLORS[color] : fill;
+  const name = space?.name ?? "";
+  return div().flex().size(18).flex_none().rounded(5).bg(strong).items_center().justify_center()
+    .text_size(10.5).font_bold().text_color(markForeground(strong))
+    .child(LEADING_EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?"));
+}
+
+export function captainTerminals(space, all = terminals()) {
+  return all.filter(k => k.address && !k.address.includes("/") && k.state === "live"
     && k.labels?.["herdr.space"] === space && k.labels?.["captain.session"]);
+}
+
+export function crewPresent(row, space, session, project, all = terminals()) {
+  if (row.execution === "background") return true;
+  return all.some(k => k.address === row.terminal_id && !k.address.includes("/")
+    && ["live", "finished"].includes(k.state) && k.labels?.["captain.space"] === space
+    && k.labels["captain.session"] === session && k.labels["captain.project"] === project
+    && k.labels["captain.incarnation"] === row.incarnation_id
+    && k.labels["captain.crew"]?.toLowerCase?.() === row.name.toLowerCase());
 }
 
 export async function bindingFor(space, address = null) {
@@ -57,6 +86,9 @@ export async function panelData(binding, kind, args = []) {
   const envelope = JSON.parse(result.stdout);
   if (result.code !== 0 || envelope?.schema_version !== 1 || envelope.kind !== kind || envelope.session_id !== binding.session
       || envelope.project_path !== binding.project || envelope.ok !== true || !envelope.data) throw new Error("Captain data unavailable");
+  if (kind === "snapshot" && (!Array.isArray(envelope.data.crew) || !Array.isArray(envelope.data.background))) {
+    throw new Error("Invalid snapshot");
+  }
   return envelope.data;
 }
 
@@ -71,15 +103,17 @@ export function node(root, id) {
 
 export function paneLess(target) {
   if (!target?.terminal || target.terminal.includes("/") || target.terminal === target.captain
+      || !target.project || !target.session || !target.incarnation
       || !Number.isInteger(target.pid) || !Number.isFinite(target.created_ms)) return false;
   const all = terminals();
   const matches = all.filter(k => k.address === target.terminal);
   if (matches.length !== 1 || !all.some(k => k.address === target.captain && k.state === "live"
-      && k.labels?.["herdr.space"] === target.space)) return false;
+      && k.labels?.["herdr.space"] === target.space && k.labels?.["captain.session"] === target.session
+      && k.labels?.["captain.project"] === target.project)) return false;
   const [terminal] = matches;
   const labels = terminal.labels ?? {};
   return terminal.state === "live" && terminal.pid === target.pid && terminal.created_ms === target.created_ms
-    && labels["captain.parent"] === target.captain && labels["captain.space"] === target.space
+    && labels["captain.project"] === target.project && labels["captain.space"] === target.space
     && labels["captain.session"] === target.session && labels["captain.incarnation"] === target.incarnation
     && labels["captain.crew"]?.toLowerCase?.() === target.name.toLowerCase()
     && !("herdr.space" in labels || "herdr.tab" in labels)
@@ -91,9 +125,22 @@ export function inlineCurrent(target) {
   return Boolean(target && focus?.space === target.space && focus.agent === target.terminal && paneLess(target));
 }
 
+export function crewOverview() {
+  const navigation = shared(NAVIGATION);
+  setShared(NAVIGATION, {epoch: (navigation?.epoch ?? 0) + 1});
+  hideInline();
+  hideReport();
+}
+
 export function reconcileInline() {
+  const inline = shared(INLINE), selected = shared(SELECTED), space = focused()?.space;
+  if ((inline && inline.space !== space) || (selected && (selected.space !== space || selected.view !== "report"))) {
+    crewOverview();
+    return;
+  }
   const live = node(layout(), "crew-live");
-  if (live && !live.hidden && !inlineCurrent(shared(INLINE))) hideInline(true);
+  if (inline && !paneLess(inline)) crewOverview();
+  else if (live && !live.hidden && !inlineCurrent(inline)) hideInline(true);
 }
 
 export function panelState() {
@@ -122,11 +169,14 @@ export function hideReport(restore = false) {
 
 export function reconcileReport(snapshot, space, session) {
   const selected = shared(SELECTED);
-  if (selected?.view === "report" && selected.space === space && selected.session === session
+  if (selected && selected.space === space && selected.session === session
       && selected.captain === snapshot.captain_terminal_id
       && !snapshot.background.some(row => row.name === selected.crew && row.incarnation_id === selected.incarnation)) {
-    hideReport(true);
+    crewOverview();
   }
+  const inline = shared(INLINE);
+  if (inline?.space === space && inline.session === session && inline.captain === snapshot.captain_terminal_id
+      && !snapshot.crew.some(row => row.name === inline.name && row.incarnation_id === inline.incarnation)) crewOverview();
 }
 
 export function hideInline(restore = false) {
@@ -137,6 +187,14 @@ export function hideInline(restore = false) {
   if (node(tree, "crew-detail")?.hidden) run("layout.show", {id: "crew-detail"});
   if (inline) setShared(INLINE, null);
   if (restore) restorePanel(inline?.previousPanel, inline?.space);
+}
+
+function requestedTerminal(request) {
+  const matches = terminals().filter(k => k.address === request.terminal && k.state === "live"
+    && k.pid === request.pid && k.created_ms === request.created_ms
+    && k.labels?.["captain.space"] === request.space && k.labels?.["captain.session"] === request.session
+    && k.labels?.["captain.incarnation"] === request.incarnation);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export class CrewNavigation {
@@ -159,7 +217,49 @@ export class CrewNavigation {
     if (check) { check(); cx.notify(); }
   }
 
+  async request(command, cx) {
+    if (!command.startsWith("focus/")) return;
+    const epoch = this.begin();
+    try {
+      const request = JSON.parse(decodeURIComponent(command.slice(6)));
+      if (!request || ![request.terminal, request.space, request.session, request.incarnation].every(value =>
+        typeof value === "string" && value.length) || !Number.isInteger(request.pid)
+          || !Number.isFinite(request.created_ms) || focused()?.space !== request.space) return;
+      const terminal = requestedTerminal(request);
+      if (!terminal) return;
+      const candidates = captainTerminals(request.space).filter(k => k.labels["captain.session"] === request.session
+        && k.labels["captain.project"] === terminal.labels["captain.project"]);
+      if (candidates.length !== 1) return;
+      const a = {address: candidates[0].address, space: request.space};
+      const c = {address: a.address, request};
+      this.requestContext = c;
+      const current = () => this.requestContext === c && shared(NAVIGATION)?.epoch === epoch
+        && this.canNavigate() && focused()?.space === a.space && requestedTerminal(request);
+      c.binding = await this.resolveBinding(a, c);
+      if (!current() || !c.binding || c.binding.ended || c.binding.session !== request.session) return;
+      c.snapshot = await panelData(c.binding, "snapshot");
+      if (!current()) return;
+      const row = c.snapshot.crew.find(row => row.terminal_id === request.terminal
+        && row.incarnation_id === request.incarnation);
+      if (!row || !this.available(a, c, row)) return;
+      // Requests open idempotently; only avatar clicks toggle an already open terminal.
+      const origin = this.choose(a, c, row, cx);
+      this.focus(a, c, row, cx, terminal, origin);
+    } catch {
+      // Invalid/stale requests never fall back to unverified agent.focus.
+    }
+  }
+
+  available(a, c, row = null) {
+    return this.canNavigate() && this.ownsContext(a, c) && c?.binding && !c.binding.ended && !c.stale
+      && c.snapshot?.captain_terminal_id === a.address && (!c.request || requestedTerminal(c.request))
+      && (!row || Boolean(row.incarnation_id && crewPresent(row, a.space, c.binding.session, c.binding.project)
+        && [...c.snapshot.crew, ...c.snapshot.background].some(saved =>
+        saved.name === row.name && saved.incarnation_id === row.incarnation_id)));
+  }
+
   activate(a, c, row, cx) {
+    if (!this.available(a, c, row) || (row.execution === "background" && focused()?.space !== a.space)) return;
     const inline = shared(INLINE);
     if (row.execution !== "background" && inline?.captain === a.address && inline.name === row.name
         && inline.incarnation === row.incarnation_id && inlineCurrent(inline)) {
@@ -173,6 +273,7 @@ export class CrewNavigation {
   }
 
   choose(a, c, row, cx) {
+    if (!this.available(a, c, row) || (row.execution === "background" && focused()?.space !== a.space)) return null;
     const selected = shared(SELECTED), inline = shared(INLINE);
     // Carry the first view's return state across crew switches, including pending focus.
     const prior = [selected, inline, shared(NAVIGATION)?.origin].find(view => view?.space === a.space);
@@ -181,7 +282,7 @@ export class CrewNavigation {
     this.begin();
     const session = c?.binding?.session;
     const background = row.execution === "background";
-    if (background && selected?.space === a.space && selected.captain === a.address && selected.session === session
+    if (background && selected?.view === "report" && selected.space === a.space && selected.captain === a.address && selected.session === session
         && selected.crew === row.name && selected.incarnation === row.incarnation_id) {
       hideReport(true);
     } else {
@@ -202,33 +303,24 @@ export class CrewNavigation {
   }
 
   focus(a, c, row, cx, terminal = row?.terminal, origin = null) {
+    if (!this.available(a, c, row)) return;
     if (!row) {
       const pending = shared(NAVIGATION)?.origin;
       this.begin();
       hideInline(true);
       if (pending?.replacing) restorePanel(pending.previousPanel, pending.space);
     }
-    if (!c?.binding || (row && !row.incarnation_id)) {
-      if (origin?.replacing) restorePanel(origin.previousPanel, a.space);
-      const latest = terminals().find(k => k.address === terminal?.address);
-      if (!this.canNavigate() || !latest || latest.address.includes("/")
-          || !Number.isInteger(terminal.pid) || !Number.isFinite(terminal.created_ms)
-          || latest.pid !== terminal.pid || latest.created_ms !== terminal.created_ms
-          || latest.labels?.["herdr.space"] !== a.space
-          || JSON.stringify(latest.labels) !== JSON.stringify(terminal.labels)) return;
-      run("pane.focus", {terminal: latest.address});
-      return;
-    }
     const binding = c.binding, epoch = this.begin(origin), selection = JSON.stringify(shared(SELECTED));
     const ownsNavigation = () => shared(NAVIGATION)?.epoch === epoch;
     const sameNavigation = () => ownsNavigation() && JSON.stringify(shared(SELECTED)) === selection;
-    const current = () => this.canNavigate() && sameNavigation() && this.ownsContext(a, c)
+    const current = () => this.available(a, c, row) && sameNavigation()
       && bindingKey(c.binding) === bindingKey(binding);
     cx.spawn(async cx => {
       let previousPanel, openingInline = false, step = "read binding";
       const restoreReplaced = () => {
         if (origin?.replacing && sameNavigation() && node(layout(), "panel-body")?.active === "captain") {
-          restorePanel(origin.previousPanel, a.space);
+          if (row && !crewPresent(row, a.space, binding.session, binding.project)) crewOverview();
+          else restorePanel(origin.previousPanel, a.space);
         }
         origin = null;
       };
@@ -254,7 +346,7 @@ export class CrewNavigation {
             || target.app_socket !== `${appHome()}/herdr-app.sock` || !target.incarnation
             || target.terminal_id !== (row ? row.terminal_id : a.address)) throw new Error("Terminal identity changed");
         if (row && target.placement === "paneless" && target.pane === null && target.tab === null) {
-          const inline = {terminal: target.terminal_id, captain: a.address, space: a.space, session: binding.session,
+          const inline = {terminal: target.terminal_id, captain: a.address, space: a.space, session: binding.session, project: binding.project,
             incarnation: row.incarnation_id, name: row.name, captainTitle: c.snapshot?.title || a.title || "Captain",
             pid: target.incarnation.pid, created_ms: target.incarnation.created_ms};
           step = "verify inline terminal";

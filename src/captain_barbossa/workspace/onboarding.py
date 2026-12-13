@@ -8,18 +8,23 @@ import sys
 import tempfile
 import time
 
-import questionary
-
 from ..foundation import hosts, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
 from ..foundation.sessions import local_checkout
 from ..foundation.store import project_root, storage
-from .prompts import STYLE
 
 INSTALL_URL = "https://herdr.dev/install.sh"
 INSTALL_BIN = os.path.expanduser("~/.local/bin")
 SERVER_TIMEOUT = 20
 POLL_SECONDS = 0.3
+
+
+def __getattr__(name):
+    if name == "questionary":
+        import questionary
+
+        return questionary
+    raise AttributeError(name)
 
 
 def install():
@@ -123,6 +128,10 @@ def bootstrap(args):
         question = f"Herdr is not installed. Install it with `curl -fsSL {INSTALL_URL} | sh`?"
     if not sys.stdin.isatty():
         return
+    import questionary
+
+    from .prompts import STYLE
+
     if not questionary.confirm(question, default=False, style=STYLE).unsafe_ask():
         return
     if not shutil.which("herdr"):

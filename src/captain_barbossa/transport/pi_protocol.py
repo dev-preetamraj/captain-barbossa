@@ -226,16 +226,7 @@ export default function(pi) {
       if (text === expected) { pending.delete(id); emit('consumed', {}, id); }
     }
   });
-  pi.on('agent_start', () => emit('turn', {state:'started'}));
-  pi.on('turn_end', event => {
-    if (event.outcome === 'error') emit('error', {reason:'pi turn failed'});
-  });
-  pi.on('agent_settled', (event, context) => {
-    emit('turn', {state:event.aborted ? 'interrupted' : 'completed'});
-    if (abortId) {
-      emit(event.aborted ? 'consumed' : 'rejected', {reason:'pi settled'}, abortId);
-      abortId = undefined;
-    }
+  const emitUsage = context => {
     // Persisted top-level tool usage already includes its nested calls.
     const totals = {input:0, output:0, cacheRead:0, cacheWrite:0, totalTokens:0};
     let cost = 0;
@@ -246,6 +237,19 @@ export default function(pi) {
       cost += Number(usage.cost?.total) || 0;
     }
     emit('usage', {totals, cost, context:context.getContextUsage()});
+  };
+  pi.on('agent_start', () => emit('turn', {state:'started'}));
+  pi.on('turn_end', (event, context) => {
+    if (event.outcome === 'error') emit('error', {reason:'pi turn failed'});
+    emitUsage(context);
+  });
+  pi.on('agent_settled', (event, context) => {
+    emit('turn', {state:event.aborted ? 'interrupted' : 'completed'});
+    if (abortId) {
+      emit(event.aborted ? 'consumed' : 'rejected', {reason:'pi settled'}, abortId);
+      abortId = undefined;
+    }
+    emitUsage(context);
   });
   pi.on('model_select', event => emit('model', {model:modelName(event.model)}));
   pi.on('session_shutdown', () => {

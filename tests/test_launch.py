@@ -37,6 +37,53 @@ class LaunchTests(SessionCase):
     def args(self, *args):
         return cli.parser().parse_args(["--session", self.meta["id"], *args])
 
+    def test_exit_checks_paneless_native_crew_before_retiring(self):
+        for reasons, stopped in ((["owned work is dirty"], True), ([], False), ([], True)):
+            with self.subTest(reasons=reasons, stopped=stopped):
+                record = {
+                    "id": "jack",
+                    "name": "Jack",
+                    "incarnation_id": "inc",
+                    "pane": None,
+                    "host": {"host": "herdr-app"},
+                    "lifetime_id": "writer",
+                }
+                self.meta["crew"] = {"jack": record}
+                current = sessions.Session(self.directory, self.meta)
+                assignment = {"state": "working"}
+                state = {"active": {"jack": "task"}, "assignments": {"task": assignment}}
+                error = io.StringIO()
+                with (
+                    patch.object(
+                        launch.protocol,
+                        "checkpoint",
+                        side_effect=lambda *_: contextlib.nullcontext(state),
+                    ),
+                    patch.object(launch.protocol, "active", return_value=assignment),
+                    patch.object(launch.protocol, "unlanded", return_value=reasons) as unlanded,
+                    patch.object(launch.protocol, "unread", return_value=[]),
+                    patch.object(
+                        launch.retirement, "retire", return_value={"lifetime": {"ok": stopped}}
+                    ) as retire,
+                    patch.object(runtime, "herdr") as tui,
+                    contextlib.redirect_stderr(error),
+                ):
+                    launch._close_crew_panes(current, self.project)
+                unlanded.assert_called_once_with(self.project, assignment)
+                tui.assert_not_called()
+                if reasons:
+                    retire.assert_not_called()
+                    self.assertIn("owned work is dirty", error.getvalue())
+                    self.assertNotIn("status", record)
+                    self.assertEqual(assignment["state"], "working")
+                else:
+                    retire.assert_called_once()
+                    self.assertEqual(retire.call_args.args[0].record, record)
+                    self.assertEqual(
+                        record["status"], "dismissed" if stopped else "cleanup_pending"
+                    )
+                    self.assertEqual(assignment["state"], "done" if stopped else "working")
+
     def test_agent_commands_work_outside_the_source_checkout(self):
         instructions = instruction_prompts.agent_instructions(self.directory, "captain")
         command = next(

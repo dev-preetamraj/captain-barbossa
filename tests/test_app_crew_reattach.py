@@ -5,6 +5,7 @@ import io
 import json
 import os
 import time
+from dataclasses import replace
 from unittest.mock import patch
 
 from captain_barbossa import cli, lifetime
@@ -15,6 +16,7 @@ from captain_barbossa.foundation.herdr_app import HerdrApp, TerminalAbsent
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.lifecycle import retention, retirement
 from captain_barbossa.native.pane import Pane
+from captain_barbossa.workspace import panel_data
 from tests.home_isolation import SessionCase
 
 
@@ -264,6 +266,44 @@ class AppCrewReattachTests(SessionCase):
                 }
             )
         )
+
+    def test_same_space_captain_replacement_preserves_verified_panel_crew(self):
+        labels = {
+            "captain.session": self.current.meta["id"],
+            "captain.project": str(self.project),
+            "captain.parent": "captain-a",
+            "captain.crew": "Jack",
+            "captain.incarnation": self.saved["incarnation_id"],
+            "captain.space": "space",
+        }
+        self.record["labels"] = labels
+        self.inventory["spaces"][0]["tabs"] = []
+        terminal, _ = self.host.resolve(self.endpoint, "t2", crew_labels=labels)
+        self.saved.update(pane=None, tab=None, host=hosts.binding(self.host, terminal))
+        first = replace(self.terminal, terminal_id="captain-a")
+        second = replace(self.terminal, terminal_id="captain-b")
+        self.current.meta["host"] = hosts.binding(self.host, first)
+        store.write_json(self.current.meta_path, self.current.meta)
+        ref = lifetime.prepare(self.current, self.saved, ["native"], {}, self.project)
+        lifetime.bind(self.current, ref, self.saved)
+        original = lifetime.read(self.current, ref)["pane"]
+        binding = hosts.binding(self.host, second)
+        launch._publish_launch(
+            self.current,
+            {"host": binding, "generation": "replacement"},
+            app_pane={"workspace_id": "space", "host": binding},
+        )
+        resumed = sessions.read_session(self.project, self.current.meta["id"])
+        self.assertEqual(resumed.meta["host"]["terminal_id"], "captain-b")
+        result = panel_data.terminal(resumed, "jack", self.saved["incarnation_id"])
+        self.assertEqual(result["terminal"]["placement"], "paneless")
+        self.assertEqual(result["terminal"]["crew_labels"], labels)
+        self.assertEqual(result["terminal"]["incarnation"], terminal.incarnation)
+        self.assertEqual(lifetime.read(self.current, ref)["pane"], original)
+        self.assertEqual(self.record["labels"]["captain.parent"], "captain-a")
+        self.record["created_ms"] += 1
+        with self.assertRaisesRegex(panel_data.RequestError, "incarnation changed"):
+            panel_data.terminal(resumed, "jack", self.saved["incarnation_id"])
 
     def test_saved_live_writer_is_reused_without_launch(self):
         self.assertEqual(self.crew.current_state().state, "working")

@@ -5,8 +5,24 @@ Status: approved version 1.
 The desktop mods draw Captain's existing panel data. Python owns session and crew
 identity, assignment interpretation, host status, usage accounting, bounded report
 reads, hardened Git reads, diff parsing, word emphasis and syntax tones. The API is
-read-only: no receipts, assignment mutations, terminal focus or terminal attachment.
-The TUI panel keeps its existing behavior.
+read-only with respect to authoritative state: no receipts, assignment mutations,
+terminal focus or terminal attachment. Passive accounting and untracked-file reads
+may maintain a disposable `read-cache/v1.sqlite3` under the state root, never in a
+checkout. Transactions atomically update bounded accounting summaries, transcript
+cursors and hashed response IDs, or metadata-keyed untracked line counts. The
+32 MiB database retains at most 64 namespaces; individual values are capped at
+1 MiB. Lock waits are capped at 20 ms. Missing, corrupt, full or unwritable caches
+fall back to ordinary read-only computation; they never change the JSON contract.
+
+Unchanged transcripts are not reopened. Native append-only transcript tails are
+read from saved byte offsets after inode, size, timestamp and prefix-edge checks;
+replacement, truncation, other metadata changes, changed older transcripts and
+price changes invalidate the aggregate. Partial final lines are not checkpointed.
+Response deduplication crosses append boundaries, and burn rates age on each read.
+Untracked entries require fresh no-follow metadata (including ctime); every path
+component is rechecked even when its directory descriptor is reused. Git config
+bytes and safety are checked per command; only their pure parse is memoized.
+The TUI panel keeps its existing behavior and shares these read optimizations.
 
 ## Invocation and envelope
 
@@ -21,6 +37,7 @@ captain --session ID panel-data report --crew NAME --incarnation ID
 captain --session ID panel-data diff --path RELATIVE_PATH --width 100
 captain --session ID panel-data terminal --crew NAME --incarnation ID
 captain --session ID panel-data captain
+captain --session ID panel-data note
 captain panel-data changes
 captain panel-data diff --path RELATIVE_PATH --width 100
 ```
@@ -56,6 +73,60 @@ Identity mismatch uses `identity_mismatch`; invalid selection uses
 `invalid_request`. Argument-parser failures may use the CLI's existing stderr
 format and nonzero exit. Partial snapshot failures remain successful with explicit
 unknown fields and `git_error`; there is no silent fallback to another session.
+
+## Empty-state note (additive version 1 kind)
+
+`note` requires a session and returns `data: {"source": "generated", "note":
+{"kind": "concept", "topic": "...", "title": "...", "body": "..."}}`.
+When disabled, empty, busy, offline or unavailable it returns success with
+`data: {"source": "fallback", "note": null}`; the renderer uses its bundled
+`captain-crew/notes.json`. Render all fields as plain text, never Markdown, HTML,
+commands or links. Only a **Next tip** click requests a generated note. Each
+accepted click consumes one note if available. The overview ignores clicks while
+a request is pending and never retries a consuming request. Renders, polls and
+reopenings consume no notes. The overview keeps the current note visible while
+waiting and applies the reply only for the same visible visit and binding.
+A failed, missing, invalid, or repeated note uses a different bundled note if
+available. Without a session binding, the overview uses bundled notes alone.
+Snapshot and all other version 1 kinds are unchanged.
+
+This kind consumes a disposable per-project queue under
+`<project state root>/panel-notes/pool.json`, shared across sessions and worktrees.
+It retains 96 recently served notes and validates cached entries on every read.
+A nonblocking pool lock serializes consumption. At three remaining notes or fewer,
+a detached worker attempts one cheap headless turn for 12 more notes; a separate
+nonblocking refill lock permits only one model turn per project. Attempts are
+spaced at least five minutes apart, including failures. The worker has a 120-second
+model timeout. Pool failures never block the panel waiting for a model or lock.
+
+The prompt requests 12 exact-key objects, at least nine marked `concept`. All
+general engineering advice, including practical suggestions, is a `concept`;
+`tip` means Captain-specific usage only, with the standalone word `Captain` in
+its body. Topic and title are 1-39 characters; body is 1-159. Reject whitespace
+padding, controls, em-dashes, markup delimiters, URLs and normalized duplicate
+titles or bodies within the batch or recent queue.
+
+Accept a JSON array of up to 12 entries, bare or inside one triple-backtick fenced
+block with an optional `json` label. Surrounding whitespace is allowed; surrounding
+prose, multiple blocks, other language labels and trailing content are rejected.
+Validate each entry independently. Invalid, mislabelled or duplicate entries are
+discarded, not the whole batch. Keep all valid
+concepts and at most one valid Captain tip per three concepts; even a single valid
+concept can refill the pool. Only malformed/oversized JSON or no accepted entries
+fails the whole turn. Diagnostics include accepted and rejected counts. Semantic
+accuracy and conceptual relevance remain model judgments, not guarantees of
+structural validation.
+
+`[panel] generated_notes = true` enables refills on demand. The worker uses the
+captain provider's `cheap` tier and existing `headless_argv`/`headless_report` path,
+from an empty temporary working directory. Unsupported providers, plugin denials,
+missing authentication or failed validation leave the bundled fallback available.
+The cache records the latest successful provider/model and cost note. Beside it,
+`last-attempt.json` records the worker phase, status, timestamps and provider/model.
+Failures retain at most 1,200 characters each of the reason, stdout tail and stderr
+tail; a new attempt replaces this diagnostic, and success drops the output tails.
+Diagnostic-write failures never affect panel responses. Each refill spends model
+tokens; see [dashboard](../dashboard.md) for cost and opt-out details.
 
 ## Snapshot
 
@@ -96,11 +167,7 @@ unverifiable terminal evidence stays unknown. App native status comes only from
 `Host.terminal_state` using saved app bindings, never TUI agent inventory. TUI
 native status retains its current endpoint-batched agent-list behavior.
 
-The mod implements display-only selection, expansion and filters. Name/task search
-is case-insensitive; file search matches path. Attention matches
-`asked`/`grant`/`failed`/`lost`/`unknown`; active matches `working`/`running`,
-matching the TUI filter implementation. Filtering must never recalculate session
-totals. Context warnings retain the TUI's 80% and 95% thresholds. An absent context limit is unknown.
+An absent context limit is unknown.
 
 Every invocation is a fresh bounded observation. Clients retain the last successful
 snapshot on transport failure, visibly mark it stale, and reject late responses
@@ -179,6 +246,12 @@ by the same parser as the TUI; do not parse raw unified diffs in JavaScript.
 
 ## Verification and integration
 
+After publishing the panel assets, the installer checks the running Herdr app.
+If `captain` is the active layout, the installer switches to `main` and back to
+`captain` to reload the mods. The installer restores the saved pane focus if the
+app reported one. A live refresh failure leaves the published assets in place
+and reports a warning.
+
 Add focused tests for version/envelope serialization, null/partial accounting,
 stable crew identity, report incarnation rejection and bounds, changed-path
 validation, diff span parity, terminal verification and incarnation races, and app
@@ -188,5 +261,5 @@ Run `make test` and retain existing TUI snapshot/rendering regressions.
 CLI dispatch lives in `cli.py`; JSON assembly lives in `workspace/panel_data.py`;
 host-aware observations and additive row identities live in
 `workspace/panel_state.py`. Public CLI documentation must be updated before the
-feature ships. Installation, app-space session discovery, mod assets and verified
-live-terminal navigation are outside this contract's implementation scope.
+feature ships. App-space session discovery, mod assets and verified live-terminal
+navigation are outside this contract's implementation scope.

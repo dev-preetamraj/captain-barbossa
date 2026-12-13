@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from captain_barbossa import cli
+from captain_barbossa.foundation import sessions
 from captain_barbossa.foundation.host import TerminalIdentity
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.foundation.sessions import Session
@@ -112,7 +113,29 @@ class PanelDataContractTests(unittest.TestCase):
             self.assertEqual(cli.main(["--session", "a" * 32, "panel-data", "snapshot"]), 0)
         pane.assert_not_called()
         detect.assert_not_called()
-        self.assertEqual(run.call_args.args[1], self.root)
+        self.assertEqual(run.call_args.kwargs["resolve_project"](), self.root)
+
+    def test_cli_project_resolution_errors_use_json_envelope(self):
+        for words, resolver in (
+            (["--session", "a" * 32, "panel-data", "snapshot"], "active_project"),
+            (["panel-data", "changes"], "checkout_identity.enclosing"),
+        ):
+            output = io.StringIO()
+            error = io.StringIO()
+            with (
+                patch(
+                    f"captain_barbossa.cli.{resolver}", side_effect=CaptainError("wrong checkout")
+                ),
+                redirect_stdout(output),
+                patch("sys.stderr", error),
+            ):
+                self.assertEqual(cli.main(words), 1)
+            result = json.loads(output.getvalue())
+            self.assertFalse(result["ok"])
+            self.assertIsNone(result["data"])
+            self.assertIsNone(result["project_path"])
+            self.assertEqual(result["error"], {"code": "unavailable", "message": "wrong checkout"})
+            self.assertEqual(error.getvalue(), "")
 
     def test_missing_session_and_operational_error_use_json_envelope(self):
         args = cli.parser().parse_args(["panel-data", "snapshot"])
@@ -308,13 +331,41 @@ class PanelDataContractTests(unittest.TestCase):
         self.assertIsNone(panel_state._terminal_id({"host": "invalid", "terminal_id": "old"}))
         self.assertIsNone(panel_state._terminal_id({"terminal_id": 123}))
 
+    def test_snapshot_shows_display_label_without_separate_full_assignment(self):
+        task = "Inspect the failing checkout.\nPreserve the user's work."
+        protocol = {
+            "active": {"Jack": "assignment"},
+            "assignments": {
+                "assignment": {
+                    "incarnation_id": "inc",
+                    "original_task": task,
+                    "label": "Crew view races",
+                }
+            },
+        }
+        for execution in ("native", "background"):
+            for incarnation in ("inc", "replacement"):
+                with self.subTest(execution=execution, incarnation=incarnation):
+                    self.record.update(execution=execution, incarnation_id=incarnation)
+                    self.save()
+                    (self.root / "protocol.json").write_text(json.dumps(protocol))
+                    with (
+                        patch.object(panel_state, "_git", return_value=("main", 0, 0, 0, ())),
+                        patch.object(panel_state, "_live", return_value={}),
+                    ):
+                        status, envelope = self.invoke("snapshot")
+                    self.assertEqual(status, 0)
+                    row = (envelope["data"]["crew"] or envelope["data"]["background"])[0]
+                    self.assertNotIn("task", row)
+                    self.assertEqual(row["text"], "Crew view races" if incarnation == "inc" else "")
+
     def test_snapshot_reads_current_session_title(self):
         with patch.object(panel_state, "_git", return_value=("main", 0, 0, 0, ())):
             self.assertIsNone(panel_state.snapshot(self.session).title)
             (self.root / "name.json").write_text(json.dumps({"name": "Ship the sidebar"}))
             self.assertEqual(panel_state.snapshot(self.session).title, "Ship the sidebar")
 
-    def test_sessionless_git_reads_enclosing_linked_checkout_not_primary(self):
+    def test_linked_checkout_reads_preserve_session_and_sessionless_identities(self):
         primary = self.root / "primary"
         linked = self.root / "linked"
         primary.mkdir()
@@ -361,6 +412,31 @@ class PanelDataContractTests(unittest.TestCase):
                 text = "".join(span[0] for row in result["data"]["rows"] for span in row["spans"])
                 self.assertIn("linked only", text)
                 self.assertNotIn("primary only", text)
+
+        with (
+            patch.dict(os.environ, CAPTAIN_MEMORY_ROOT=str(self.root / "state")),
+            patch.object(Path, "cwd", return_value=linked),
+            patch.object(cli, "active_project", return_value=primary),
+        ):
+            current = sessions.session(primary, None, create=True)
+            self.assertEqual(current.meta["checkout"]["path"], str(linked))
+            for words in (
+                ("snapshot",),
+                ("changes",),
+                ("diff", "--path", "linked.txt", "--width", "80"),
+            ):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    status = cli.main(["--session", current.meta["id"], "panel-data", *words])
+                result = json.loads(output.getvalue())
+                self.assertEqual(status, 0, result)
+                self.assertEqual(result["project_path"], str(primary))
+                self.assertEqual(result["checkout_path"], str(linked))
+                self.assertEqual(result["session_id"], current.meta["id"])
+                if words[0] != "diff":
+                    self.assertEqual(
+                        [row["path"] for row in result["data"]["changes"]], ["linked.txt"]
+                    )
 
     def test_checkout_changes_and_diff_need_no_session_or_terminal(self):
         data = {

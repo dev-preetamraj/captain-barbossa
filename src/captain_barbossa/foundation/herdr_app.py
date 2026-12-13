@@ -5,6 +5,7 @@ import os
 import shlex
 import socket
 from pathlib import Path
+from urllib.parse import quote
 
 from .host import Capabilities, TerminalIdentity, TerminalState
 from .runtime import CaptainError
@@ -322,7 +323,17 @@ class HerdrApp:
     def focus(self, terminal, *, current_tab=None):
         actual, _ = self.checked(terminal, live=True)
         if actual.pane is None:
-            self.app("agent.focus", terminal=actual.terminal_id)
+            labels = actual.crew_labels
+            payload = {
+                "terminal": actual.terminal_id,
+                "space": actual.space,
+                "session": labels["captain.session"],
+                "incarnation": labels["captain.incarnation"],
+                **actual.incarnation,
+            }
+            self.app("space.select", id=actual.space)
+            # The mod owns inline state and the return panel, just as for an avatar click.
+            self.app("captain-crew.focus/" + quote(json.dumps(payload), safe=""))
         else:
             self.app("pane.focus", pane=actual.pane)
 

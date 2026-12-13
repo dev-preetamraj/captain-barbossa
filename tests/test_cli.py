@@ -8,6 +8,8 @@ import contextlib
 import io
 import json
 import os
+import subprocess
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -45,6 +47,21 @@ class CliCommandTests(SessionCase):
         self.enterContext(patch.object(Pane, "nudge_block", return_value=None, create=True))
         self.enterContext(patch.object(Pane, "nudge", create=True))
         self.assignment = protocol.begin(self.crew, self.project, "original", ["src"], ["edit"])
+
+    def test_cli_import_and_parser_do_not_load_interactive_prompt_dependencies(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; from captain_barbossa import cli; cli.parser(); "
+                "assert 'questionary' not in sys.modules; "
+                "assert 'prompt_toolkit' not in sys.modules",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def saved(self):
         return store.read_json(self.directory / "protocol.json")["assignments"][

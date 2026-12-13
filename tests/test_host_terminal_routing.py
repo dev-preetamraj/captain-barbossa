@@ -1,5 +1,6 @@
 """Host detection and endpoint-qualified desktop terminal operations."""
 
+import json
 import os
 import shlex
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
+from urllib.parse import unquote
 
 from captain_barbossa.foundation import hosts
 from captain_barbossa.foundation.herdr_app import HerdrApp, request
@@ -75,7 +77,21 @@ class HostTerminalRoutingTests(unittest.TestCase):
     def test_panel_terminal_routes_focus_close_and_rename_without_app_pane(self):
         terminal = self.panel_terminal()
         self.host.focus(terminal)
-        self.app.assert_called_with("agent.focus", terminal="t1")
+        self.app.assert_any_call("space.select", id="space1")
+        command = self.app.call_args.args[0]
+        self.assertTrue(command.startswith("captain-crew.focus/"))
+        self.assertEqual(
+            json.loads(unquote(command.split("/", 1)[1])),
+            {
+                "terminal": "t1",
+                "space": "space1",
+                "session": "session",
+                "incarnation": "inc",
+                "pid": 123,
+                "created_ms": 1000,
+            },
+        )
+        self.assertNotIn(mock.call("agent.focus", terminal="t1"), self.app.call_args_list)
         self.host.close(terminal)
         self.core.assert_called_with(terminal.endpoint, "terminal.kill", terminal="t1")
         self.app.reset_mock()
@@ -101,6 +117,18 @@ class HostTerminalRoutingTests(unittest.TestCase):
         with self.assertRaises(CaptainError):
             self.host.focus(terminal)
         self.assertTrue(all(call.args[1] == "terminal.get" for call in self.core.call_args_list))
+
+    def test_inline_focus_request_requires_live_saved_identity(self):
+        terminal = self.panel_terminal()
+        for field, value in (("state", "finished"), ("pid", 999), ("created_ms", 999)):
+            with self.subTest(field=field):
+                original = self.metadata[field]
+                self.metadata[field] = value
+                self.app.reset_mock()
+                with self.assertRaises(CaptainError):
+                    self.host.focus(terminal)
+                self.assertTrue(all(not call.args for call in self.app.call_args_list))
+                self.metadata[field] = original
 
     def test_panel_terminal_kept_as_tab_retains_identity_checks(self):
         terminal = self.panel_terminal()

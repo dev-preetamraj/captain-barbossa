@@ -1,7 +1,7 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, checking, layout, setShared, shared, spaces, terminals, window } from "herdr";
-import { CrewNavigation, bindingFor, bindingKey, node, panelData, reconcileInline, reconcileReport, spaceDotColor } from "./inline.js";
+import { CrewNavigation, bindingFor, bindingKey, node, panelData, reconcileInline, reconcileReport, spaceMark } from "./inline.js";
 
 const attention = row => ["asked", "grant", "failed", "lost", "unknown"].includes(row.state);
 const key = row => JSON.stringify([row.name, row.incarnation_id]);
@@ -17,13 +17,17 @@ export function visible() {
 }
 
 export function members(snapshot, captain, all) {
+  const labels = all.find(k => k.address === captain.address)?.labels ?? captain.labels;
   const terminals = all.filter(k => !k.address.includes("/") && ["live", "finished"].includes(k.state)
-    && k.labels?.["captain.parent"] === captain.address);
+    && labels?.["captain.session"] && labels?.["captain.project"] && k.labels?.["captain.crew"]
+    && k.labels["captain.session"] === labels["captain.session"]
+    && k.labels["captain.project"] === labels["captain.project"] && k.labels["captain.space"] === captain.space);
   const live = new Map(agents().map(a => [a.address, a]));
   const rows = terminals.map(k => {
     const agent = live.get(k.address);
     const state = agent?.status ?? k.status;
     const saved = snapshot?.crew?.find(row => row.terminal_id === k.address
+      && row.incarnation_id === k.labels?.["captain.incarnation"]
       && row.name?.toLowerCase() === k.labels?.["captain.crew"]?.toLowerCase());
     const finished = k.state === "finished" ? (k.reason === "killed" || k.exit_code || k.exit?.code ? "failed" : "done") : null;
     return {name: k.labels?.["captain.crew"] || k.name || k.program?.name,
@@ -41,7 +45,7 @@ function icon(program, size) {
 
 export class Huddle extends CrewNavigation {
   constructor(cx) {
-    super(visible, (a, c) => this.contexts.get(c.address ?? a.space) === c);
+    super(visible, (a, c) => Boolean(c && this.contexts.get(c.address ?? a.space) === c));
     this.contexts = new Map();
     this.selected = new Map();
     this.foldOverrides = new Set();
@@ -101,7 +105,6 @@ export class Huddle extends CrewNavigation {
           c.binding = binding;
           if (!binding || binding.ended) { c.snapshot = null; c.stale = false; return; }
           const snapshot = await panelData(binding, "snapshot");
-          if (!Array.isArray(snapshot.crew) || !Array.isArray(snapshot.background)) throw new Error("Invalid snapshot");
           const latest = await bindingFor(space, address);
           if (!current()) return;
           if (bindingKey(binding) !== bindingKey(latest)) { c.snapshot = null; c.due = 0; return; }
@@ -132,7 +135,9 @@ export class Huddle extends CrewNavigation {
     const captain = !a.address.includes("/") && (session || snapshot?.captain_terminal_id === a.address
       || all.some(k => k.labels?.["captain.parent"] === a.address));
     if (!captain) return null;
-    const matched = snapshot?.captain_terminal_id === a.address;
+    const matched = snapshot?.captain_terminal_id === a.address && (!c.binding?.address
+      || (terminal?.pid === c.binding.generation?.[0] && terminal?.created_ms === c.binding.generation?.[1]))
+      && (!session || (c.binding?.session === session && c.binding?.project === labels?.["captain.project"]));
     const data = matched ? snapshot : null;
     const appSpaces = spaces();
     this.syncActiveSpace(appSpaces);
@@ -143,7 +148,7 @@ export class Huddle extends CrewNavigation {
     const header = v_flex().px(12).py(5).gap(3)
       .child(h_flex().gap(8).items_center()
         .child(h_flex().w(25).flex_none().items_center().justify_center()
-          .child(div().size(7).rounded(2).bg(spaceDotColor(t, appSpaces.find(s => s.id === a.space)))))
+          .child(spaceMark(t, appSpaces.find(s => s.id === a.space) ?? {name: a.space_name})))
         .child(text(a.space_name).flex_1())
         .child(text([a.status === "working" ? "Working" : a.status === "blocked" ? "Needs you" : "Idle", age(elapsed / 1000)].filter(Boolean).join(" · "), 11, a.status === "working" ? "#9bbcff" : "#b8bac5")))
       .child(h_flex().gap(8).items_center()
@@ -166,19 +171,23 @@ export class Huddle extends CrewNavigation {
     if (c?.stale && matched) card.child(text("Stale · Captain data unavailable").px(12).py(6));
     const rows = members(data, a, all), needs = rows.filter(attention).length;
     const selected = rows.find(row => key(row) === this.selected.get(a.address)) ?? rows.find(attention) ?? rows[0];
-    card.child(h_flex().border_t(1).border_color("#393b44").px(10).pt(10).pb(6)
-      .child(text(`${rows.length} crew`, 10).flex_1()).child(text(`${needs} needs you`, 10, needs ? "#ffcf91" : "#b8bac5")));
+    card.child(h_flex().border_t(1).border_color("#393b44").px(10).pt(10).pb(6).gap(8)
+      .child(text(`${rows.length} crew`, 10).flex_1())
+      .when(Number.isFinite(data?.cost_usd), el => el.child(text(`${data.cost_unknown ? "≥" : ""}$${data.cost_usd.toFixed(2)}`, 10)))
+      .child(text(`${needs} needs you`, 10, needs ? "#ffcf91" : "#b8bac5")));
     for (let start = 0; start < rows.length; start += 4) {
       card.child(h_flex().px(6).pt(4).pb(12).gap(2).children(rows.slice(start, start + 4).map(row => {
         const chosen = selected && key(row) === key(selected), color = tone(row);
         const background = row.execution === "background", needsYou = attention(row);
+        const available = this.available(a, c, row) && (!background || a.space === this.activeSpace);
         const avatar = v_flex().id(`huddle-crew-${a.address}-${key(row)}`).flex_1().min_w(0).py(5).items_center().rounded(9)
           .border(1).border_color(chosen ? needsYou ? "#65503a" : "#393b44" : "#222329")
           .when(chosen, el => el.bg(needsYou ? "#363029" : "#2a2c34"))
-          .cursor_pointer().tooltip([row.name, background ? "Background (open report)" : row.program?.name, row.model, row.text].filter(Boolean).join(" · "))
+          .when(available, el => el.cursor_pointer())
+          .tooltip([row.name, background ? available ? "Background (open report)" : "Background (select its space to open report)" : row.program?.name, row.model, row.text].filter(Boolean).join(" · "))
           .on_click((_e, cx) => {
             cx.stop_propagation();
-            this.activate(a, c, row, cx);
+            if (available) this.activate(a, c, row, cx);
           });
         const portrait = h_flex().relative().size(46).rounded_full().border(2).border_color(color).bg("#1c1d21").items_center().justify_center()
           .child(background ? text("▤", 24, color) : icon(row.program, 28));

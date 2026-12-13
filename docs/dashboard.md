@@ -115,7 +115,7 @@ context_limit = 225000
 
 Claude usage comes from readable native transcripts. Codex pane-mode usage comes from rollout logs; protocol crew use their owner's cumulative snapshots. Pi usage is readable from recorded native sessions or protocol snapshots, so it is not inherently unavailable.
 
-Pi transcript usage supplies cumulative tokens and native-reported cost, but not current context or a trailing rate. Pi protocol snapshots can also supply context occupancy. Protocol snapshots currently provide no timestamped spend series, so their rate is unknown. Grok usage is not supported and remains `-`.
+Pi transcript usage supplies cumulative tokens and native-reported cost, but not current context or a trailing rate. Pi protocol snapshots update after each completed turn, even while the run is still active, and can also supply context occupancy. Protocol snapshots currently provide no timestamped spend series, so their rate is unknown. Grok usage is not supported and remains `-`.
 
 Protocol Codex cost prices cumulative totals at the current model, so a mid-session model change can skew that estimate. Context limits use a configured override first, then the native limit where supplied; Claude can use cached price data or the bundled fallback.
 
@@ -174,27 +174,67 @@ way of another tab, so the pane leaves and comes straight back and the tab
 flickers once. The dashboard pane is itself never chosen
 as a split target for new crew.
 
-## Herdr app Crew panel
+## Herdr app Captain panel
 
 With the [side panel](captain.md#side-panel) enabled, Huddle expands the captain
 cards in the active space and collapses the others. Use a card's chevron to
 expand or collapse it until you switch spaces.
 
+If the Captain layout is already active, installing the panel reloads the running
+mods by switching to the main layout and back. Captain then restores focus to the
+previously focused pane.
+
 Click a crew avatar in Huddle to open its pane-less terminal or, for background
 crew, its report. The inline terminal takes its frame styling from the main
-terminal. The panel tab shows the crew name and the header shows
-`Crew name | Captain title`. Reports render as Markdown, with raw HTML shown as
+terminal. While an inline terminal is open, the panel tab shows the crew name and
+the header shows `Crew name | Captain title`. Reports render as Markdown, with raw HTML shown as
 literal text. **Find in report** highlights a match; **Next** cycles through matches.
 Click the same avatar again to restore the previous panel view without stopping
-the crew. Dismissing the crew while its view is open also restores the previous
-view, including hiding the panel if it was hidden before.
+the crew. Dismissing the crew while its terminal or report is open returns to the Captain overview.
 
-With no crew member selected, the **Crew** tab shows the active space, its captain,
+With no crew member selected, the **Captain** tab shows the active space, its captain,
 and each crew member's status and task. Click a row to open the same terminal or
 report as its Huddle avatar. The overview refreshes only while visible and marks
 old data as stale. When release information is available, expand **What’s new in
-Captain** to read the installed version's notes. The Crew tab disappears when
-the last crew member in the active space is dismissed.
+Captain** to read the installed version's notes at the bottom of the tab. Long
+notes scroll separately from the crew list, keeping the heading in view so you
+can collapse them. The Captain tab stays available when the active space has no
+crew. Its empty overview shows an engineering concept or Captain tip. Snapshot
+failures remain distinct from an empty roster. Reopening refreshes the snapshot
+before showing crew rows. Live terminal labels invalidate departed or replaced
+native crew immediately.
+
+### Generated empty-state notes
+
+`captain --session ID panel-data note` serves a project-local pool of generated
+plain-text tips without waiting for a model. The overview starts with a bundled
+note. A click on **Next tip** takes one generated note if available. The overview
+keeps the current note visible and ignores further clicks while the request is
+pending. If the request fails or returns no new note, the overview shows a
+bundled note different from the one on screen, if available. Rendering, polling
+and reopening the overview consume no notes. Generated notes render as plain
+text, never Markdown or links.
+
+`[panel] generated_notes` defaults to `true`. Each refill uses one headless turn
+on the captain provider's `cheap` tier, requesting 12 notes, at least nine about
+general engineering concepts. Captain tips concern using Captain, not generic
+advice. Invalid entries are dropped individually; valid concepts are retained,
+with at most one Captain tip per three concepts. A refill starts when at most
+three notes remain, with only
+one turn running per project and at least five minutes between attempts. Sessions
+and worktrees share the pool under the project state root, outside the checkout.
+Unsupported providers, offline failures and invalid output retain the fallback.
+
+Refills spend model tokens: typically hundreds to roughly 1,500 output tokens,
+plus the prompt and up to 96 recent notes as input (potentially several thousand
+tokens). Actual cost depends on the provider, model and retries; this is not a
+hard token budget. No model turn runs for ordinary snapshot polling. To disable
+refills and always use bundled notes, add this to your settings:
+
+```toml
+[panel]
+generated_notes = false
+```
 
 ## Reference
 

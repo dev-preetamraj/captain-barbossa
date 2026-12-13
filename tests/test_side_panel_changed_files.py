@@ -1,6 +1,7 @@
 """The panel's changes row: tracked files from one bounded Git diff, a collapsible list, and navigation."""
 
 import curses
+import os
 import subprocess
 import tempfile
 import time
@@ -52,6 +53,9 @@ class ChangedFilesGitTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve() / "repo"
         self.root.mkdir()
+        self.enterContext(
+            patch.dict(os.environ, {"CAPTAIN_STATE_ROOT": str(self.root.parent / "state")})
+        )
         self.git("init", "-q")
         self.git("config", "user.name", "Panel Test")
         self.git("config", "user.email", "panel@example.com")
@@ -74,6 +78,96 @@ class ChangedFilesGitTests(unittest.TestCase):
 
     def executable(self):
         return safe_read.hardened_git(self.root, time.monotonic() + 5)
+
+    def test_untracked_batch_opens_the_canonical_root_only_once(self):
+        paths = [f"new-{index}.txt" for index in range(100)]
+        for path in paths:
+            (self.root / path).write_text("one\ntwo\n")
+        with (
+            patch.object(panel_changes, "run", return_value=("\0".join(paths).encode(), False)),
+            patch.object(safe_read, "_open_root", wraps=safe_read._open_root) as opened,
+        ):
+            entries, added, count = panel_changes._untracked(None, self.root, 2.0)
+        self.assertEqual((added, count), (200, 100))
+        self.assertTrue(all(entry.added == 2 for entry in entries))
+        self.assertEqual(opened.call_count, 1)
+
+    def test_cached_untracked_counts_invalidate_edits_and_refuse_new_symlinks(self):
+        path = self.root / "new.txt"
+        path.write_text("one\ntwo\n")
+        self.assertEqual(self.read().added, 2)
+        with patch.object(panel_changes, "_read_text", side_effect=AssertionError("reread")):
+            self.assertEqual(self.read().added, 2)
+        before = path.stat()
+        path.write_text("one two\n")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(self.read().added, 1)
+        original = self.root / "saved.txt"
+        path.rename(original)
+        path.symlink_to(original)
+        entry = next(file for file in self.read().files if file.path == "new.txt")
+        self.assertIsNone(entry.added)
+
+    def test_batch_reader_reuses_directory_descriptors_not_file_contents(self):
+        parent = self.root.joinpath(*[f"level-{i}" for i in range(10)])
+        parent.mkdir(parents=True)
+        paths = []
+        for index in range(50):
+            path = parent / f"{index}.txt"
+            path.write_text("line\n")
+            paths.append(str(path.relative_to(self.root)))
+        with (
+            patch.object(panel_changes, "run", return_value=("\0".join(paths).encode(), False)),
+            patch.object(safe_read.os, "open", wraps=os.open) as opened,
+        ):
+            self.assertEqual(panel_changes._untracked(None, self.root, 2.0)[1], 50)
+        self.assertLess(opened.call_count, 100)
+
+    def test_untracked_cache_failure_is_a_read_only_fallback(self):
+        (self.root / "new.txt").write_text("line\n")
+        with patch.object(panel_changes.read_cache, "transaction", side_effect=OSError("denied")):
+            self.assertEqual(self.read().added, 1)
+        self.assertFalse((self.root.parent / "state").exists())
+
+    def test_git_config_is_parsed_once_but_revalidated_when_bytes_change(self):
+        safe_read._config_entries.cache_clear()
+        with patch.object(safe_read.subprocess, "run", wraps=subprocess.run) as run:
+            safe_read.validate_git_config(self.root)
+            safe_read.validate_git_config(self.root)
+        self.assertEqual(run.call_count, 1)
+        self.git("config", "diff.external", "unsafe-command")
+        with self.assertRaisesRegex(CaptainError, "unsupported setting"):
+            safe_read.validate_git_config(self.root)
+
+    def test_batch_reader_bounds_and_rejects_escapes_and_nonregular_files(self):
+        with safe_read.byte_reader(self.root) as read:
+            self.assertEqual(read("kept.txt", 3), (b"one", True))
+            self.assertEqual(read(self.root / "kept.txt"), (b"one\ntwo\n", False))
+            for path in ("../outside", self.root.parent / "outside", "bad\0path"):
+                with self.subTest(path=path), self.assertRaises(CaptainError):
+                    read(path)
+            with self.assertRaisesRegex(CaptainError, "regular files"):
+                read(".")
+
+    def test_batch_reader_rechecks_symlinks_between_reads(self):
+        directory = self.root / "nested"
+        directory.mkdir()
+        (directory / "file").write_text("inside")
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        (outside / "file").write_text("secret")
+        (self.root / "link").symlink_to(outside / "file")
+        with safe_read.byte_reader(self.root) as read:
+            self.assertEqual(read("nested/file"), (b"inside", False))
+            directory.rename(self.root / "original")
+            directory.symlink_to(outside)
+            for path in ("nested/file", "link"):
+                with self.subTest(path=path), self.assertRaises(OSError):
+                    read(path)
+        alias = self.root.parent / "alias"
+        alias.symlink_to(self.root)
+        with self.assertRaises(OSError), safe_read.byte_reader(alias):
+            self.fail("symlink root was opened")
 
     def test_list_and_header_counts_come_from_the_same_tracked_diff(self):
         self.change()
@@ -439,7 +533,7 @@ class ChangedFilesGitTests(unittest.TestCase):
         ):
             self.assertEqual(panel_state._git(self.root, 2.0, 60.0), (branch, None, None, None, ()))
         self.assertFalse(any("diff" in call.args[0] for call in popen.call_args_list))
-        self.assertIn("symbolic-ref", popen.call_args_list[1].args[0])
+        self.assertTrue(any("symbolic-ref" in call.args[0] for call in popen.call_args_list))
         self.assertIn("--no-includes", popen.call_args_list[-1].args[0])
 
 

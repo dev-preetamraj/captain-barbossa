@@ -178,11 +178,12 @@ def close_session_panes(session_id, project, generation=None):
 
 def _close_crew_panes(current, project):
     closing = []
-    # A protocol crew's owner outlives a missing viewer, so it is retired either way.
+    # App panel crew and protocol owners can survive without a viewer pane.
     live = [
         crew
         for crew in Crew.members(current)
-        if not crew.is_dismissed and (crew.record.get("pane") or crew.is_protocol)
+        if not crew.is_dismissed
+        and (crew.record.get("pane") or crew.record.get("host") or crew.is_protocol)
     ]
     with protocol.checkpoint(current.directory) as state:
         for crew in live:

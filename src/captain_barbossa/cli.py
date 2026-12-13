@@ -320,6 +320,7 @@ def parser(*, plan=False):
     data_commands.add_parser("snapshot", help="read crew, accounting and changed files")
     data_commands.add_parser("captain", help="verify the existing live captain app terminal")
     data_commands.add_parser("changes", help="read changed files; session optional")
+    data_commands.add_parser("note", help="consume a cached plain-text note; refill asynchronously")
     for name in ("report", "terminal"):
         selection = data_commands.add_parser(name, help=f"read a crew's {name}")
         selection.add_argument("--crew", required=True, help="exact crew name")
@@ -773,12 +774,12 @@ def main(argv=None):
         if args.command == "panel-data":
             from .workspace import panel_data
 
-            project = (
-                checkout_identity.enclosing()
+            resolver = (
+                checkout_identity.enclosing
                 if not args.session and args.panel_data_command in ("changes", "diff")
-                else active_project()
+                else active_project
             )
-            return panel_data.run(args, project)
+            return panel_data.run(args, resolve_project=resolver)
         if args.command == "panel":
             detected = hosts.detect()
             if detected is not None and detected.name != "herdr-tui":

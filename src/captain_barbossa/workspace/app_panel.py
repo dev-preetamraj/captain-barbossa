@@ -6,14 +6,15 @@ import json
 import os
 import re
 import sys
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
 from .. import __version__
-from ..foundation import hosts, processes
+from ..foundation import herdr_app, hosts, processes
 from ..foundation.runtime import CaptainError
-from ..foundation.store import write_json, write_text
+from ..foundation.store import read_json, write_json
 from ..native.instructions import python_command
 
 ASSETS = Path(__file__).with_name("herdr_app_mods")
@@ -21,6 +22,7 @@ CHANGELOG = Path(__file__).parent.parent / "CHANGELOG.md"
 MANIFEST = "captain-panel.json"
 RELEASE = "data/captain-crew/release.json"
 EDITOR_FILES = frozenset({"gpui-kit.d.ts", "jsconfig.json"})
+MAX_ASSET_BYTES = 2 * 1024 * 1024
 
 
 def app_home():
@@ -52,7 +54,7 @@ def _hash(value):
 
 
 def _read(path):
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_ASSET_BYTES:
         raise CaptainError(f"Unsafe or missing Herdr asset: {path}")
     return path.read_bytes()
 
@@ -71,15 +73,34 @@ def _tree(path):
     return result
 
 
+def _object(value, field):
+    if not isinstance(value, dict):
+        raise CaptainError(f"Invalid {field}: expected a JSON object.")
+    return value
+
+
+def _array(value, field):
+    if not isinstance(value, list):
+        raise CaptainError(f"Invalid {field}: expected a JSON array.")
+    return value
+
+
 def _nodes(node):
+    node = _object(node, "Herdr layout node")
+    if "id" in node and not isinstance(node["id"], str):
+        raise CaptainError("Invalid Herdr layout node ID: expected a string.")
     yield node
-    for child in node.get("children", []):
+    for child in _array(node.get("children", []), "Herdr layout children"):
         yield from _nodes(child)
 
 
 def _crew_frame(pane):
     style = {key: pane[key] for key in ("background", "border", "radius") if key in pane}
-    radii = (pane.get("corners") or {}).get("radii", [])
+    corners = pane.get("corners")
+    radii = [] if corners is None else _object(corners, "Herdr pane corners").get("radii", [])
+    _array(radii, "Herdr pane corner radii")
+    if any(type(radius) not in (int, float) for radius in radii):
+        raise CaptainError("Invalid Herdr pane corner radii: expected numbers.")
     # Unlike tab panes, composition nodes can't combine a corner mask with their own border.
     if not style.get("radius") and len(radii) == 4 and all(r == radii[0] for r in radii):
         style["radius"] = radii[0]
@@ -100,18 +121,28 @@ def _crew_pane(layout, main, panel, body):
             child.setdefault("padding", panel["padding"])
         del panel["padding"]
 
-    for patch in layout.get("options", {}).get("pane_gaps", {}).get("set", {}).values():
-        panel_patch = patch.get("panel", {})
+    options = _object(layout.get("options", {}), "Herdr layout options")
+    gaps = _object(options.get("pane_gaps", {}), "Herdr pane_gaps option")
+    patches = _object(gaps.get("set", {}), "Herdr pane_gaps patch set")
+    for patch in patches.values():
+        patch = _object(patch, "Herdr pane_gaps patch")
+        panel_patch = _object(patch.get("panel", {}), "Herdr panel patch")
         if "padding" in panel_patch:
             for child in non_terminal:
-                patch.setdefault(child["id"], {}).setdefault("padding", panel_patch["padding"])
+                target = _object(patch.setdefault(child["id"], {}), "Herdr panel child patch")
+                target.setdefault("padding", panel_patch["padding"])
             del panel_patch["padding"]
-        main_patch = patch.get("main", {})
-        pane_patch = main_patch.get("content", {}).get("pane", {})
+        main_patch = _object(patch.get("main", {}), "Herdr main patch")
+        content = _object(main_patch.get("content", {}), "Herdr main content patch")
+        pane_patch = _object(content.get("pane", {}), "Herdr pane patch")
         if pane_patch:
             patch["crew-frame"] = _crew_frame({**pane, **pane_patch})
-            if "height" in (pane_patch.get("header") or {}):
-                patch["crew-live-head"] = {"size": {"px": pane_patch["header"]["height"]}}
+            head = pane_patch.get("header")
+            if head is not None and "height" in _object(head, "Herdr pane header patch"):
+                height = head["height"]
+                if type(height) not in (int, float):
+                    raise CaptainError("Invalid Herdr pane header patch height: expected a number.")
+                patch["crew-live-head"] = {"size": {"px": height}}
         backdrop = {key: main_patch[key] for key in ("background", "padding") if key in main_patch}
         if backdrop:
             patch["crew-live"] = backdrop
@@ -156,12 +187,34 @@ def _crew_pane(layout, main, panel, body):
     )
 
 
+def _patch_source(source, mod):
+    path = ASSETS / f"captain-{mod}/patches.json"
+    patches = _array(read_json(path, max_bytes=MAX_ASSET_BYTES), f"sheet-{mod} patches")
+    for pair in patches:
+        if (
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or not all(isinstance(part, str) for part in pair)
+            or not pair[0]
+        ):
+            raise CaptainError(f"Invalid sheet-{mod} patch: expected an anchor and replacement.")
+        old, new = pair
+        if source.count(old) != 1:
+            raise CaptainError(f"Herdr sheet-{mod} changed; Captain panel patch no longer matches.")
+        source = source.replace(old, new)
+    return source
+
+
 def assets(home, version):
     """Build and validate everything before touching a destination."""
-    layout = json.loads(_read(home / "layouts/main.json"))
+    layout = read_json(home / "layouts/main.json", max_bytes=MAX_ASSET_BYTES)
     nodes = list(_nodes(layout))
     bodies = [node for node in nodes if node.get("id") == "panel-body"]
-    tabs = [node for node in nodes if node.get("content", {}).get("mod") == "sheet-tabs"]
+    tabs = [
+        node
+        for node in nodes
+        if _object(node.get("content", {}), "Herdr layout content").get("mod") == "sheet-tabs"
+    ]
     changes = [node for node in nodes if node.get("id") == "changes"]
     sidebars = [node for node in nodes if node.get("id") == "sidebar"]
     mains = [node for node in nodes if node.get("id") == "main"]
@@ -169,11 +222,12 @@ def assets(home, version):
     if any(len(matches) != 1 for matches in (bodies, tabs, changes, sidebars, mains, panels)):
         raise CaptainError("Herdr main layout changed; Captain panel clone needs an update.")
     main_content = mains[0].get("content", {})
-    header = (main_content.get("pane") or {}).get("header") or {}
+    pane = _object(main_content.get("pane", {}), "Herdr main pane")
+    header = _object(pane.get("header", {}), "Herdr main pane header")
     if (
         mains[0].get("type") != "block"
         or main_content.get("tab") != "active"
-        or not isinstance(header.get("height"), (int, float))
+        or type(header.get("height")) not in (int, float)
     ):
         raise CaptainError("Herdr main pane frame changed; Captain panel clone needs an update.")
     agents = [node for node in _nodes(sidebars[0]) if node.get("id") == "agents"]
@@ -181,7 +235,8 @@ def assets(home, version):
         len(agents) != 1
         or agents[0].get("type") != "block"
         or agents[0].get("content", {}).get("mod") != "sheet-side"
-        or agents[0]["content"].get("props", {}).get("part") != "agents"
+        or _object(agents[0]["content"].get("props", {}), "Herdr Agents props").get("part")
+        != "agents"
     ):
         raise CaptainError("Herdr Agents slot changed; Captain panel clone needs an update.")
     panel_ids = {
@@ -209,32 +264,23 @@ def assets(home, version):
         RELEASE: _json({"version": __version__, "notes": _release_notes(__version__)}),
     }
     clone = _tree(home / "mods/sheet-tabs")
-    source = clone["main.js"].decode()
-    for old, new in json.loads(_read(ASSETS / "captain-tabs/patches.json")):
-        if source.count(old) != 1:
-            raise CaptainError("Herdr sheet-tabs changed; Captain panel patch no longer matches.")
-        source = source.replace(old, new)
+    source = _patch_source(clone["main.js"].decode(), "tabs")
     source = source.replace("mods/sheet-tabs/", "mods/captain-tabs/").replace(
         'mod: "sheet-tabs"', 'mod: "captain-tabs"'
     )
     clone["main.js"] = source.encode()
-    metadata = json.loads(clone["mod.json"])
+    metadata = _object(json.loads(clone["mod.json"]), "Herdr sheet-tabs metadata")
     metadata["cloned_from"] = {"name": "sheet-tabs", "version": version}
     clone["mod.json"] = _json(metadata)
     clone["crew.svg"] = _read(ASSETS / "captain-tabs/crew.svg")
     result.update({f"mods/captain-tabs/{name}": data for name, data in clone.items()})
     clone = _tree(home / "mods/sheet-side")
-    source = clone["agents.js"].decode()
-    for old, new in json.loads(_read(ASSETS / "captain-side/patches.json")):
-        if source.count(old) != 1:
-            raise CaptainError("Herdr sheet-side changed; Captain panel patch no longer matches.")
-        source = source.replace(old, new)
-    clone["agents.js"] = source.encode()
+    clone["agents.js"] = _patch_source(clone["agents.js"].decode(), "side").encode()
     for name, mod in (("huddle.js", "captain-side"), ("inline.js", "captain-crew")):
         if name in clone:
             raise CaptainError(f"Herdr sheet-side now owns {name}; Captain clone needs an update.")
         clone[name] = _read(ASSETS / mod / name)
-    metadata = json.loads(clone["mod.json"])
+    metadata = _object(json.loads(clone["mod.json"]), "Herdr sheet-side metadata")
     metadata["cloned_from"] = {"name": "sheet-side", "version": version}
     clone["mod.json"] = _json(metadata)
     result.update({f"mods/captain-side/{name}": data for name, data in clone.items()})
@@ -254,12 +300,62 @@ def _locked(home):
 
 
 def _safe_destination(home, relative):
-    path = home / relative
-    if Path(relative).is_absolute() or ".." in Path(relative).parts:
+    name = Path(relative)
+    if not name.parts or "\x00" in relative or name.is_absolute() or ".." in name.parts:
         raise CaptainError("Invalid Captain panel manifest path.")
+    path = home / name
     if any(parent.is_symlink() for parent in (path, *path.parents) if parent.is_relative_to(home)):
         raise CaptainError(f"Refusing symlink in Captain panel destination: {path}")
     return path
+
+
+def _manifest_hashes(path):
+    if not path.exists() and not path.is_symlink():
+        return {}
+    previous = _object(read_json(path, max_bytes=MAX_ASSET_BYTES), "Captain panel asset manifest")
+    if type(previous.get("schema")) is not int or previous["schema"] != 1:
+        raise CaptainError("Invalid Captain panel asset manifest schema.")
+    if not isinstance(previous.get("herdr_version"), str):
+        raise CaptainError("Invalid Captain panel asset manifest Herdr version.")
+    hashes = _object(previous.get("hashes"), "Captain panel asset manifest hashes")
+    if any(
+        not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        for digest in hashes.values()
+    ):
+        raise CaptainError("Invalid Captain panel asset manifest hash.")
+    return hashes
+
+
+def _warn_unchanged(exc):
+    print(f"captain: panel not updated: {exc} Current layout unchanged.", file=sys.stderr)
+
+
+def _publish_asset(path, data):
+    fd, temporary = tempfile.mkstemp(prefix=".captain-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _refresh_running_panel(home):
+    endpoint = home / "herdr-app.sock"
+    if not endpoint.is_socket():
+        return
+    status = herdr_app.request(endpoint, {"status": True})
+    if status.get("layout") != "captain":
+        return
+    # Same-layout switching retains Copy roots, even after their source files change.
+    try:
+        herdr_app.request(endpoint, {"do": "layout.switch", "args": {"name": "main"}})
+    finally:
+        herdr_app.request(endpoint, {"do": "layout.switch", "args": {"name": "captain"}})
+    if status.get("focused_pane"):
+        herdr_app.request(endpoint, {"do": "pane.focus", "args": {"pane": status["focused_pane"]}})
 
 
 def install(home, version):
@@ -268,10 +364,7 @@ def install(home, version):
         with _locked(home):
             desired = assets(home, version)
             manifest = home / MANIFEST
-            previous = json.loads(_read(manifest)) if manifest.exists() else {}
-            hashes = previous.get("hashes", {})
-            if not isinstance(hashes, dict):
-                raise CaptainError("Invalid Captain panel asset manifest.")
+            hashes = _manifest_hashes(manifest)
             # Herdr regenerates these files; forget legacy ownership without touching them.
             hashes = {
                 name: digest
@@ -282,20 +375,27 @@ def install(home, version):
                 path = _safe_destination(home, relative)
                 if path.exists() and _hash(_read(path)) != hashes.get(relative):
                     raise CaptainError(f"User-edited or unowned Captain asset preserved: {path}")
-            for relative, data in desired.items():
+            entries = {
+                name for name in desired if name.startswith("mods/") and name.endswith("/main.js")
+            }
+            for relative in sorted(desired, key=lambda name: (name in entries, name)):
+                data = desired[relative]
                 path = _safe_destination(home, relative)
+                # Publish imports before entry points; explicit refresh below repairs missed events.
                 if not path.exists() or _read(path) != data:
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    if relative == RELEASE:
-                        write_text(path, data.decode())
-                    else:
-                        path.write_bytes(data)
+                    _publish_asset(path, data)
             # Keep obsolete generated files: a later release may still reference them.
             hashes.update({name: _hash(data) for name, data in desired.items()})
             write_json(manifest, {"schema": 1, "herdr_version": version, "hashes": hashes})
+        try:
+            _refresh_running_panel(home)
+        except CaptainError as exc:
+            print(f"captain: panel assets updated, but live refresh failed: {exc}", file=sys.stderr)
+            return False
         return True
-    except (OSError, ValueError, KeyError, TypeError, CaptainError) as exc:
-        print(f"captain: panel not updated: {exc} Current layout unchanged.", file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, CaptainError) as exc:
+        _warn_unchanged(exc)
         return False
 
 
@@ -303,7 +403,10 @@ def session_binding(home, space, project, session, *, ended=False, generation=No
     """One entry per space; ending an older captain cannot remove a newer binding."""
     with _locked(home):
         path = _safe_destination(home, "data/captain-crew/sessions.json")
-        data = json.loads(_read(path)) if path.exists() else {}
+        data = read_json(path, max_bytes=MAX_ASSET_BYTES) if path.exists() else {}
+        _object(data, "Captain panel session registry")
+        for entry in data.values():
+            _object(entry, "Captain panel session registry entry")
         if ended:
             previous = data.get(space, {})
             if previous.get("session") != session or (
@@ -353,7 +456,11 @@ def start_panel(pane, project, overrides):
         return {}
     actual, _ = host.checked(terminal, live=True)
     session = overrides["CAPTAIN_SESSION"]
-    binding = session_binding(home, actual.space, project, session)
+    try:
+        binding = session_binding(home, actual.space, project, session)
+    except CaptainError as exc:
+        _warn_unchanged(exc)
+        return {}
     record = {
         "app_panel": {
             "home": str(home),
