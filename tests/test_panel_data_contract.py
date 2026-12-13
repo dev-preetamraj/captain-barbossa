@@ -153,7 +153,7 @@ class PanelDataContractTests(unittest.TestCase):
     def test_report_reads_retained_text_with_existing_bound(self):
         background = self.root / "background"
         background.mkdir()
-        (background / "jack-inc.report.md").write_text("body " * 30)
+        (background / "Jack-inc.report.md").write_text("body " * 30)
         with patch.object(viewer, "REPORT_LIMIT", 20):
             status, result = self.invoke("report", "--crew", "Jack", "--incarnation", "inc")
         self.assertEqual(status, 0)
