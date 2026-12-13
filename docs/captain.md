@@ -175,19 +175,23 @@ Click a card or title to focus its captain, or a crew avatar to select and focus
 that crew; navigation rechecks terminal identity before focusing.
 
 Captain installs and selects a personal `captain` layout without editing Herdr's
-shipped layout or mods. The Captain threads list replaces the Agents block on the
-left. Spaces stay in place, and other agents still appear in a separate Agents
-list. Each app space has at most one Captain thread. Expand a thread to see its
-crew and check how many are working or need attention. Search by crew name or
-task name. The `attention` and `active` filters narrow the list without changing
-session totals.
+shipped layout or mods. Huddle cards replace the Agents block on the left;
+Spaces and unrelated agents remain available. If the Captain layout is already
+active, installation switches to the main layout and back to reload the mods,
+then restores the previously focused pane.
 
-Select a crew row in the active space and open the Crew tab on the right to read
-its assignment, status and available usage details. Select a background crew
-row to read and search its report. For foreground crew, click **Open terminal**
-on the crew row. Click the thread title to return to the captain. Captain verifies
-each live terminal before Herdr focuses it. The terminal stays in its existing tab
-and no return binding is needed.
+The Captain tab on the right shows the active space's captain and crew, with
+status and task rows. Click a row or Huddle avatar to open a background report
+or a verified live terminal. A terminal with an existing pane opens there;
+a pane-less terminal opens inline in the panel. Click the same avatar again to
+restore the previous panel view without stopping the crew. There is no separate
+crew details screen or return binding.
+
+The overview includes expandable installed-version release notes. With no crew,
+it shows a bundled engineering concept or Captain tip. Only clicking **Next tip**
+requests a generated note; polling and reopening consume none. Generated refills
+spend model tokens and can be disabled with `[panel] generated_notes = false`.
+See the [Captain panel guide](dashboard.md#herdr-app-captain-panel) for details.
 
 The right-hand Files tab stays unchanged. Changes reads the checkout containing
 the focused pane's working directory, or the space's folder when no pane working

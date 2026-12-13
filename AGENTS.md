@@ -30,6 +30,7 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     herdr_tui.py    Herdr TUI implementation through runtime.herdr
     herdr_app.py    local desktop implementation through explicit app/Core sockets
     processes.py    bounded subprocess runs (process-group reaping), declared Makefile targets
+    read_cache.py   bounded disposable state-root cache for passive reads
     runtime.py      herdr subprocess wrapper, JSON validation, current pane discovery
     safe_read.py    bounded no-follow file reads and hardened read-only Git
     sessions.py     session dirs, Session, crew naming
@@ -70,16 +71,17 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
   workspace/      layer 4: the Herdr workspace
     app_panel.py    personal Herdr app layout installation and per-space session bindings
     dashboard.py    plain-text crew token-usage frame and refresh loop
-    herdr_app_mods/ bundled desktop threads, Crew detail, tabs patch and Changes mods
+    herdr_app_mods/ bundled Huddle cards, Captain overview, inline terminals, tabs and Changes mods
     host_ui.py      per-host dashboard and panel strategies
     layout.py       declared tab shapes: slot order, split target, even ratios
     onboarding.py   bootstrap Herdr when captain runs outside a workspace
     panel.py        curses side panel, fixed-width renderer and selection loop
     panel_binding.py confirmed Herdr return binding and identity-checked panel return
     panel_changes.py bounded hardened-Git reads of checkout changes: file list and one file's diff
-    panel_data.py   versioned read-only panel JSON and verified desktop terminal targets
+    panel_data.py   versioned panel JSON, verified desktop terminal targets and note requests
     panel_diff.py   panel diff layout: numbered rows, word emphasis, Python syntax tones, wrapping
     panel_input.py  curses mouse handling: wheel-to-arrow-key, click/double-click, SGR reports
+    panel_notes.py  project-scoped generated tip pool and detached refills
     panel_state.py  read-only side-panel snapshots of session and crew state
     placement.py    recruitment defaults/sources, workspace discovery, and crew Spot
     prompts.py      keyboard selectors for agent and placement choices
@@ -137,11 +139,21 @@ Key facts:
   hosts; app pruning requires saved Core evidence that the captain and any
   non-dismissed crew terminals are absent.
 - With `[panel] enabled` in the app, `app_panel.py` installs a personal `captain`
-  layout with threads on the left and Crew and Changes on the right. It clones
-  shipped assets, checks upstream anchors and preserves edited or unowned files.
-  The registry binds one session per app space. The mods read `panel-data` and
-  verify live terminal targets before focusing existing tabs. App crew do not
-  use the TUI crew server or the embedded viewer.
+  layout with Huddle cards on the left and Captain and Changes on the right.
+  It clones shipped assets, checks upstream anchors and preserves edited or unowned
+  files. Installing over the active Captain layout cycles through main to reload
+  mods and restores pane focus. The registry binds one session per app space.
+  The Captain overview shows crew rows and installed-version release notes, not a
+  separate crew details screen. Verified terminals open in their existing panes
+  or inline when pane-less; background crew open reports. App crew do not use
+  the TUI crew server or curses viewer.
+- Only a Next tip click consumes a generated note through `panel-data note`.
+  `panel_notes.py` keeps the shared project pool outside the checkout and refills
+  on the captain provider's cheap tier. `[panel] generated_notes = false` uses
+  bundled notes without model calls. Snapshot polling never requests notes.
+- Passive usage and file-count reads use `foundation/read_cache.py` under the
+  state root's `read-cache/`. The bounded cache is disposable; failures fall back
+  to ordinary reads, without changing assignments, receipts or checkout files.
 - With `[panel] enabled` in Herdr TUI, `foundation/crew_server.py` owns a short named headless
   Herdr server in the user's registry; crew tabs stay out of the default UI.
   `crew-server.json` records ownership; crew records persist `herdr` endpoints.

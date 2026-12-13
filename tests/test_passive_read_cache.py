@@ -1,13 +1,19 @@
 """Disposable panel caches are bounded, atomic, and separate from checkout/state authority."""
 
+import errno
 import os
+import resource
 import sqlite3
 import tempfile
+import time
 import unittest
+from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
-from captain_barbossa.foundation import read_cache, store
+from captain_barbossa.foundation import read_cache, safe_read, store
+from captain_barbossa.workspace import panel_changes
 
 
 class PassiveReadCacheTests(unittest.TestCase):
@@ -89,3 +95,40 @@ class PassiveReadCacheTests(unittest.TestCase):
         with read_cache.transaction("usage") as cache:
             self.assertEqual(cache.get("value"), 7)
         self.assertEqual(os.stat(self.state / "read-cache").st_mode & 0o777, 0o700)
+
+    def test_untracked_batch_matches_individual_reads_under_descriptor_pressure(self):
+        paths = []
+        for index in range(80):
+            path = Path(f"dir-{index}") / "nested" / "new.txt"
+            (self.project / path).parent.mkdir(parents=True)
+            (self.project / path).write_text("line\n" * (1 + index % 4))
+            paths.append(str(path))
+
+        limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if limits[0] != resource.RLIM_INFINITY and limits[0] < 64:
+            self.skipTest("requires a soft descriptor limit of at least 64")
+        resource.setrlimit(resource.RLIMIT_NOFILE, (64, limits[1]))
+        reserved = []
+        try:
+            # Leave fewer free descriptors than the cache budget, even with its headroom.
+            with self.assertRaises(OSError) as exhausted:
+                while True:
+                    reserved.append(os.open(os.devnull, os.O_RDONLY))
+            self.assertEqual(exhausted.exception.errno, errno.EMFILE)
+            for _ in range(12):
+                os.close(reserved.pop())
+
+            deadline = time.monotonic() + 5
+            individual = partial(safe_read.read_bytes, self.project)
+            with patch.object(panel_changes, "byte_reader", return_value=nullcontext(individual)):
+                expected = panel_changes._untracked_entries(self.project, paths, deadline)
+            with read_cache.transaction("untracked") as cache:
+                actual = panel_changes._untracked_entries(self.project, paths, deadline, cache)
+            self.assertEqual(actual, expected)
+            entries, added, count = actual
+            self.assertEqual((added, count), (200, 80))
+            self.assertEqual([entry.added for entry in entries], [1 + i % 4 for i in range(80)])
+        finally:
+            for fd in reserved:
+                os.close(fd)
+            resource.setrlimit(resource.RLIMIT_NOFILE, limits)

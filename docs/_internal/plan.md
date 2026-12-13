@@ -18,7 +18,13 @@ The current implementation follows the native Herdr crew flow in [README.md](../
 - Store graph memory in four scopes: session and project outside the repo, separated by canonical project path and Captain session, plus a curated `repo` scope committed as `.captain/graph.json` and shared by the team: an explicit `--scope repo` write only, with a closed relation vocabulary, a required `--because` rationale, deterministic sorted bytes that re-add as a no-op, and `--supersede` in place of newest-wins. `captain memory init [--from PATH] [--apply]` seeds it from the project rulebook (AGENTS.md, else CLAUDE.md) by a fixed markdown parse, previewing the facts until `--apply`. A `user` scope at `<state root>/user/graph.json` holds cross-project captain preferences, one value per subject and relation (`--supersede` to change, `memory forget ... --scope user` to drop), size-capped at write by `[memory] user_limit` and loaded first into every captain launch, resume and `recover` unless a project sets `[memory] user_enabled = false`; crew cannot read or write it. Query all four with case-insensitive literal search over stored memory rows.
 
 The optional curses side panel is a read-only monitoring and navigation UI beside
-native agent terminals. There is no tmux layer, chat server, or background orchestration daemon.
+native agent terminals. The local Herdr desktop app instead installs a personal
+Captain layout with Huddle cards, a Captain overview, inline pane-less terminals,
+background reports, release notes and Changes. Only Next tip clicks request
+generated notes; `[panel] generated_notes = false` disables refills. Installation
+reloads an active Captain layout and restores pane focus. See the
+[desktop panel design](herdr-app-panel.md) for the shipped behavior.
+There is no tmux layer, chat server, or background orchestration daemon.
 Background crew remain a single read-only headless turn in the shared checkout with
 no PTY, persistent daemon, pooling, or automatic commit.
 

@@ -152,7 +152,7 @@ export function panelState() {
 export function restorePanel(previous, space) {
   if (!space || focused()?.space !== space) return;
   const active = previous?.active;
-  if (active === "files" || active === "changes") {
+  if (active === "captain" || active === "files" || active === "changes") {
     if (previous.detailHidden) run("layout.hide", {id: "crew-detail"});
     run("layout.select", {stack: "panel-body", child: active});
     if (!previous.hidden) return;
@@ -244,7 +244,7 @@ export class CrewNavigation {
       if (!row || !this.available(a, c, row)) return;
       // Requests open idempotently; only avatar clicks toggle an already open terminal.
       const origin = this.choose(a, c, row, cx);
-      this.focus(a, c, row, cx, terminal, origin);
+      this.focus(a, c, row, cx, origin);
     } catch {
       // Invalid/stale requests never fall back to unverified agent.focus.
     }
@@ -269,7 +269,7 @@ export class CrewNavigation {
       return;
     }
     const origin = this.choose(a, c, row, cx);
-    if (row.execution !== "background") this.focus(a, c, row, cx, row.terminal, origin);
+    if (row.execution !== "background") this.focus(a, c, row, cx, origin);
   }
 
   choose(a, c, row, cx) {
@@ -302,7 +302,7 @@ export class CrewNavigation {
     return origin;
   }
 
-  focus(a, c, row, cx, terminal = row?.terminal, origin = null) {
+  focus(a, c, row, cx, origin = null) {
     if (!this.available(a, c, row)) return;
     if (!row) {
       const pending = shared(NAVIGATION)?.origin;
@@ -311,8 +311,11 @@ export class CrewNavigation {
       if (pending?.replacing) restorePanel(pending.previousPanel, pending.space);
     }
     const binding = c.binding, epoch = this.begin(origin), selection = JSON.stringify(shared(SELECTED));
+    const initiatingSpace = focused()?.space;
+    let dispatched = false;
     const ownsNavigation = () => shared(NAVIGATION)?.epoch === epoch;
-    const sameNavigation = () => ownsNavigation() && JSON.stringify(shared(SELECTED)) === selection;
+    const sameNavigation = () => ownsNavigation() && JSON.stringify(shared(SELECTED)) === selection
+      && (dispatched || focused()?.space === initiatingSpace);
     const current = () => this.available(a, c, row) && sameNavigation()
       && bindingKey(c.binding) === bindingKey(binding);
     cx.spawn(async cx => {
@@ -352,6 +355,7 @@ export class CrewNavigation {
           step = "verify inline terminal";
           if (!node(layout(), "crew-live")) throw new Error("crew-live missing from layout");
           if (!paneLess(inline)) throw new Error("Pane-less terminal identity unavailable");
+          dispatched = true;
           if (focused()?.space !== a.space) focusRun("space.select", {id: a.space});
           step = "find inline panel";
           const panel = panelState();
@@ -375,6 +379,7 @@ export class CrewNavigation {
           };
         } else if (target.pane && target.tab && (!row || target.placement === "pane")) {
           restoreReplaced();
+          dispatched = true;
           focusRun("pane.focus", {pane: target.pane});
         } else throw new Error("Terminal placement changed");
         c.focusError = null;

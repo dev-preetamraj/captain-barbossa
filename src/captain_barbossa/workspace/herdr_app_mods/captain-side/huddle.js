@@ -1,6 +1,6 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, checking, layout, setShared, shared, spaces, terminals, window } from "herdr";
+import { agents, checking, layout, spaces, terminals, window } from "herdr";
 import { CrewNavigation, bindingFor, bindingKey, node, panelData, reconcileInline, reconcileReport, spaceMark } from "./inline.js";
 
 const attention = row => ["asked", "grant", "failed", "lost", "unknown"].includes(row.state);
@@ -33,7 +33,7 @@ export function members(snapshot, captain, all) {
     return {name: k.labels?.["captain.crew"] || k.name || k.program?.name,
       terminal_id: k.address, execution: "native", model: k.labels?.["captain.model"],
       state: state === "blocked" || state === "error" ? "asked" : state ?? "idle",
-      ...saved, ...(finished ? {state: finished} : {}), program: k.program, terminal: k};
+      ...saved, ...(finished ? {state: finished} : {}), program: k.program};
   });
   return [...rows, ...(snapshot?.background ?? [])];
 }
@@ -66,14 +66,6 @@ export class Huddle extends CrewNavigation {
     if (this.syncActiveSpace(appSpaces)) cx.notify();
     this.verifyFocus(cx);
     reconcileInline();
-    const all = terminals(), roster = {};
-    for (const space of appSpaces.filter(s => s.machine === null)) {
-      roster[space.id] = all.some(k => !k.address.includes("/") && ["live", "finished"].includes(k.state)
-        && k.labels?.["captain.crew"] && (k.labels["captain.space"] ?? k.labels["herdr.space"]) === space.id)
-        || [...this.contexts.entries()].some(([id, c]) => !c.binding?.ended && c.snapshot?.background?.length
-          && (id === space.id || all.some(k => k.address === id && k.labels?.["herdr.space"] === space.id)));
-    }
-    if (JSON.stringify(shared("captain.roster")) !== JSON.stringify(roster)) setShared("captain.roster", roster);
     const showing = visible();
     if (showing !== this.visible) {
       this.visible = showing;
@@ -144,7 +136,7 @@ export class Huddle extends CrewNavigation {
     const open = (a.space === this.activeSpace) !== this.foldOverrides.has(a.address);
     const provider = a.program?.name ?? "Captain";
     const card = v_flex().id(`captain-huddle-${a.address}`).my(3).rounded(10).border(1).border_color("#393b44").bg("#222329").overflow_hidden().flex_none()
-      .cursor_pointer().on_click((_e, cx) => this.focus(a, c, null, cx, terminal));
+      .cursor_pointer().on_click((_e, cx) => this.focus(a, c, null, cx));
     const header = v_flex().px(12).py(5).gap(3)
       .child(h_flex().gap(8).items_center()
         .child(h_flex().w(25).flex_none().items_center().justify_center()
@@ -155,7 +147,7 @@ export class Huddle extends CrewNavigation {
         .child(icon(a.program, 25).flex_none())
         .child(text(data?.title || title?.detail || title?.label || provider, 14, "#eeeff2").font_semibold().flex_1()
           .id(`captain-title-${a.address}`).cursor_pointer().on_click((_e, cx) => {
-            cx.stop_propagation(); this.focus(a, c, null, cx, terminal);
+            cx.stop_propagation(); this.focus(a, c, null, cx);
           }))
         .child(h_flex().id(`captain-fold-${a.address}`).h(25).flex_none().items_center().justify_end().cursor_pointer()
           .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).text_color("#b8bac5"))

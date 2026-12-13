@@ -204,13 +204,16 @@ Dashboard, placement, model, and plugin defaults are listed on their own pages. 
 | `[panel]` key | Shipped default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Open the side panel at terminal captain launch |
+| `generated_notes` | `true` | Desktop Next tip requests may refill the generated tip pool with a model call; `false` uses bundled notes only |
 | `ratio` | `0.7` | Herdr TUI only. Share of the split the captain keeps |
 | `interval` | `1.0` | Herdr TUI only. Seconds between panel refreshes and viewer return checks |
 | `query_timeout` | `0.5` | Seconds allowed per Git or Herdr snapshot query; not the per-file diff timeout |
 | `git_recheck` | `60.0` | Seconds before repeating Git metadata and executable safety checks, including previously refused checks |
 
-`enabled` and `ratio` apply on the next captain launch. Herdr TUI reads the other
-keys when the panel starts, so restart the TUI panel to apply changes. The desktop
+`enabled` and `ratio` apply on the next captain launch. `generated_notes` is read
+on each note request and refill; see [generated notes](dashboard.md#generated-empty-state-notes)
+for token costs. Herdr TUI reads its remaining settings when the panel starts,
+so restart the TUI panel to apply changes. The desktop
 mods set their own refresh intervals. Desktop Git reads still use `query_timeout`
 and `git_recheck`. The ratio must be above 0 and below 1, and all three time values
 must be positive.

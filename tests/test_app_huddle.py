@@ -50,12 +50,11 @@ const layoutOptions = () => ({space_marks: spaceMarks});
 const spaces = () => ['space', 'other'].map(id => ({id, name: id === 'space' ? 'project' : 'Other',
   machine: null, color: 'ansi4', active: id === activeSpace}));
 const appHome = () => '/temp/app';
-let inline = null, roster = null, navigation = null;
-const shared = key => key === 'captain.inline' ? inline : key === 'captain.roster' ? roster
+let inline = null, navigation = null;
+const shared = key => key === 'captain.inline' ? inline
   : key === 'captain.navigation' ? navigation : selected;
 const setShared = (key, value) => {
   if (key === 'captain.inline') inline = value;
-  else if (key === 'captain.roster') roster = value;
   else if (key === 'captain.navigation') navigation = value;
   else selected = value;
 };
@@ -220,6 +219,21 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
   assert.equal(expanded(a), true); // The active-space override was discarded too.
   clicks.get('huddle-crew-captain-["Jack","i1"]')(null, cx); await settle();
   assert.deepEqual(navigated.pop(), ['pane.focus', {pane: 'pane'}]);
+  // A space switch during verification cancels both pane and inline navigation.
+  for (const inlineTarget of [false, true]) {
+    paneless = inlineTarget;
+    race = () => { activeSpace = 'other'; reconcileInline(); };
+    h.activate(a, c, row, cx); await settle();
+    assert.equal(activeSpace, 'other');
+    assert.deepEqual(navigated.splice(0), []);
+    assert.equal(inline, null);
+    activeSpace = 'space';
+  }
+  paneless = false;
+  activeSpace = 'other';
+  h.activate(a, c, row, cx); await settle(); // Intentional cross-space clicks still dispatch.
+  assert.deepEqual(navigated.splice(0), [['pane.focus', {pane: 'pane'}]]);
+  activeSpace = 'space';
   const clickGibbs = () => clicks.get('huddle-crew-captain-["Gibbs","i2"]')(null, cx);
   all[1].state = 'finished';
   const beforeFinished = calls;
@@ -267,6 +281,14 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
   assert.deepEqual(navigated.splice(0), []);
   assert.equal(body.active, 'captain'); assert.equal(panel.hidden, false);
   snapshot.background = [background]; c.due = 0; h.refresh(cx); await settle();
+  clickGibbs(); // Opening and toggling a report preserves the visible overview.
+  assert.deepEqual(navigated.splice(0), openReport);
+  assert.deepEqual(selected.previousPanel, {hidden: false, active: 'captain', detailHidden: false});
+  clickGibbs();
+  assert.equal(selected, null);
+  assert.deepEqual(navigated.splice(0), [['layout.select', {stack: 'panel-body', child: 'captain'}]]);
+  assert.equal(panel.hidden, false); assert.equal(body.active, 'captain');
+  assert.ok(live.hidden && !detail.hidden);
   paneless = true;
   const oldLabels = all[1].labels;
   all[1].labels = {'captain.parent': 'captain', 'captain.crew': 'jack', 'captain.space': 'space',
@@ -292,15 +314,15 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
     ['layout.show', {id: 'crew-live'}], ['agent.focus', {terminal: 'jack'}]];
   const closeInline = [['layout.hide', {id: 'crew-live'}], ['layout.show', {id: 'crew-detail'}]];
   const restore = (hidden, active) => [
-    ...(active === 'captain' ? [] : [['layout.select', {stack: 'panel-body', child: active}]]),
-    ...(hidden || active === 'captain' ? [['layout.hide', {id: 'panel'}]] : []),
+    ['layout.select', {stack: 'panel-body', child: active}],
+    ...(hidden ? [['layout.hide', {id: 'panel'}]] : []),
   ];
   for (const hidden of [false, true]) {
     for (const active of ['captain', 'files', 'changes']) {
       panel.hidden = hidden; body.active = active;
       await clickJack(); // Failed focus must restore the panel without drawing the captain.
       assert.deepEqual(navigated.splice(0), [...activate, ...closeInline, ...restore(hidden, active)]);
-      assert.equal(panel.hidden, hidden || active === 'captain'); assert.equal(body.active, active);
+      assert.equal(panel.hidden, hidden); assert.equal(body.active, active);
       assert.ok(live.hidden && !detail.hidden);
       assert.equal(inline, null);
       assert.equal(c.focusError, 'Focus unavailable at verify inline focus: Expected space/jack; got space/captain; pane-less identity valid');
@@ -314,14 +336,13 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
       showing = false; reloaded.refresh(cx); showing = true;
       assert.equal(inline.terminal, 'jack'); // Reload has no instance-local selection.
       assert.equal(navigated.length, 0);
-      assert.equal(roster.space, true);
       assert.equal(row.state, 'asked'); // Needs-you avatars use the same toggle.
       const beforeToggle = calls;
       clicks.get('huddle-crew-captain-["Jack","i1"]')(null, cx); await settle();
       assert.equal(calls, beforeToggle); // Toggle never requests focus again.
       assert.equal(inline, null);
       assert.deepEqual(navigated.splice(0), [...closeInline, ...restore(hidden, active)]);
-      assert.equal(panel.hidden, hidden || active === 'captain'); assert.equal(body.active, active);
+      assert.equal(panel.hidden, hidden); assert.equal(body.active, active);
       assert.ok(live.hidden && !detail.hidden);
       focusAgent = false;
     }
@@ -391,7 +412,6 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
     shown = 'captain';
     h.refresh(cx); await settle();
     assert.deepEqual(navigated.splice(0), closeInline);
-    assert.equal(roster.space, false);
     assert.equal(inline, null);
     assert.equal(panel.hidden, false); assert.equal(body.active, 'captain');
     assert.ok(live.hidden && !detail.hidden);
@@ -450,7 +470,6 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
   assert.ok(rendered.includes('0 crew'));
   assert.ok(rendered.includes('snapshot-model · feat/test'));
   h.refresh(cx);
-  assert.equal(roster.space, false);
   race = () => { all[0].labels['captain.session'] = 'replacement'; };
   h.focus(a, labeled, null, cx); await settle(); assert.equal(navigated.length, 0);
   const before = calls; showing = false; c.due = 0; h.refresh(cx); await settle();

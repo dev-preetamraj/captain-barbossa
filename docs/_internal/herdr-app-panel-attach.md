@@ -12,9 +12,10 @@ The personal layout replaces the left sidebar's Agents block with
 use `sheet-side`. Huddle cards nest crew under their captain and retain
 non-Captain agents in the upstream list. On the right, Files is unchanged,
 Changes uses `captain-changes`, and the `captain` stack child contains `crew-detail`
-(empty state and background reports) and a hidden `crew-live` column. `crew-live`
+for the Captain overview and background reports, plus a hidden `crew-live` column.
+The `crew-detail` ID remains, but there is no crew details screen. `crew-live`
 contains `crew-live-head` and the native `crew-agent` block (`{agent: "focused"}`).
-The `captain-tabs` patch adds Crew, including its responsive
+The `captain-tabs` patch adds Captain, including its responsive
 width budget and icon, without changing the shared Files/Changes preference.
 Existing per-space panel selection and toggle behavior comes from the upstream
 clone.
@@ -29,7 +30,9 @@ precede destination writes. Disk failure can leave partially written files, whic
 are conservatively treated as edited on the next launch; there is no automatic
 rollback or destructive repair. Obsolete generated files are retained.
 
-Successful installation switches to `captain`, selects Crew and shows the sidebar
+When `captain` is already active, installation cycles through `main` and back to
+reload running mods, then restores the saved pane focus.
+Successful installation switches to `captain`, selects Captain and shows the sidebar
 through the saved app socket after checking the captain terminal identity. A real
 app panel suppresses the dashboard just like a TUI panel. Failed installation
 leaves the current layout selected and falls back to normal no-panel dashboard
@@ -85,9 +88,10 @@ once Herdr reports the verified crew as the shown agent. The installer derives
 the block's frame from the cloned main pane, including its pane-gap style options.
 
 Clicking the same avatar again or dismissing an open crew view restores the
-previous panel view in the same space. The Crew tab disappearing does not force
-a switch to Files. Hiding the inline block when its target is no longer verified
-avoids showing the captain as the agent block's fallback. Selection is display
+previous panel view in the same space. Dismissing the selected crew returns to
+the Captain overview. The Captain tab remains available with no crew.
+Hiding the inline block when its target is no longer verified avoids showing the
+captain as the agent block's fallback. Selection is display
 state, not authorization; in-flight results are discarded on selection or
 session changes. Clicks use layout visibility and selection commands, never
 runtime `layout.set`, so installer hashes remain valid.

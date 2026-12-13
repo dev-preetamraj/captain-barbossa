@@ -12,6 +12,14 @@ tracked diffs beside the captain without replacing the native CLIs. Captain uses
 Herdr rather than a separate coordination daemon or tmux layer, plus a small
 graph memory stored outside the repo and a curated repo scope committed with it.
 
+In the local Herdr desktop app, `[panel] enabled = true` installs a personal
+Captain layout with Huddle cards, a Captain overview tab, inline pane-less crew
+terminals, background reports and Changes. The overview includes release notes
+and empty-state tips. Only **Next tip** requests a generated note; set
+`[panel] generated_notes = false` to avoid model calls. Installing over the active
+Captain layout reloads its mods and restores pane focus. See the
+[desktop panel guide](docs/dashboard.md#herdr-app-captain-panel).
+
 ![Captain coordinating crew in separate Herdr panes](docs/assets/captain-barbossa-demo.png)
 
 ## Requirements

@@ -13,9 +13,17 @@ All notable changes to Captain Barbossa. The format follows
   screen reads, input, focus and managed closure through a host strategy. TUI
   behavior remains available through its own implementation.
 - The Herdr desktop app installs a personal `captain` layout at launch when
-  `[panel] enabled` is true. The layout adds a searchable captain thread with
-  nested crew, selected crew details and a rebuilt Changes view. The read-only
-  `captain panel-data` commands supply versioned JSON to the layout.
+  `[panel] enabled` is true. Huddle cards group crew under captains; the Captain
+  tab shows a crew overview, background reports and installed-version release
+  notes. Verified pane-less crew terminals open inline. The separate crew details
+  screen is removed. Changes shows checkout diffs and a commit action.
+- Installing over the active Captain layout reloads its mods and restores pane
+  focus while preserving edited or unowned assets.
+- Empty Captain overviews show bundled concepts and tips. Only a Next tip click
+  requests a generated note. Refills use the captain provider's cheap tier;
+  `[panel] generated_notes = false` disables model calls.
+- Passive panel reads cache usage and file counts outside the checkout. The
+  disposable cache falls back to ordinary reads on failure.
 - The manual `panel` command, splits, relayout, remote spaces, managed captain
   checkouts and recruitment from legacy temp-root sessions are unsupported in
   the desktop app.

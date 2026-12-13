@@ -365,7 +365,7 @@ export class CrewOverview {
               || !crewPresent(row, space.id, c.binding.session, c.binding.project)) return;
           const current = captainTerminals(space.id);
           if (c.binding?.address ? !cachedCaptain(c.binding, current) : current.length) return;
-          this.navigation.activate(captain, c, {...row, terminal}, cx);
+          this.navigation.activate(captain, c, row, cx);
         } : null, index < visibleRows.length - 1));
       });
       if (older) card.child(h_flex().id("crew-completed-toggle").h(48).flex_none().gap(6).items_center().justify_center()

@@ -151,6 +151,21 @@ def _publish_launch(current, record, *, app_pane=None):
         write_json(current.directory / "captain.json", record)
 
 
+def _restore_launch(current, previous, generation):
+    """Undo this launch's binding without replacing concurrent roster updates."""
+    with lock(current.directory / "crew.lock"):
+        if not _launch_record(current, generation):
+            return
+        meta = read_json(current.meta_path)
+        for key in ("workspace", "host"):
+            if key in current.meta:
+                meta[key] = current.meta[key]
+            else:
+                meta.pop(key, None)
+        write_json(current.meta_path, meta)
+        write_json(current.directory / "captain.json", previous)
+
+
 def _start_bound_dashboard(current, generation, start, pane, project):
     # The new tab can read the session immediately; publish the app binding first.
     with lock(current.directory / "crew.lock"):
@@ -600,10 +615,10 @@ def _launch(args, pane, project, *, lease_fd=None):
         app_panel.end_panel(panel, project)
         if presentation.owned_crew_server:
             _roll_back_panel(current, panel, claimed, error)
-        if panel and previous:
-            # The old panel stays open, so its record must stay where exit cleanup reads it.
+        if app_host or (panel and previous):
+            # Keep the saved binding and old panel record together after a failed start.
             with contextlib.suppress(OSError):
-                _publish_launch(current, previous)
+                _restore_launch(current, previous, generation)
         raise
     previous_cwd = Path.cwd()
     try:

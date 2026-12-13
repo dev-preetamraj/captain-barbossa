@@ -1,7 +1,9 @@
 # Captain as a native Herdr desktop sidebar
 
-Status: local-source spike on `feat/herdr-app-panel`; no production integration.
-Validated with `herdr-app 0.1.21`. The prototype uses synthetic data only.
+Status: historical local-source spike, superseded by the shipped Huddle cards,
+Captain overview and inline crew terminals. See [the panel design](herdr-app-panel.md)
+and [installation and navigation](herdr-app-panel-attach.md) for current behavior.
+The prototype below used synthetic data and was validated with `herdr-app 0.1.21`.
 
 ## Recommendation
 

@@ -155,6 +155,7 @@ Actions are `read`, `search`, `edit`, `test`, `build`, `format`, `commit`, `vers
 | `panel return PANE` | Return an active TUI panel view to its list; used by the [Herdr binding](captain.md#set-up-the-return-binding) |
 | `panel-data snapshot` | Read versioned JSON: session title, crew/background groups, assignments, status, usage totals and changed files |
 | `panel-data changes` | Read checkout changed files and Git counts; session optional |
+| `panel-data note` | Consume one generated tip or return a bundled-note fallback; may start a detached model refill |
 | `panel-data captain` | Verify and return the session's existing live captain app terminal without focusing |
 | `panel-data report --crew NAME --incarnation ID` | Read a background crew's bounded report without receipts |
 | `panel-data diff --path PATH --width CELLS` | Read pre-laid-out diff rows with line-number, syntax and changed-word spans; width is 20..500 |
@@ -165,8 +166,12 @@ Actions are `read`, `search`, `edit`, `test`, `build`, `format`, `commit`, `vers
 | `--refresh-prices` | Explicitly refresh the price cache in the background |
 
 The [desktop side panel](captain.md#desktop-side-panel) uses `panel-data` for
-read-only JSON. Run `captain --session ID panel-data ...` with the project as the
-working directory. Passive reads may maintain a bounded, disposable accounting and
+JSON reads and explicit note requests. Run `captain --session ID panel-data ...`
+with the project as the working directory. Unlike snapshots, `note` consumes the
+project's tip pool and may spend model tokens on a refill. Only a Next tip click
+requests it in the panel. Disable refills with `[panel] generated_notes = false`;
+see [generated notes](dashboard.md#generated-empty-state-notes).
+Passive reads may maintain a bounded, disposable accounting and
 file-count cache under the state root's `read-cache/`, never in the checkout. Cache
 failures fall back to ordinary reads; no assignments, receipts or source files change.
 A selected session is required except for `changes` and `diff`: without

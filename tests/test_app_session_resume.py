@@ -202,6 +202,74 @@ class AppSessionResumeTests(GitProjectCase):
             launch.launch(args, self.other_space(), self.project)
         start.assert_called_once()
 
+    def test_failed_app_move_restores_workspace_host_and_captain(self):
+        args, _, start = self.stub_native_launch()
+        lookup = launch.config.lookup
+        for origin in ("app", "tui"):
+            if origin == "tui":
+                self.save_tui_launch()
+            else:
+                store.write_json(
+                    self.current.directory / "captain.json",
+                    {"host": self.pane["host"], "generation": "old"},
+                )
+            for failure in ("label", "watcher"):
+                with self.subTest(origin=origin, failure=failure):
+                    before = sessions.read_session(self.project, args.session).meta
+                    previous = crew_server.launch_record(self.current.directory)
+                    pane = self.other_space()
+
+                    def fail(*args, **kwargs):
+                        moved = sessions.read_session(self.project, self.args.session).meta
+                        self.assertEqual(moved["workspace"], pane["workspace_id"])
+                        self.assertEqual(moved["host"], pane["host"])
+                        with sessions.crew_meta(self.current.directory) as meta:
+                            meta["rollback_test"] = "preserved"
+                        raise OSError("injected launch failure")
+
+                    presentation = SimpleNamespace(
+                        owned_crew_server=False,
+                        dashboard=None,
+                        panel=(lambda *args: {"panel": "new-panel"})
+                        if failure == "watcher"
+                        else None,
+                    )
+                    with (
+                        patch.object(launch.host_ui, "for_host", return_value=presentation),
+                        patch.object(
+                            launch.config,
+                            "lookup",
+                            side_effect=lambda section, key, **kwargs: (
+                                True
+                                if (section, key) == ("panel", "enabled")
+                                else lookup(section, key, **kwargs)
+                            ),
+                        ),
+                        patch.object(launch.app_panel, "end_panel"),
+                        patch.object(launch, "live_agents", return_value=(set(), set())),
+                        patch.object(
+                            launch.hosts.HerdrApp,
+                            "terminal_state",
+                            return_value=TerminalState(False),
+                        ),
+                        patch.object(
+                            launch.hosts.HerdrApp,
+                            "label_captain",
+                            side_effect=fail if failure == "label" else None,
+                        ),
+                        patch.object(
+                            launch,
+                            "close_panes_on_exit",
+                            side_effect=fail if failure == "watcher" else None,
+                        ),
+                        self.assertRaisesRegex(OSError, "injected launch failure"),
+                    ):
+                        launch.launch(args, pane, self.project)
+                    after = sessions.read_session(self.project, args.session).meta
+                    self.assertEqual(after, {**before, "rollback_test": "preserved"})
+                    self.assertEqual(crew_server.launch_record(self.current.directory), previous)
+        start.assert_not_called()
+
     def test_moves_with_live_crew_refuse_before_chdir_or_launch_and_name_them(self):
         pane = self.other_space()
         with sessions.crew_meta(self.current.directory) as meta:

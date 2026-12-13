@@ -1,11 +1,14 @@
 """Bounded, no-follow reads of project files and a hardened read-only Git, shared by inspect and worktrees."""
 
+import errno
 import os
+import resource
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+from collections import OrderedDict
 from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -117,34 +120,56 @@ def _open_at(root_fd, path):
 class _ByteReader:
     def __init__(self, root, root_fd):
         self.root, self.root_fd = root, root_fd
-        self.directories = {}
+        self.directories = OrderedDict()
+        soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        # Leave room for the file being read and other users of process descriptors.
+        self.directory_limit = 256
+        if soft_limit != resource.RLIM_INFINITY:
+            self.directory_limit = max(1, min(self.directory_limit, soft_limit - 32))
+
+    def _open_child(self, name, flags, parent):
+        try:
+            return os.open(name, flags, dir_fd=parent)
+        except OSError as exc:
+            if exc.errno != errno.EMFILE:
+                raise
+            for key, (_, fd) in list(self.directories.items()):
+                if fd != parent:
+                    os.close(fd)
+                    del self.directories[key]
+        return os.open(name, flags, dir_fd=parent)
 
     @contextmanager
     def parent(self, path):
         parts = relative(self.root, path).parts
         fd = self.root_fd
-        with ExitStack() as temporary:
-            for index, part in enumerate(parts[:-1]):
-                info = os.stat(part, dir_fd=fd, follow_symlinks=False)
-                if not stat.S_ISDIR(info.st_mode):
-                    raise NotADirectoryError("Path component is not a no-follow directory")
-                key = parts[: index + 1]
-                identity = info.st_dev, info.st_ino
-                saved = self.directories.get(key)
-                if saved is not None and saved[0] != identity:
-                    os.close(saved[1])
-                    del self.directories[key]
-                    saved = None
-                if saved is None:
-                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        for index, part in enumerate(parts[:-1]):
+            info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode):
+                raise NotADirectoryError("Path component is not a no-follow directory")
+            key = parts[: index + 1]
+            identity = info.st_dev, info.st_ino
+            saved = self.directories.get(key)
+            if saved is not None and saved[0] != identity:
+                os.close(saved[1])
+                del self.directories[key]
+                saved = None
+            if saved is None:
+                child = self._open_child(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, fd)
+                try:
                     opened = os.fstat(child)
-                    saved = ((opened.st_dev, opened.st_ino), child)
-                    if len(self.directories) < 256:
-                        self.directories[key] = saved
-                    else:
-                        temporary.callback(os.close, child)
-                fd = saved[1]
-            yield fd, parts[-1] if parts else "."
+                except OSError:
+                    os.close(child)
+                    raise
+                saved = ((opened.st_dev, opened.st_ino), child)
+                self.directories[key] = saved
+                if len(self.directories) > self.directory_limit:
+                    _, (_, oldest) = self.directories.popitem(last=False)
+                    os.close(oldest)
+            else:
+                self.directories.move_to_end(key)
+            fd = saved[1]
+        yield fd, parts[-1] if parts else "."
 
     def metadata(self, path):
         with self.parent(path) as (fd, name):
@@ -155,7 +180,7 @@ class _ByteReader:
 
     def __call__(self, path, limit=MAX_BYTES):
         with self.parent(path) as (parent, name):
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            fd = self._open_child(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, parent)
             try:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     fail("unsupported-file", "only regular files can be read.")

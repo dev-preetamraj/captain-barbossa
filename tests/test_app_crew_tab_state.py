@@ -16,14 +16,14 @@ class AppCrewTabStateTests(unittest.TestCase):
         self.home = Path(temp.name).resolve()
 
     @unittest.skipUnless(shutil.which("node"), "node is required for mod behavior tests")
-    def test_crew_tab_tracks_active_space_roster_and_inline_name(self):
+    def test_crew_tab_stays_available_and_tracks_inline_name(self):
         patches = json.loads((app_panel.ASSETS / "captain-tabs/patches.json").read_text())
         script = (
             """
 const assert = require('node:assert/strict');
-let active = 'empty', roster = {occupied: true}, inline = null, selected = null;
+let active = 'empty', inline = null, selected = null;
 const spaces = () => [{id: active, active: true, machine: null}];
-const shared = key => ({'captain.roster': roster, 'captain.inline': inline, 'captain.selected': selected,
+const shared = key => ({'captain.inline': inline, 'captain.selected': selected,
   'workspace.panels': ['files', 'changes', 'captain']})[key];
 const layout = () => ({}), findNode = () => ({active: 'captain'});
 const actions = [], run = (...args) => actions.push(args);
@@ -44,9 +44,9 @@ selected = {space: active, crew: 'Gibbs', view: 'report'};
 assert.equal(state().crewLabel, 'Captain');
 active = 'empty';
 assert.equal(state().crewLabel, 'Captain');
-active = 'occupied'; roster.occupied = false; selected = null;
+active = 'occupied'; selected = null;
 assert.equal(state().hasCrew, true);
-assert.deepEqual(actions, []); // Losing the last crew keeps the overview available.
+assert.deepEqual(actions, []); // Clearing the selection keeps the overview available.
 active = undefined; inline = null;
 assert.equal(state().hasCrew, true);
 """
@@ -142,7 +142,7 @@ assert.equal(crewPresent(row, 'space', 's', '/deck'), false);
   const nav = new CrewNavigation(() => true, () => true, async () => {inventory.pop(); return binding;});
   let pending;
   const cx = {notify() {}, spawn(fn) {pending = fn(cx);}};
-  nav.focus({address: 'captain', space: 'space'}, context, row, cx, null,
+  nav.focus({address: 'captain', space: 'space'}, context, row, cx,
     {space: 'space', replacing: true, previousPanel: {active: 'files', hidden: true}});
   await pending; publish();
   assert.equal(body.active, 'captain'); assert.equal(panel.hidden, false);

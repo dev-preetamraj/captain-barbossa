@@ -51,10 +51,6 @@ def start_panel(pane, project, overrides):
     return {"panel": pane_id, "panel_terminal_id": terminal}
 
 
-def run_dashboard(args, pane, project):
-    return dashboard.run_dashboard(args, pane, project)
-
-
 @dataclass(frozen=True)
 class Presentation:
     panel: Callable | None = None
@@ -67,13 +63,13 @@ IMPLEMENTATIONS = {
     "herdr-tui": Presentation(
         panel=start_panel,
         dashboard=start_dashboard,
-        dashboard_runner=run_dashboard,
+        dashboard_runner=dashboard.run_dashboard,
         owned_crew_server=True,
     ),
     "herdr-app": Presentation(
         panel=app_panel.start_panel,
         dashboard=dashboard.start_app_dashboard,
-        dashboard_runner=run_dashboard,
+        dashboard_runner=dashboard.run_dashboard,
     ),
 }
 
