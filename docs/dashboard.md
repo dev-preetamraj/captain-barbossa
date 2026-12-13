@@ -24,9 +24,9 @@ Set `[dashboard] enabled = true` in `.captain/settings.toml` to open
 **Dashboard** at launch. Herdr TUI splits a pane below the captain. The Herdr
 desktop app opens a separate tab without selecting it. Automatic launch is off
 by default. `captain --no-dashboard` skips the dashboard for one launch.
-A launch that opens the [side panel](captain.md#side-panel) skips the automatic
-Dashboard pane; you can still run `captain dashboard` manually. See
-[settings](settings.md) for configuration.
+On either host, a launch that opens the [side panel](captain.md#side-panel)
+skips the automatic dashboard. You can still run `captain dashboard` manually.
+See [settings](settings.md) for configuration.
 
 ```text
 NAME    AGENT               STATUS   CTX NOW    CUM TOK  CUM $ $/h 10m
@@ -173,6 +173,28 @@ the dashboard stretched under both panes. Herdr can only reparent a pane by
 way of another tab, so the pane leaves and comes straight back and the tab
 flickers once. The dashboard pane is itself never chosen
 as a split target for new crew.
+
+## Herdr app Crew panel
+
+With the [side panel](captain.md#side-panel) enabled, Huddle expands the captain
+cards in the active space and collapses the others. Use a card's chevron to
+expand or collapse it until you switch spaces.
+
+Click a crew avatar in Huddle to open its pane-less terminal or, for background
+crew, its report. The inline terminal takes its frame styling from the main
+terminal. The panel tab shows the crew name and the header shows
+`Crew name | Captain title`. Reports render as Markdown, with raw HTML shown as
+literal text. **Find in report** highlights a match; **Next** cycles through matches.
+Click the same avatar again to restore the previous panel view without stopping
+the crew. Dismissing the crew while its view is open also restores the previous
+view, including hiding the panel if it was hidden before.
+
+With no crew member selected, the **Crew** tab shows the active space, its captain,
+and each crew member's status and task. Click a row to open the same terminal or
+report as its Huddle avatar. The overview refreshes only while visible and marks
+old data as stale. When release information is available, expand **What’s new in
+Captain** to read the installed version's notes. The Crew tab disappears when
+the last crew member in the active space is dismissed.
 
 ## Reference
 

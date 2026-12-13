@@ -202,6 +202,69 @@ class AppCrewReattachTests(SessionCase):
         self.assertEqual(saved["env"]["CAPTAIN_TEMP_ROOT"], environment["CAPTAIN_TEMP_ROOT"])
         self.assertEqual(record["host"], hosts.binding(self.host, self.terminal))
 
+    def test_panel_launch_recruits_without_pane_and_saved_writer_reattaches(self):
+        labels = {
+            "captain.session": self.current.meta["id"],
+            "captain.project": str(self.project),
+            "captain.parent": "t1",
+            "captain.crew": "Jack",
+            "captain.incarnation": "b" * 32,
+            "captain.space": "space",
+        }
+        self.record["labels"] = labels
+        self.inventory["spaces"][0]["tabs"] = []
+        terminal, _ = self.host.resolve(self.endpoint, "t2", crew_labels=labels)
+        self.saved.update(pane=None, tab=None, host=hosts.binding(self.host, terminal))
+        store.write_json(self.current.meta_path, self.current.meta)
+        crew = Crew("jack", self.saved, self.current)
+        self.assertEqual(crew.current_state().state, "working")
+        crew.pane.send_text("resumed")
+        pane = {
+            "workspace_id": "space",
+            "tab_id": "captain-tab",
+            "pane_id": "captain",
+            "host": hosts.binding(self.host, self.terminal),
+        }
+        store.write_json(
+            self.current.directory / "captain.json",
+            {
+                "host": pane["host"],
+                "app_panel": {"space": "space", "generation": "generation"},
+            },
+        )
+        args = cli.parser().parse_args(["crew", "Jack", "--task", "standby", "--agent", "claude"])
+        recruitment = agents.Placement(pane, self.current).resolve(args, self.current.directory)
+        self.assertEqual(recruitment.placement, "paneless")
+        with (
+            patch.object(self.host, "open_panel_terminal", return_value=terminal) as opened,
+            patch.object(self.host, "open_terminal") as tab,
+        ):
+            result, binding = agents.open_pane(
+                pane, self.current, None, recruitment, self.project, "Jack", {}
+            )
+        self.assertEqual(result, terminal)
+        self.assertEqual(binding, self.saved["host"])
+        opened.assert_called_once()
+        tab.assert_not_called()
+        store.write_json(self.current.directory / "captain.json", {"terminal_id": "t1"})
+        verdict, state = self.close_lifetime()
+        self.assertTrue(verdict.ok)
+        self.assertEqual(state, "closed")
+        self.assertEqual(self.rpc.call_args.args[1]["method"], "terminal.kill")
+        self.rpc.side_effect = None
+        self.rpc.return_value = self.absent_reply()
+        self.assertTrue(
+            lifetime._terminal_absent(
+                {
+                    "pane": {
+                        "pane_id": None,
+                        "terminal_id": "t2",
+                        "host": self.saved["host"],
+                    }
+                }
+            )
+        )
+
     def test_saved_live_writer_is_reused_without_launch(self):
         self.assertEqual(self.crew.current_state().state, "working")
         self.crew.pane.send_text("hello")

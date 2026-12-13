@@ -94,14 +94,17 @@ class HerdrApp:
             raise CaptainError("Core returned an invalid RPC reply.")
         return response["result"]
 
-    def resolve(self, endpoint, terminal_id):
+    def resolve(self, endpoint, terminal_id, *, crew_labels=None):
         if not isinstance(endpoint, str) or not Path(endpoint).is_absolute():
             raise CaptainError("Herdr app needs an explicit absolute Core socket path.")
         if not isinstance(terminal_id, str) or not terminal_id or "/" in terminal_id:
             raise CaptainError("Only local Herdr app terminals are supported.")
         matches = []
+        local_spaces = []
         try:
             for space in self.app()["spaces"]:
+                if "machine" in space and space["machine"] is None:
+                    local_spaces.append(space["id"])
                 for tab in space["tabs"]:
                     for terminal in tab["terminals"]:
                         if terminal["terminal"] == terminal_id:
@@ -110,11 +113,39 @@ class HerdrApp:
                             matches.append((space["id"], tab["id"], terminal["pane"]))
         except (KeyError, TypeError, AttributeError) as exc:
             raise CaptainError("Herdr app returned an invalid terminal inventory.") from exc
-        if len(matches) != 1:
+        if len(matches) != 1 and (matches or crew_labels is None):
             raise CaptainError("Core terminal must belong to exactly one Herdr app model pane.")
-        space, tab, pane = matches[0]
         record = self.core(endpoint, "terminal.get", terminal=terminal_id)
         labels = record.get("labels", {})
+        if crew_labels is not None:
+            required = ("session", "project", "parent", "crew", "space", "incarnation")
+            if (
+                not isinstance(crew_labels, dict)
+                or not isinstance(labels, dict)
+                or any(
+                    not isinstance(crew_labels.get(f"captain.{key}"), str)
+                    or not crew_labels[f"captain.{key}"]
+                    for key in required
+                )
+                or any(labels.get(key) != value for key, value in crew_labels.items())
+                or record.get("address") != terminal_id
+            ):
+                raise CaptainError("Core terminal crew identity labels changed.")
+        if not matches:
+            space = crew_labels["captain.space"]
+            if local_spaces.count(space) != 1 or "herdr.space" in labels or "herdr.tab" in labels:
+                raise CaptainError("Invalid pane-less Herdr app terminal placement.")
+            return TerminalIdentity(
+                self.name,
+                endpoint,
+                terminal_id,
+                space,
+                None,
+                None,
+                incarnation=incarnation(record),
+                crew_labels=crew_labels,
+            ), record
+        space, tab, pane = matches[0]
         if not isinstance(labels, dict) or not all(
             isinstance(value, str) and value for value in (space, tab, pane)
         ):
@@ -125,14 +156,22 @@ class HerdrApp:
         ) != (space, tab):
             raise CaptainError("Core endpoint does not match the Herdr app terminal placement.")
         return TerminalIdentity(
-            self.name, endpoint, terminal_id, space, tab, pane, incarnation=incarnation(record)
+            self.name,
+            endpoint,
+            terminal_id,
+            space,
+            tab,
+            pane,
+            incarnation=incarnation(record),
+            crew_labels=crew_labels,
         ), record
 
     def checked(self, terminal, *, live=False):
         if terminal.host != self.name:
             raise CaptainError("Terminal belongs to another host.")
         incarnation(terminal.incarnation)
-        actual, record = self.resolve(terminal.endpoint, terminal.terminal_id)
+        options = {"crew_labels": terminal.crew_labels} if terminal.crew_labels is not None else {}
+        actual, record = self.resolve(terminal.endpoint, terminal.terminal_id, **options)
         if actual.incarnation != terminal.incarnation:
             raise CaptainError("Herdr app terminal incarnation changed; refusing operation.")
         # Placement may move; resolve proved unique local membership and matching Core labels.
@@ -149,6 +188,19 @@ class HerdrApp:
         if record.get("state") != "live":
             raise CaptainError("The current Herdr app terminal is not live.")
         return terminal
+
+    def label_captain(self, terminal, *, session, project, model):
+        actual, _ = self.checked(terminal, live=True)
+        self.core(
+            actual.endpoint,
+            "terminal.label",
+            terminal=actual.terminal_id,
+            labels={
+                "captain.session": session,
+                "captain.project": str(project),
+                "captain.model": model or "",
+            },
+        )
 
     def open_terminal(self, parent, *, argv, cwd, env, name):
         actual, _ = self.checked(parent, live=True)
@@ -168,11 +220,58 @@ class HerdrApp:
             # App's run API leaves notify enabled, but without a parent there is no recipient.
             if "parent" not in record or record["parent"] is not None:
                 raise CaptainError("App terminal unexpectedly has a parent.")
+            if env.get("CAPTAIN_CREW"):
+                labels = {
+                    "captain.parent": actual.terminal_id,
+                    "captain.crew": env["CAPTAIN_CREW"],
+                }
+                if env.get("CAPTAIN_MODEL"):
+                    labels["captain.model"] = env["CAPTAIN_MODEL"]
+                self.core(
+                    terminal.endpoint,
+                    "terminal.label",
+                    terminal=terminal.terminal_id,
+                    labels=labels,
+                )
             return terminal
         except CaptainError as exc:
             raise CaptainError(
                 f"Created app terminal {created.get('terminal')} in tab {created.get('tab')}, "
                 f"but could not validate it: {exc} Preserved for inspection; do not retry blindly."
+            ) from exc
+
+    def open_panel_terminal(self, parent, *, argv, cwd, env, name):
+        actual, _ = self.checked(parent, live=True)
+        labels = {
+            "captain.session": env["CAPTAIN_SESSION"],
+            "captain.project": env["CAPTAIN_PROJECT"],
+            "captain.parent": actual.terminal_id,
+            "captain.crew": env["CAPTAIN_CREW"],
+            "captain.incarnation": env["CAPTAIN_INCARNATION"],
+            "captain.model": env.get("CAPTAIN_MODEL", ""),
+            "captain.space": actual.space,
+        }
+        created = self.core(
+            actual.endpoint,
+            "terminal.run",
+            argv=argv,
+            cwd=str(cwd),
+            env={**({"PATH": os.environ["PATH"]} if "PATH" in os.environ else {}), **env},
+            labels=labels,
+            parent=actual.terminal_id,
+            no_notify=True,
+            outlive_parent=True,
+            size={"cols": 120, "rows": 40},
+        )
+        try:
+            terminal, _ = self.resolve(actual.endpoint, created.get("address"), crew_labels=labels)
+            if terminal.pane is not None or terminal.incarnation != incarnation(created):
+                raise CaptainError("Core created an unexpected terminal identity.")
+            return terminal
+        except CaptainError as exc:
+            raise CaptainError(
+                f"Created Core terminal {created.get('address')}, but could not validate it: "
+                f"{exc} Preserved for inspection; do not retry blindly."
             ) from exc
 
     def read_screen(self, terminal, *, lines=80, ansi=False, visible=False):
@@ -217,11 +316,15 @@ class HerdrApp:
 
     def rename_tab(self, terminal, name):
         actual, _ = self.checked(terminal, live=True)
-        self.app("tab.rename", id=actual.tab, name=name)
+        if actual.tab is not None:
+            self.app("tab.rename", id=actual.tab, name=name)
 
     def focus(self, terminal, *, current_tab=None):
         actual, _ = self.checked(terminal, live=True)
-        self.app("pane.focus", pane=actual.pane)
+        if actual.pane is None:
+            self.app("agent.focus", terminal=actual.terminal_id)
+        else:
+            self.app("pane.focus", pane=actual.pane)
 
     def terminal_absent(self, terminal):
         """Only a typed response from the saved Core endpoint proves absence."""
@@ -244,4 +347,7 @@ class HerdrApp:
 
     def close(self, terminal):
         actual, _ = self.checked(terminal)
-        self.app("pane.close", pane=actual.pane)
+        if actual.pane is None:
+            self.core(actual.endpoint, "terminal.kill", terminal=actual.terminal_id)
+        else:
+            self.app("pane.close", pane=actual.pane)

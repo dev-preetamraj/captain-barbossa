@@ -15,15 +15,16 @@ shapes. `--placement pane` falls back to a tab when `--direction` and
 `--split-pane` are omitted or `auto`. Recruitment reports `Herdr app tabs` as the
 placement source and rejects a concrete split direction or pane ID.
 
-Relayout and the in-panel viewer are unavailable. Use `captain focus NAME` to
-open a crew tab. If you move the tab, Captain uses its new placement only after
-verifying the saved terminal incarnation and matching one local app pane to the
-Core placement labels. Ambiguous or mismatched placement blocks input and closure.
-See [app session limits](captain.md#start-in-the-herdr-desktop-app).
+Relayout and the TUI panel's embedded viewer are unavailable. Use
+`captain focus NAME` or the [desktop side panel](captain.md#desktop-side-panel)
+to focus a crew's existing tab. If you move the tab, Captain uses its new placement
+only after verifying the saved terminal incarnation and matching one local app
+pane to the Core placement labels. Ambiguous or mismatched placement blocks input
+and closure. See [app session limits](captain.md#start-in-the-herdr-desktop-app).
 
 ## Side panel crew server
 
-A terminal launch with the [side panel](captain.md#side-panel) starts or reuses a
+In Herdr TUI, a captain launch with the [side panel](captain.md#tui-side-panel) starts or reuses a
 named Herdr server owned by the Captain session. It runs headless with your
 normal Herdr configuration and is listed by `herdr session list`. Each new
 foreground crew gets its own detached tab there, not a tab in your visible

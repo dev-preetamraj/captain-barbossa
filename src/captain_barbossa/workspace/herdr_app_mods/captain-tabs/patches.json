@@ -1,0 +1,7 @@
+[
+  ["const enabled = shared(\"workspace.panels\") ?? [\"files\", \"changes\"];", "const crewSpace = spaces().find(s => s.active && s.machine === null)?.id;\n    const hasCrew = Boolean(shared(\"captain.roster\")?.[crewSpace]);\n    const inlineCrew = shared(\"captain.inline\");\n    const reportCrew = shared(\"captain.selected\");\n    const crewLabel = inlineCrew && inlineCrew.space === crewSpace ? inlineCrew.name\n      : reportCrew?.view === \"report\" && reportCrew.space === crewSpace ? reportCrew.crew : \"Crew\";\n    const enabled = [...new Set([...(shared(\"workspace.panels\") ?? [\"files\", \"changes\"]).filter(id => id !== \"captain\"), ...(hasCrew ? [\"captain\"] : [])])];"],
+  ["(enabled.includes(\"changes\") ? 86 : 0);", "(enabled.includes(\"changes\") ? 86 : 0) + (hasCrew ? 120 : 0);"],
+  [".when(panelLabels, el => el.child(label));", ".when(panelLabels, el => el.child(id === \"captain\" ? div().max_w(82).truncate().child(label) : label));"],
+  ["panel === \"files\" || panel === \"changes\"",  "panel === \"files\" || panel === \"changes\" || panel === \"captain\""],
+  [".when(panelIcons && enabled.includes(\"changes\"), el => el.child(panelButton(\"changes\", \"Changes\", \"mods/changes/changes.svg\")))", ".when(panelIcons && enabled.includes(\"changes\"), el => el.child(panelButton(\"changes\", \"Changes\", \"mods/changes/changes.svg\")))\n        .when(panelIcons && hasCrew, el => el.child(panelButton(\"captain\", crewLabel, \"mods/captain-tabs/crew.svg\")))"]
+]

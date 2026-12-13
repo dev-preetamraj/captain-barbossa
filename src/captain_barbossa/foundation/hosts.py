@@ -47,6 +47,8 @@ def current_pane():
 
 def binding(host, terminal):
     result = asdict(terminal)
+    if terminal.crew_labels is None:
+        result.pop("crew_labels")
     if hasattr(host, "app_socket"):
         result["app_socket"] = host.app_socket
     return result
@@ -77,6 +79,7 @@ def restore(record):
                 for key in ("host", "endpoint", "terminal_id", "space", "tab", "pane")
             },
             incarnation=saved.get("incarnation"),
+            crew_labels=saved.get("crew_labels"),
         )
     except (KeyError, TypeError) as exc:
         raise CaptainError("Invalid saved terminal host binding.") from exc

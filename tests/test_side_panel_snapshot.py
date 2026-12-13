@@ -8,11 +8,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 from captain_barbossa.coordination import protocol
 from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import safe_read
+from captain_barbossa.foundation.host import TerminalState
+from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.foundation.sessions import Session
 from captain_barbossa.foundation.store import lock
 from captain_barbossa.transport import protocol_state
@@ -92,6 +94,49 @@ class SidePanelSnapshotTests(unittest.TestCase):
             {row.name: row.text for row in self.snapshot().crew},
             {"Jack": "Panel review", "Gibbs": "task Gibbs", "Will": "task Will"},
         )
+
+    def test_app_status_uses_saved_binding_and_preserves_row_identity(self):
+        self.crew("Jack", label="App work")
+        record = self.meta["crew"]["Jack"]
+        record["host"] = {"host": "herdr-app", "terminal_id": "saved"}
+        host = Mock(name="app")
+        host.name = "herdr-app"
+        host.terminal_state.return_value = TerminalState(True, "working", "codex")
+        saved = object()
+        with patch.object(panel_state.hosts, "restore", return_value=(host, saved)) as restore:
+            row = self.snapshot().crew[0]
+        restore.assert_called_once_with(record)
+        host.terminal_state.assert_called_once_with(saved)
+        self._live.assert_not_called()
+        self.assertEqual(row.state, "working")
+        self.assertEqual(
+            (row.incarnation_id, row.assignment_id, row.execution), ("new", "Jack", "native")
+        )
+
+    def test_app_unknown_never_falls_back_to_tui_inventory(self):
+        self.crew("Jack")
+        self.meta["host"] = {"host": "herdr-app"}
+        record = self.meta["crew"]["Jack"]
+        self._live.return_value = {"Jack": "working"}
+        for binding in (None, {}, {"host": "herdr-app"}):
+            record["host"] = binding
+            with patch.object(panel_state.hosts, "restore", side_effect=CaptainError("stale")):
+                self.assertEqual(self.snapshot().crew[0].state, "unknown")
+        self._live.assert_not_called()
+
+    def test_app_finished_or_wrong_provider_is_unknown(self):
+        self.crew("Jack")
+        self.meta["crew"]["Jack"]["host"] = {"host": "herdr-app"}
+        host = Mock()
+        host.name = "herdr-app"
+        for state in (
+            TerminalState(False, "idle", "codex"),
+            TerminalState(True, "working", "claude"),
+        ):
+            host.terminal_state.return_value = state
+            with patch.object(panel_state.hosts, "restore", return_value=(host, object())):
+                self.assertEqual(self.snapshot().crew[0].state, "unknown")
+        self._live.assert_not_called()
 
     def test_native_status_is_loaded_once_per_herdr_endpoint(self):
         endpoint = {"name": "hidden"}

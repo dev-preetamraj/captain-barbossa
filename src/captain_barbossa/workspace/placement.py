@@ -586,12 +586,21 @@ class Placement:
             raise CaptainError("Herdr app crew use tabs; splits are not supported yet.")
         agent, model, sources = launch_choices(args, directory)
         if not host.capabilities.splits:
+            path = directory / "captain.json"
+            launch = read_json(path) if path.exists() else {}
+            panel = launch.get("app_panel", {})
+            paneless = bool(
+                isinstance(panel, dict)
+                and panel.get("generation")
+                and panel.get("space") == self.pane["workspace_id"]
+                and launch.get("host") == self.pane.get("host")
+            )
             return Recruitment(
                 agent,
-                "tab",
+                "paneless" if paneless else "tab",
                 Spot(),
                 model,
-                {**sources, "placement": "Herdr app tabs"},
+                {**sources, "placement": "Herdr app panel" if paneless else "Herdr app tabs"},
                 workspace=self.pane["workspace_id"],
             )
         placement, placement_source = crew_placement(args)

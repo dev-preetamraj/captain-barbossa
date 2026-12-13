@@ -920,8 +920,9 @@ def open_pane(pane, current, board, rec, cwd, label, environment):
             "herdr": rec.endpoint,
         }
     )
-    if rec.placement == "tab":
-        terminal = host.open_terminal(
+    if rec.placement in ("tab", "paneless"):
+        opener = host.open_panel_terminal if rec.placement == "paneless" else host.open_terminal
+        terminal = opener(
             parent,
             argv=["/bin/sh"] if pane.get("host") else [],
             cwd=cwd,
@@ -954,7 +955,7 @@ def open_pane(pane, current, board, rec, cwd, label, environment):
                 Placement(pane, current, board).even_new_pane(spot, new_pane)
             except HERDR_ERRORS as exc:
                 print(f"captain: tab not evened: {exc}", file=sys.stderr)
-    if not new_pane:
+    if not new_pane and rec.placement != "paneless":
         raise CaptainError(
             "Herdr created a layout but returned no pane ID. Inspect the workspace before retrying."
         )
@@ -1113,6 +1114,8 @@ def create_crew(args, pane, project):
                 "CAPTAIN_CREW_LAUNCHER": str(launcher),
                 "CAPTAIN_WORKTREE_ID": crew.record.get("worktree_id", ""),
             }
+            if model:
+                environment["CAPTAIN_MODEL"] = model
             execution_root = execution.root(current, crew.record)
             history = (
                 native_history.prepare(crew, incarnation=incarnation, project=project)
@@ -1316,13 +1319,14 @@ def create_crew(args, pane, project):
                 return
             record["status"] = "needs_attention"
             write_json(current.meta_path, meta)
-            if not record.get("pane"):
+            if not record.get("pane") and not record.get("host"):
                 with protocol.checkpoint(current.directory) as state:
                     failed = protocol.active(state, crew)
                     failed.update(state="done", report=f"Recruitment failed before launch: {exc}")
                 record.update(status="dismissed", startup_error=str(exc))
                 write_json(current.meta_path, meta)
                 raise
+            new_pane = record.get("pane") or record.get("terminal_id")
             try:
                 screen = crew.pane.startup_screen()
             except Exception:  # a diagnostic read must never mask the startup failure

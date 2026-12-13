@@ -28,8 +28,9 @@ include = ["captain_barbossa*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-captain_barbossa = ["defaults.toml"]
+captain_barbossa = ["defaults.toml", "CHANGELOG.md"]
 "captain_barbossa.native" = ["profiles/*.toml"]
+"captain_barbossa.workspace" = ["herdr_app_mods/*/mod.json", "herdr_app_mods/*/patches.json", "herdr_app_mods/*/*.js", "herdr_app_mods/*/*.svg"]
 
 [tool.ruff]
 target-version = "py311"

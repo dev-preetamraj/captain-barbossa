@@ -43,13 +43,13 @@ crew without opening replacement tabs. Moving a crew tab does not prevent
 reattachment if Captain can still verify its terminal. If reattachment fails,
 [`status`](crew.md#checking-crew-status) reports why.
 
-The app does not support managed captain checkouts, remote spaces, splits,
-relayout, the side panel or its embedded viewer. Launch skips the side panel
-and prints a notice. The app also refuses recruitment from legacy sessions
-stored in the temp root.
+Enable the [desktop side panel](#desktop-side-panel) to monitor crew and review
+changes in Herdr. The app does not support managed captain checkouts, remote
+spaces, splits, relayout, the TUI panel's embedded viewer or recruitment from
+legacy sessions stored in the temp root.
 
 Run `captain dashboard` in an app terminal, or enable `[dashboard]` to open an
-unfocused Dashboard tab at launch. See [Dashboard](dashboard.md).
+unfocused Dashboard tab at launch when no panel opens. See [Dashboard](dashboard.md).
 
 On exit, Captain checks for unlanded crew work as in Herdr TUI. Captain preserves
 crew with unlanded work and retires other foreground crew when it can confirm
@@ -162,11 +162,51 @@ resume a terminal captain:
 enabled = true
 ```
 
-The panel opens on the right and the native captain keeps keyboard focus.
-Click the panel or use Herdr's pane navigation before using the
+A successful panel launch replaces the automatic usage dashboard on either host.
+
+### Desktop side panel
+
+The Agents sidebar's Huddle cards discover captains from terminal session labels,
+including captains with no crew or an absent or ended space-registry entry.
+Crew avatars appear immediately from their parent labels and native status;
+finished terminals remain visible. Session snapshots enrich the cards with the
+captain model, questions, background reports and usage. Unknown totals are omitted.
+Click a card or title to focus its captain, or a crew avatar to select and focus
+that crew; navigation rechecks terminal identity before focusing.
+
+Captain installs and selects a personal `captain` layout without editing Herdr's
+shipped layout or mods. The Captain threads list replaces the Agents block on the
+left. Spaces stay in place, and other agents still appear in a separate Agents
+list. Each app space has at most one Captain thread. Expand a thread to see its
+crew and check how many are working or need attention. Search by crew name or
+task name. The `attention` and `active` filters narrow the list without changing
+session totals.
+
+Select a crew row in the active space and open the Crew tab on the right to read
+its assignment, status and available usage details. Select a background crew
+row to read and search its report. For foreground crew, click **Open terminal**
+on the crew row. Click the thread title to return to the captain. Captain verifies
+each live terminal before Herdr focuses it. The terminal stays in its existing tab
+and no return binding is needed.
+
+The right-hand Files tab stays unchanged. Changes reads the checkout containing
+the focused pane's working directory, or the space's folder when no pane working
+directory is available. Select a file to see a wrapped diff with line numbers,
+changed-word emphasis and Python syntax colors. The diff preview is read-only.
+The separate **Commit** button stages all changes in the displayed checkout,
+not just the selected file, and commits them with the entered message.
+
+See [desktop troubleshooting](troubleshooting.md#desktop-side-panel) to resolve
+an installation warning or switch back to your previous layout. The mods read
+session and checkout data through [`captain panel-data`](cli.md#side-panel-and-dashboard).
+
+### TUI side panel
+
+In Herdr TUI, the panel opens on the right and the native captain keeps keyboard
+focus. Click the panel or use Herdr's pane navigation before using the
 [panel controls](#side-panel-controls). See [panel settings](settings.md#side-panel-settings)
 to change the split or refresh cadence, and [placement](placement.md#side-panel-crew-server)
-for where foreground crew run. The panel replaces the automatic usage dashboard.
+for where foreground crew run. The remaining panel instructions apply to Herdr TUI.
 
 ### Read the session at a glance
 

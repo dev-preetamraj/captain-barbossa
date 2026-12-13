@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from ..foundation import config, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
-from . import dashboard
+from . import app_panel, dashboard
 from .dashboard import start_dashboard
 
 
@@ -71,6 +71,7 @@ IMPLEMENTATIONS = {
         owned_crew_server=True,
     ),
     "herdr-app": Presentation(
+        panel=app_panel.start_panel,
         dashboard=dashboard.start_app_dashboard,
         dashboard_runner=run_dashboard,
     ),

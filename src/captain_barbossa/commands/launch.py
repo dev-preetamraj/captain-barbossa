@@ -23,7 +23,7 @@ from ..memory import add_memory
 from ..native import instructions
 from ..native.models import PROVIDERS, resolve_model
 from ..native.pi_captain import captain_extension
-from ..workspace import host_ui, worktree_launch
+from ..workspace import app_panel, host_ui, worktree_launch
 from ..workspace.prompts import choose
 from .update_check import check_for_update
 
@@ -170,7 +170,10 @@ def close_session_panes(session_id, project, generation=None):
             _close_crew_panes(current._replace(meta=meta), project)
         finally:
             # A crew that fails to settle must not cost the panel and server their teardown.
-            _finish_panel(current._replace(meta=meta), generation)
+            try:
+                _finish_panel(current._replace(meta=meta), generation)
+            finally:
+                app_panel.end_panel(crew_server.launch_record(current.directory), project)
 
 
 def _close_crew_panes(current, project):
@@ -519,6 +522,7 @@ def _launch(args, pane, project, *, lease_fd=None):
     except HERDR_ERRORS:
         pass  # retention is housekeeping; never block a launch on it
     model = config.text("captain", "model")
+    model = resolve_model(provider, model) if model else None
     target = current._replace(meta={**meta, "host": app_host}) if moving else current
     command, overrides = prepare_launch(
         target, project, provider, binary, model, plugins=not getattr(args, "no_plugins", False)
@@ -562,6 +566,7 @@ def _launch(args, pane, project, *, lease_fd=None):
             current,
             {
                 "provider": provider,
+                "model": model,
                 "pane": pane["pane_id"],
                 "terminal_id": pane.get("terminal_id"),
                 "dashboard": board,
@@ -571,6 +576,8 @@ def _launch(args, pane, project, *, lease_fd=None):
             },
             app_pane=pane if app_host and args.session else None,
         )
+        if host_name == "herdr-app":
+            host.label_captain(terminal, session=meta["id"], project=project, model=model)
         if start_board and host_name == "herdr-app":
             try:
                 _start_bound_dashboard(current, generation, presentation.dashboard, pane, project)
@@ -582,11 +589,14 @@ def _launch(args, pane, project, *, lease_fd=None):
             if panel or lease_fd is not None:  # A checkout needs its lease-owning watcher.
                 raise
             print(f"captain: no exit teardown: {exc}", file=sys.stderr)
-        if panel and previous.get("panel_terminal_id") != panel["panel_terminal_id"]:
+        if panel.get("panel_terminal_id") and (
+            previous.get("panel_terminal_id") != panel["panel_terminal_id"]
+        ):
             # Only now: a failed start must leave the old panel to its kept crew.
             if presentation.owned_crew_server:
                 crew_server.close_panel(previous)
     except BaseException as error:
+        app_panel.end_panel(panel, project)
         if presentation.owned_crew_server:
             _roll_back_panel(current, panel, claimed, error)
         if panel and previous:
@@ -601,6 +611,7 @@ def _launch(args, pane, project, *, lease_fd=None):
         worktree_launch.launched(current, generation)
         os.execvpe(binary, command, env)
     except BaseException as exc:
+        app_panel.end_panel(panel, project)
         worktree_launch.failed(current, exc)
         raise
     finally:

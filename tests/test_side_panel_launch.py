@@ -74,7 +74,7 @@ class SidePanelLaunchTests(SessionCase):
     def calls(self):
         return [call.args for call in self.herdr.call_args_list]
 
-    def test_app_skips_configured_tui_presentations_with_one_notice(self):
+    def test_app_panel_suppresses_dashboard_without_tui_presentations(self):
         self.configure("\n[dashboard]\nenabled = true\n")
         self.pane["host"] = {
             "host": "herdr-app",
@@ -85,9 +85,19 @@ class SidePanelLaunchTests(SessionCase):
             "tab": "tab1",
             "pane": "pane1",
         }
-        with patch.object(launch.hosts.HerdrApp, "rename_tab"):
+        panel = Mock(return_value={"app_panel": {"space": "space1"}})
+        board = Mock()
+        presentation = replace(launch.host_ui.for_host("herdr-app"), panel=panel, dashboard=board)
+        with (
+            patch.object(launch.hosts.HerdrApp, "rename_tab"),
+            patch.object(launch.hosts.HerdrApp, "label_captain"),
+            patch.dict(launch.host_ui.IMPLEMENTATIONS, {"herdr-app": presentation}),
+        ):
             notice = self.launch()
-        self.assertEqual(notice.count("not available in the Herdr app yet"), 1)
+        self.assertEqual(notice, "")
+        panel.assert_called_once_with(self.pane, self.project, self.overrides)
+        board.assert_not_called()
+        self.assertEqual(store.read_json(self.captain_record)["app_panel"], {"space": "space1"})
         self.herdr.assert_not_called()
         self.dashboard.assert_not_called()
         self.server.assert_not_called()

@@ -56,6 +56,129 @@ class HostTerminalRoutingTests(unittest.TestCase):
         self.core = mock.patch.object(self.host, "core", return_value=self.metadata).start()
         self.addCleanup(mock.patch.stopall)
 
+    def panel_terminal(self):
+        labels = {
+            f"captain.{key}": value
+            for key, value in {
+                "session": "session",
+                "project": str(self.root),
+                "parent": "t0",
+                "crew": "Jack",
+                "space": "space1",
+                "incarnation": "inc",
+            }.items()
+        }
+        self.metadata["labels"] = labels.copy()
+        self.inventory["spaces"][0]["tabs"] = []
+        return replace(self.terminal, tab=None, pane=None, crew_labels=labels)
+
+    def test_panel_terminal_routes_focus_close_and_rename_without_app_pane(self):
+        terminal = self.panel_terminal()
+        self.host.focus(terminal)
+        self.app.assert_called_with("agent.focus", terminal="t1")
+        self.host.close(terminal)
+        self.core.assert_called_with(terminal.endpoint, "terminal.kill", terminal="t1")
+        self.app.reset_mock()
+        self.host.rename_tab(terminal, "Jack")
+        self.assertTrue(all(call.args == () for call in self.app.call_args_list))
+        restored_host, restored = hosts.restore({"host": hosts.binding(self.host, terminal)})
+        self.assertEqual(restored, terminal)
+        self.assertEqual(restored_host.app_socket, self.host.app_socket)
+
+    def test_panel_terminal_identity_and_local_space_are_required(self):
+        terminal = self.panel_terminal()
+        for key in terminal.crew_labels:
+            with self.subTest(key=key):
+                self.metadata["labels"][key] = "changed"
+                with self.assertRaises(CaptainError):
+                    self.host.send_text(terminal, "never")
+                self.metadata["labels"][key] = terminal.crew_labels[key]
+        self.metadata["labels"]["herdr.space"] = "space1"
+        with self.assertRaises(CaptainError):
+            self.host.close(terminal)
+        del self.metadata["labels"]["herdr.space"]
+        self.inventory["spaces"][0]["machine"] = "remote"
+        with self.assertRaises(CaptainError):
+            self.host.focus(terminal)
+        self.assertTrue(all(call.args[1] == "terminal.get" for call in self.core.call_args_list))
+
+    def test_panel_terminal_kept_as_tab_retains_identity_checks(self):
+        terminal = self.panel_terminal()
+        self.inventory["spaces"][0]["tabs"] = [
+            {"id": "kept", "terminals": [{"terminal": "t1", "pane": "kept-pane"}]}
+        ]
+        self.metadata["labels"].update({"herdr.space": "space1", "herdr.tab": "kept"})
+        self.host.focus(terminal)
+        self.app.assert_called_with("pane.focus", pane="kept-pane")
+        self.metadata["pid"] += 1
+        with self.assertRaisesRegex(CaptainError, "incarnation"):
+            self.host.close(terminal)
+
+    def test_panel_run_has_no_adoption_labels_and_outlives_parent(self):
+        env = {
+            "CAPTAIN_SESSION": "session",
+            "CAPTAIN_PROJECT": str(self.root),
+            "CAPTAIN_CREW": "Jack",
+            "CAPTAIN_INCARNATION": "inc",
+        }
+        child = replace(self.terminal, terminal_id="t2", tab=None, pane=None)
+        created = {**self.metadata, "address": "t2"}
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(self.host, "checked", return_value=(self.terminal, self.metadata)),
+            mock.patch.object(self.host, "resolve", return_value=(child, created)),
+        ):
+            self.core.return_value = created
+            self.assertEqual(
+                self.host.open_panel_terminal(
+                    self.terminal, argv=["/bin/sh"], cwd=self.root, env=env, name="Jack"
+                ),
+                child,
+            )
+        self.app.assert_not_called()
+        options = self.core.call_args.kwargs
+        self.assertEqual(self.core.call_args.args[1], "terminal.run")
+        self.assertTrue(options["outlive_parent"])
+        self.assertTrue(options["no_notify"])
+        self.assertEqual(options["parent"], "t1")
+        self.assertEqual(options["env"], env)
+        self.assertEqual(options["size"], {"cols": 120, "rows": 40})
+        self.assertFalse(any(key.startswith("herdr.") for key in options["labels"]))
+        self.assertEqual(options["labels"]["captain.space"], "space1")
+
+    def test_panel_run_env_carries_caller_path_only(self):
+        env = {
+            "CAPTAIN_SESSION": "session",
+            "CAPTAIN_PROJECT": str(self.root),
+            "CAPTAIN_CREW": "Jack",
+            "CAPTAIN_INCARNATION": "inc",
+        }
+        child = replace(self.terminal, terminal_id="t2", tab=None, pane=None)
+        created = {**self.metadata, "address": "t2"}
+        self.core.return_value = created
+
+        def run(extra):
+            with (
+                mock.patch.dict(os.environ, {"PATH": "/user/bin", "UNRELATED": "x"}, clear=True),
+                mock.patch.object(
+                    self.host, "checked", return_value=(self.terminal, self.metadata)
+                ),
+                mock.patch.object(self.host, "resolve", return_value=(child, created)),
+            ):
+                self.host.open_panel_terminal(
+                    self.terminal,
+                    argv=["/bin/sh"],
+                    cwd=self.root,
+                    env={**env, **extra},
+                    name="Jack",
+                )
+            return self.core.call_args.kwargs["env"]
+
+        sent = run({})
+        self.assertEqual(sent["PATH"], "/user/bin")
+        self.assertNotIn("UNRELATED", sent)
+        self.assertEqual(run({"PATH": "/explicit"})["PATH"], "/explicit")
+
     def test_detection_selects_one_strategy_without_contacting_servers(self):
         self.assertIsNone(hosts.detect({}))
         self.assertEqual(hosts.detect({"HC_TERMINAL_ID": "t1"}).name, "herdr-app")
@@ -225,6 +348,72 @@ class HostTerminalRoutingTests(unittest.TestCase):
             ["exec", "env", "MARKER=space; $(touch nope)", "/bin/sh"],
         )
 
+    def test_captain_labels_use_verified_terminal_and_clear_default_model(self):
+        for model in (None, "gpt-6-astra"):
+            with self.subTest(model=model):
+                self.host.label_captain(
+                    self.terminal, session="session", project=self.root, model=model
+                )
+                self.core.assert_called_with(
+                    self.terminal.endpoint,
+                    "terminal.label",
+                    terminal="t1",
+                    labels={
+                        "captain.session": "session",
+                        "captain.project": str(self.root),
+                        "captain.model": model or "",
+                    },
+                )
+        self.metadata["pid"] += 1
+        self.core.reset_mock()
+        with self.assertRaises(CaptainError):
+            self.host.label_captain(self.terminal, session="session", project=self.root, model=None)
+        self.assertFalse(any(call.args[1] == "terminal.label" for call in self.core.call_args_list))
+
+    def test_crew_label_uses_verified_recruiting_terminal(self):
+        child = replace(self.terminal, terminal_id="t2", tab="tab2", pane="pane2")
+        self.app.return_value = {"space": "space1", "tab": "tab2", "terminal": "t2"}
+        for model in (None, "", "gpt-5"):
+            self.core.reset_mock()
+            env = {"CAPTAIN_CREW": "Jack"}
+            labels = {"captain.parent": "t1", "captain.crew": "Jack"}
+            if model is not None:
+                env["CAPTAIN_MODEL"] = model
+            if model:
+                labels["captain.model"] = model
+            with (
+                self.subTest(model=model),
+                mock.patch.object(
+                    self.host, "checked", return_value=(self.terminal, self.metadata)
+                ),
+                mock.patch.object(self.host, "resolve", return_value=(child, self.metadata)),
+                mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "unrelated"}),
+            ):
+                self.host.open_terminal(
+                    self.terminal, argv=["/bin/sh"], cwd=self.root, env=env, name="Jack"
+                )
+                self.core.assert_called_once_with(
+                    child.endpoint, "terminal.label", terminal="t2", labels=labels
+                )
+
+    def test_label_failure_preserves_created_terminal(self):
+        child = replace(self.terminal, terminal_id="t2", tab="tab2", pane="pane2")
+        self.app.return_value = {"space": "space1", "tab": "tab2", "terminal": "t2"}
+        with (
+            mock.patch.object(self.host, "checked", return_value=(self.terminal, self.metadata)),
+            mock.patch.object(self.host, "resolve", return_value=(child, self.metadata)),
+            mock.patch.object(self.host, "core", side_effect=CaptainError("label failed")),
+            self.assertRaisesRegex(CaptainError, "label failed.*Preserved"),
+        ):
+            self.host.open_terminal(
+                self.terminal,
+                argv=["/bin/sh"],
+                cwd=self.root,
+                env={"CAPTAIN_CREW": "Jack"},
+                name="Jack",
+            )
+        self.assertEqual([call.args for call in self.app.call_args_list], [("tab.new",)])
+
     def test_binding_restores_app_endpoint_not_current_environment(self):
         record = {"host": hosts.binding(self.host, self.terminal)}
         with mock.patch.dict(os.environ, {"HERDR_APP_HOME": "/wrong"}):
@@ -251,7 +440,7 @@ class HostTerminalRoutingTests(unittest.TestCase):
             tui.assert_not_called()
 
     def test_app_presentation_is_replaceable_not_a_permanent_capability(self):
-        self.assertIsNone(host_ui.for_host("herdr-app").panel)
+        self.assertIsNotNone(host_ui.for_host("herdr-app").panel)
         self.assertIsNotNone(host_ui.for_host("herdr-app").dashboard)
         self.assertIsNotNone(host_ui.for_host("herdr-tui").panel)
         self.assertIsNotNone(host_ui.for_host("herdr-tui").dashboard)

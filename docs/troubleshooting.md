@@ -22,7 +22,7 @@ Read the affected pane and `captain status` before retrying a blocked action. Th
 | Conflicting TUI and Core identities | Start in a fresh app terminal, without inherited `HERDR_*` workspace IDs. Do not substitute whichever pane is focused. |
 | Core endpoint does not match app placement | Verify `HERDR_APP_HOME` selects the intended running app and the terminal has its original `HC_TERMINAL_SOCKET`. Missing `herdr.space` or `herdr.tab` labels are refused. |
 | App socket refuses the connection | Open the app. A leftover socket file is not evidence of a running window; Captain does not auto-start either server. |
-| The side panel is unavailable | The desktop app does not support the side panel. Use `captain dashboard` to monitor token usage, or enable `[dashboard]` to open a Dashboard tab at launch. |
+| The side panel is unavailable | Start or resume a captain in a local app terminal with `[panel] enabled = true`. The `captain panel` command opens the TUI panel only. See [desktop side panel troubleshooting](#desktop-side-panel). |
 | An app crew cannot reattach | Run `captain status` to check for a finished terminal, a changed writer, invalid placement or an unreachable Core endpoint. Inspect the recorded assignment before retrying. `dismiss` completes cleanup only if the reachable Core reports the terminal gone. Restore the connection if Core is unreachable. |
 | A session is missing from the app picker or fails to move into the app | From a local app terminal, run `captain --resume NAME_OR_ID` or `captain --session ID` to see why Captain refuses. A session from Herdr TUI or another app space can move only when no crew are live. Captain names the live crew in the error. |
 | An app session fails to resume from Herdr TUI | Resume from a local app terminal instead. Herdr TUI cannot resume a session saved in the app. |
@@ -43,6 +43,22 @@ scrollback or ANSI styles. A dim suggestion that looks like a typed draft in
 plain text can delay mail until the composer is clear.
 
 ## Side panel
+
+### Desktop side panel
+
+Captain checks the layout and mods in `HERDR_APP_HOME`, which defaults to
+`~/.config/herdr-app`. The `captain-panel.json` manifest records the Herdr version
+and the installed files' hashes.
+
+| Symptom | Next step |
+| --- | --- |
+| `User-edited or unowned Captain asset preserved` | Back up and move the conflicting personal file out of the app home if you want Captain to regenerate it. Relaunch and check for any other paths named in the warning. Captain does not overwrite edited or unowned assets. |
+| `Herdr main layout changed`, `Herdr Agents slot changed` or `Herdr sheet-tabs changed` | Captain cannot match the shipped layout or tab mod. Update Captain to a version that supports your Herdr app, or leave the panel disabled. Do not edit the shipped assets to force a match. |
+| `Current layout unchanged` | The installer did not switch layouts. Read the preceding reason. If `[dashboard]` is enabled, Captain can still open the Dashboard tab. |
+| Captain cannot start with the panel enabled | Check the endpoint and read the launch error. Set `enabled = false` under `[panel]` to launch without installing or selecting the desktop panel. |
+| You want the old layout back | Run `herdr-app do layout.switch --name main` to select the shipped layout, or substitute the name of your previous layout. Set `[panel] enabled = false` to prevent the next Captain launch from selecting `captain` again. Disabling the setting does not switch layouts or remove the installed files. |
+
+### TUI side panel
 
 | Symptom | Next step |
 | --- | --- |

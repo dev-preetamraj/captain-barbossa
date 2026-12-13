@@ -12,9 +12,13 @@ All notable changes to Captain Barbossa. The format follows
   a new captain session, recruit foreground crew in unfocused tabs, and route
   screen reads, input, focus and managed closure through a host strategy. TUI
   behavior remains available through its own implementation.
-- The Herdr desktop app skips the side panel at launch and rejects the `panel`
-  command. Splits, relayout, remote spaces, managed captain checkouts and
-  recruitment from legacy temp-root sessions are unsupported in the app.
+- The Herdr desktop app installs a personal `captain` layout at launch when
+  `[panel] enabled` is true. The layout adds a searchable captain thread with
+  nested crew, selected crew details and a rebuilt Changes view. The read-only
+  `captain panel-data` commands supply versioned JSON to the layout.
+- The manual `panel` command, splits, relayout, remote spaces, managed captain
+  checkouts and recruitment from legacy temp-root sessions are unsupported in
+  the desktop app.
 - Resume Herdr desktop app sessions in the same local space with the picker,
   `--resume NAME_OR_ID`, or `--session ID`. Existing crew reattach from saved
   records. Crew whose terminals are confirmed gone can be dismissed.
@@ -23,8 +27,8 @@ All notable changes to Captain Barbossa. The format follows
   Captain names any live crew that block the move and does not reuse the old TUI
   crew server or panel.
 - The Herdr desktop app names the captain tab **Captain Barbossa**, opens an
-  enabled dashboard in its own tab, and reads live native status from the saved
-  Core terminals. `--placement pane` falls back to a tab when no concrete split
+  enabled dashboard in its own tab when no panel opens, and reads live native
+  status from the saved Core terminals. `--placement pane` falls back to a tab when no concrete split
   is requested. Pane-transport startup checks Core's reported provider and gives
   app-specific recovery steps when startup fails. Moved crew tabs reattach when
   Captain can verify their terminal identity. Retirement closes verified protocol

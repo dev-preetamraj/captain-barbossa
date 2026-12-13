@@ -151,12 +151,36 @@ Actions are `read`, `search`, `edit`, `test`, `build`, `format`, `commit`, `vers
 
 | Command or option | Purpose |
 | --- | --- |
-| `panel` | Open the [side panel](captain.md#side-panel) in this pane |
-| `panel return PANE` | Return an active panel view to its list; used by the [Herdr binding](captain.md#set-up-the-return-binding) |
+| `panel` | Open the [Herdr TUI side panel](captain.md#tui-side-panel) in this pane |
+| `panel return PANE` | Return an active TUI panel view to its list; used by the [Herdr binding](captain.md#set-up-the-return-binding) |
+| `panel-data snapshot` | Read versioned JSON: session title, crew/background groups, assignments, status, usage totals and changed files |
+| `panel-data changes` | Read checkout changed files and Git counts; session optional |
+| `panel-data captain` | Verify and return the session's existing live captain app terminal without focusing |
+| `panel-data report --crew NAME --incarnation ID` | Read a background crew's bounded report without receipts |
+| `panel-data diff --path PATH --width CELLS` | Read pre-laid-out diff rows with line-number, syntax and changed-word spans; width is 20..500 |
+| `panel-data terminal --crew NAME --incarnation ID` | Verify and return an existing live app terminal identity without focusing or attaching |
 | `dashboard [--interval SECONDS] [--once] [--refresh-prices]` | Print or refresh the usage table |
 | `--interval SECONDS` | Override `[dashboard] interval`, shipped as `2.0` |
 | `--once` | Print one frame and exit |
 | `--refresh-prices` | Explicitly refresh the price cache in the background |
+
+The [desktop side panel](captain.md#desktop-side-panel) uses `panel-data` for
+read-only JSON. Run `captain --session ID panel-data ...` with the project as the
+working directory.
+A selected session is required except for `changes` and `diff`: without
+`--session`, those read the checkout enclosing cwd and return `session_id: null`.
+A linked worktree reads its own changes, not the primary checkout's. No request
+discovers sessions or starts Herdr. Snapshot `title` is null for an unnamed session.
+`captain` rechecks the saved launch and live app terminal before returning a target.
+Each response has `schema_version: 1`, `kind`, `generated_at`, `session_id`,
+`project_path`, `ok`, `data`, and `error`. Unknown measurements remain `null`;
+`cost_unknown` and `tokens_unknown` flag incomplete totals. App crew status uses
+saved app terminal bindings, not the TUI agent list. Reports and terminals require
+the exact crew incarnation from the snapshot; a stale selection is refused.
+Diff paths must be in the current changed-file list. Operational failures return
+`ok: false` with an error code/message and a nonzero exit status; parser errors
+use the normal CLI stderr format. Consumers must reject unsupported schema
+versions and visibly mark retained data stale after a failed refresh.
 
 ### Plugins
 

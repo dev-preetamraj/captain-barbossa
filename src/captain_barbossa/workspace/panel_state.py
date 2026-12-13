@@ -10,9 +10,9 @@ from pathlib import Path
 
 from ..coordination.background_state import FAILED
 from ..coordination.crew import CODEX_TITLE_PROMPT
-from ..foundation import checkout_identity, config, runtime
+from ..foundation import checkout_identity, config, hosts, runtime
 from ..foundation.safe_read import TIMEOUT, git_metadata_and_executable, read_bytes
-from ..foundation.sessions import Session
+from ..foundation.sessions import Session, session_name
 from ..foundation.store import read_json
 from ..native.usage import usage_for_events
 from ..transport import protocol_state
@@ -35,6 +35,10 @@ class CrewRow:
     context: int | None = None
     limit: int | None = None
     observed_age_s: float | None = None
+    incarnation_id: str | None = None
+    assignment_id: str | None = None
+    execution: str = "native"
+    terminal_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -55,6 +59,9 @@ class Snapshot:
     cost_unknown: bool = False
     tokens_unknown: bool = False
     filtered: bool = False
+    title: str | None = None
+    captain_terminal_id: str | None = None
+    captain_model: str | None = None
 
 
 def _mapping(value):
@@ -66,6 +73,15 @@ def _json(path):
         return _mapping(read_json(path))
     except (runtime.CaptainError, OSError, ValueError, TypeError):
         return {}
+
+
+def _terminal_id(record):
+    # Display-only deduplication hint; navigation requires fresh host verification.
+    if record.get("execution") == "background":
+        return None
+    saved = record.get("host")
+    value = _mapping(saved).get("terminal_id") if saved is not None else record.get("terminal_id")
+    return value if isinstance(value, str) and value else None
 
 
 def _number(value):
@@ -153,12 +169,34 @@ def _git(project, timeout, recheck):
 
 def diff(session: Session, path: str, query_timeout=None, git_recheck=None, *, untracked=False):
     """One changed file's bounded diff text and whether it was cut."""
+    meta = _json(session.meta_path) or _mapping(session.meta)
+    return project_diff(
+        checkout_identity.resolve(meta), path, query_timeout, git_recheck, untracked=untracked
+    )
+
+
+def project_changes(project):
+    """Checkout-only Git data, without session or terminal inspection."""
+    branch, added, removed, files, changes = _git(
+        project, config.number("panel", "query_timeout"), config.number("panel", "git_recheck")
+    )
+    return {
+        "project": project.name,
+        "branch": branch,
+        "added": added,
+        "removed": removed,
+        "files": files,
+        "changes": changes,
+        "git_error": _GIT_ERRORS.get(str(project)),
+    }
+
+
+def project_diff(project, path, query_timeout=None, git_recheck=None, *, untracked=False):
+    """Read the same bounded diff without requiring a session."""
     query_timeout = (
         config.number("panel", "query_timeout") if query_timeout is None else query_timeout
     )
     git_recheck = config.number("panel", "git_recheck") if git_recheck is None else git_recheck
-    meta = _json(session.meta_path) or _mapping(session.meta)
-    project = checkout_identity.resolve(meta)
     root, executable = _checked(project, query_timeout, git_recheck)
     if executable is None:
         raise runtime.CaptainError("Git is unavailable for this checkout.")
@@ -180,6 +218,19 @@ def _live(endpoint, timeout):
         }
     except Exception:
         return {}
+
+
+def _app_live(record):
+    try:
+        host, terminal = hosts.restore(record)
+        if host.name != "herdr-app":
+            return None
+        state = host.terminal_state(terminal)
+        if state.live and state.provider == record.get("provider"):
+            return state.status
+    except (runtime.CaptainError, OSError, ValueError, TypeError):
+        pass
+    return None
 
 
 def _event_time(event):
@@ -324,7 +375,12 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
         else:
             endpoint = record.get("herdr")
             route = _mapping(endpoint).get("name")
-            if isinstance(route, str) or endpoint is None:
+            saved_host = record.get("host")
+            if _mapping(meta.get("host")).get("host") == "herdr-app" or (
+                saved_host is not None and _mapping(saved_host).get("host") != "herdr-tui"
+            ):
+                native = _app_live(record)
+            elif isinstance(route, str) or endpoint is None:
                 if route not in live:
                     live[route] = _live(endpoint, query_timeout)
                 native = live[route].get(str(record.get("agent")))
@@ -350,6 +406,10 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
             context if type(context) is int and context >= 0 else None,
             limit if type(limit) is int and limit > 0 else None,
             observed_age,
+            incarnation if isinstance(incarnation, str) else None,
+            str(active[name]) if assignment else None,
+            execution if execution in ("background", "protocol") else "native",
+            _terminal_id(record),
         )
         (background if execution == "background" else crew).append(row)
     # Retired incarnations and the captain remain part of session accounting.
@@ -381,6 +441,8 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
     crew.sort(key=lambda row: (order[row.state], row.name))
     background.sort(key=lambda row: (order[row.state], row.name))
     branch, added, removed, files, changes = _git(project, query_timeout, git_recheck)
+    captain = _json(directory / "captain.json")
+    captain_model = accounting.get("captain", {}).get("model") or captain.get("model")
     return Snapshot(
         project.name,
         branch,
@@ -396,4 +458,7 @@ def snapshot(session: Session, query_timeout=None, git_recheck=None) -> Snapshot
         _GIT_ERRORS.get(str(project)),
         unknown["cost"],
         unknown["tokens"],
+        title=session_name(directory),
+        captain_terminal_id=_terminal_id(captain),
+        captain_model=captain_model if isinstance(captain_model, str) else None,
     )

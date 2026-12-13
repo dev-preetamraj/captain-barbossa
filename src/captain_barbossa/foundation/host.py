@@ -11,9 +11,10 @@ class TerminalIdentity:
     endpoint: str | dict | None
     terminal_id: str
     space: str
-    tab: str
-    pane: str
+    tab: str | None
+    pane: str | None
     incarnation: dict | None = None
+    crew_labels: dict | None = None
 
 
 @dataclass(frozen=True)

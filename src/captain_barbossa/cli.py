@@ -315,6 +315,18 @@ def parser(*, plan=False):
         action="store_true",
         help="print one frame and exit, for a token and cost reading with no pane",
     )
+    data = commands.add_parser("panel-data", help="read versioned panel JSON")
+    data_commands = data.add_subparsers(dest="panel_data_command", required=True)
+    data_commands.add_parser("snapshot", help="read crew, accounting and changed files")
+    data_commands.add_parser("captain", help="verify the existing live captain app terminal")
+    data_commands.add_parser("changes", help="read changed files; session optional")
+    for name in ("report", "terminal"):
+        selection = data_commands.add_parser(name, help=f"read a crew's {name}")
+        selection.add_argument("--crew", required=True, help="exact crew name")
+        selection.add_argument("--incarnation", required=True, help="selected crew incarnation")
+    diff = data_commands.add_parser("diff", help="read pre-laid-out changed-file diff rows")
+    diff.add_argument("--path", required=True, help="relative changed-file path")
+    diff.add_argument("--width", type=int, required=True, help="viewport width in cells (20..500)")
     panel = commands.add_parser("panel", help="open the captain side panel in this pane")
     panel_commands = panel.add_subparsers(dest="panel_command")
     panel_return = panel_commands.add_parser(
@@ -758,6 +770,15 @@ def main(argv=None):
         if args.command == "status":
             status_crew(args, None, active_project())
             return 0
+        if args.command == "panel-data":
+            from .workspace import panel_data
+
+            project = (
+                checkout_identity.enclosing()
+                if not args.session and args.panel_data_command in ("changes", "diff")
+                else active_project()
+            )
+            return panel_data.run(args, project)
         if args.command == "panel":
             detected = hosts.detect()
             if detected is not None and detected.name != "herdr-tui":

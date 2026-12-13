@@ -91,6 +91,7 @@ class LaunchTests(SessionCase):
             patch.object(sys.stdin, "isatty", return_value=True),
             patch.object(os, "execvpe") as execute,
             patch.object(launch.hosts.HerdrApp, "rename_tab") as rename,
+            patch.object(launch.hosts.HerdrApp, "label_captain") as label,
             patch.object(runtime, "herdr") as tui,
         ):
             launch._launch(args, pane, self.project)
@@ -98,6 +99,11 @@ class LaunchTests(SessionCase):
         self.assertEqual(terminal.tab, "app-tab")
         self.assertEqual(terminal.terminal_id, "captain-terminal")
         self.assertEqual(title, "Captain Barbossa")
+        label.assert_called_once()
+        self.assertEqual(label.call_args.args, (terminal,))
+        self.assertEqual(label.call_args.kwargs["project"], self.project)
+        self.assertTrue(label.call_args.kwargs["session"])
+        self.assertIsNone(label.call_args.kwargs["model"])
         execute.assert_called_once()
         tui.assert_not_called()
 
