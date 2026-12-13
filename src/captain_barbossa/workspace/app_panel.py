@@ -272,6 +272,9 @@ def assets(home, version):
     metadata = _object(json.loads(clone["mod.json"]), "Herdr sheet-tabs metadata")
     metadata["cloned_from"] = {"name": "sheet-tabs", "version": version}
     clone["mod.json"] = _json(metadata)
+    if "inline.js" in clone:
+        raise CaptainError("Herdr sheet-tabs now owns inline.js; Captain clone needs an update.")
+    clone["inline.js"] = _read(ASSETS / "captain-crew/inline.js")
     clone["crew.svg"] = _read(ASSETS / "captain-tabs/crew.svg")
     result.update({f"mods/captain-tabs/{name}": data for name, data in clone.items()})
     clone = _tree(home / "mods/sheet-side")

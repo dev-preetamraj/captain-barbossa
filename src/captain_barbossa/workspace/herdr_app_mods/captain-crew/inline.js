@@ -43,6 +43,65 @@ export function captainTerminals(space, all = terminals()) {
     && k.labels?.["herdr.space"] === space && k.labels?.["captain.session"]);
 }
 
+// A terminal and its labels can outlive the command inside it.
+export function liveCaptains(space, allPanes = panes()) {
+  if (!space || space.machine !== null) return [];
+  return captainTerminals(space.id).filter(k => !k.labels["captain.crew"]
+    && space.tabs.some(tab => tab.id === k.labels["herdr.tab"])
+    && allPanes.some(p => p.terminal === k.address && p.tab === k.labels["herdr.tab"] && p.program?.agent));
+}
+
+export class PanelBinding {
+  constructor(cx, active) {
+    this.active = active;
+    cx.timer.every(1500, cx => this.current(cx, true));
+  }
+
+  // Herdr restores the saved panel only on a space change. A binding can
+  // arrive later (including at launch), or end without a space change.
+  sync(tabs, space, now, stored, available, cx) {
+    const returning = available && !this.available && stored === "captain";
+    this.available = available;
+    if (tabs.space !== undefined && tabs.space !== space.id) return false;
+    if (!available && now === "captain") {
+      tabs.space = space.id;
+      if (!tabs.pending || tabs.pending.want === "captain") {
+        tabs.savePanel(space.id, now);
+        tabs.showPanel(null, cx);
+      }
+      return true;
+    }
+    // The registry read can finish before Herdr publishes the queued hide.
+    if (returning && tabs.space === space.id && !tabs.pending?.want
+        && (now === null || tabs.pending?.want === null)) {
+      tabs.showPanel("captain", cx);
+      return true;
+    }
+    return false;
+  }
+
+  current(cx, poll = false) {
+    const space = this.active(), candidates = liveCaptains(space);
+    const key = candidates.length && JSON.stringify([space.id, ...candidates.map(k =>
+      [k.address, k.pid, k.created_ms, k.labels["captain.session"], k.labels["captain.project"]])]);
+    if (key !== this.visit?.key) this.visit = {key};
+    const visit = this.visit;
+    if (key && !visit.busy && (poll || visit.session === undefined)) {
+      visit.busy = true;
+      cx.spawn(async cx => {
+        const binding = await bindingFor(space.id).catch(() => null);
+        if (visit !== this.visit) return;
+        visit.busy = false;
+        const matches = binding && !binding.ended && candidates.filter(k =>
+          k.labels["captain.session"] === binding.session && k.labels["captain.project"] === binding.project);
+        const session = matches?.length === 1 ? binding.session : null;
+        if (session !== visit.session) { visit.session = session; cx.notify(); }
+      });
+    }
+    return visit.session;
+  }
+}
+
 export function crewPresent(row, space, session, project, all = terminals()) {
   if (row.execution === "background") return true;
   return all.some(k => k.address === row.terminal_id && !k.address.includes("/")

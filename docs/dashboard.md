@@ -184,6 +184,11 @@ If the Captain layout is already active, installing the panel reloads the runnin
 mods by switching to the main layout and back. Captain then restores focus to the
 previously focused pane.
 
+The **Captain** tab appears only in a local space bound to a live captain.
+Switching to a space without one hides the tab and its contents. Switching back
+restores the space’s saved panel choice. When the captain exits to a shell, the
+terminal tab shows the shell name instead of **Captain Barbossa**.
+
 Click a crew avatar in Huddle to open its pane-less terminal or, for background
 crew, its report. The inline terminal takes its frame styling from the main
 terminal. While an inline terminal is open, the panel tab shows the crew name and
@@ -198,7 +203,7 @@ report as its Huddle avatar. The overview refreshes only while visible and marks
 old data as stale. When release information is available, expand **What’s new in
 Captain** to read the installed version's notes at the bottom of the tab. Long
 notes scroll separately from the crew list, keeping the heading in view so you
-can collapse them. The Captain tab stays available when the active space has no
+can collapse them. The Captain tab stays available when the captain has no
 crew. Its empty overview shows an engineering concept or Captain tip. Snapshot
 failures remain distinct from an empty roster. Reopening refreshes the snapshot
 before showing crew rows. Live terminal labels invalidate departed or replaced

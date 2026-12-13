@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { Input, InputState, TextView, h_flex, v_flex } from "gpui-base";
 import { checking, layout, nextCommand, props, shared, theme, window } from "herdr";
-import { INLINE, SELECTED, CrewNavigation, bindingFor, bindingKey, captainTerminals, crewOverview, hideInline, hideReport, inlineCurrent, node, panelData, reconcileInline, reconcileReport } from "./inline.js";
+import { INLINE, SELECTED, CrewNavigation, PanelBinding, bindingFor, bindingKey, captainTerminals, crewOverview, hideInline, hideReport, inlineCurrent, node, panelData, reconcileInline, reconcileReport } from "./inline.js";
 import { CrewOverview, activeSpace } from "./overview.js";
 
 const POLL_MS = 3000;
@@ -56,6 +56,7 @@ export default class Crew extends View {
       (_a, c) => this.navigation.requestContext === c);
     if (!checking()) {
       cx.timer.every(350, cx => this.refresh(cx));
+      this.binding = new PanelBinding(cx, activeSpace);
       cx.spawn(async cx => {
         for (;;) {
           await this.navigation.request(await nextCommand(), cx);
@@ -66,7 +67,7 @@ export default class Crew extends View {
   }
 
   panelVisible(panel = node(layout(), "panel")) {
-    return !checking() && Boolean(window()?.visible && panel && !panel.hidden
+    return Boolean(this.session && window()?.visible && panel && !panel.hidden
       && node(panel, "panel-body")?.active === "captain");
   }
 
@@ -86,6 +87,7 @@ export default class Crew extends View {
   }
 
   refresh(cx) {
+    this.session = this.binding?.current(cx);
     this.navigation?.verifyFocus(cx);
     reconcileInline();
     this.overview.refresh(cx);
@@ -212,6 +214,7 @@ export default class Crew extends View {
     const t = theme();
     if (this.terminalHead) return this.terminalHeader(t);
     this.refresh(cx);
+    if (!this.visible()) return div();
     const selected = selection(), context = this.sync(selected);
     if (!selected) return this.overview.render(t);
     const row = context.snapshot ? rowFor(context.snapshot, selected) : null;

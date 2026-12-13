@@ -16,39 +16,100 @@ class AppCrewTabStateTests(unittest.TestCase):
         self.home = Path(temp.name).resolve()
 
     @unittest.skipUnless(shutil.which("node"), "node is required for mod behavior tests")
-    def test_crew_tab_stays_available_and_tracks_inline_name(self):
-        patches = json.loads((app_panel.ASSETS / "captain-tabs/patches.json").read_text())
+    def test_only_a_live_bound_space_can_show_the_tab_and_its_contents(self):
+        patches = dict(json.loads((app_panel.ASSETS / "captain-tabs/patches.json").read_text()))
+        source = (app_panel.ASSETS / "captain-crew/inline.js").read_text()
+        source += (app_panel.ASSETS / "captain-crew/main.js").read_text()
+        source += patches["function label(tab, lead) {"]
+        source = "\n".join(line for line in source.splitlines() if not line.startswith("import "))
         script = (
             """
 const assert = require('node:assert/strict');
-let active = 'empty', inline = null, selected = null;
-const spaces = () => [{id: active, active: true, machine: null}];
-const shared = key => ({'captain.inline': inline, 'captain.selected': selected,
-  'workspace.panels': ['files', 'changes', 'captain']})[key];
-const layout = () => ({}), findNode = () => ({active: 'captain'});
-const actions = [], run = (...args) => actions.push(args);
-function state() {
+class View {}
+const theme = () => ({}), div = () => 'blank', window = () => ({visible: true});
+const deck = {id: 'deck', machine: null, tabs: [{id: 'a'}]};
+const empty = {id: 'empty', machine: null, tabs: [{id: 'b'}]};
+let space = deck, inline = null, now = 'captain';
+const spaces = () => [{...space, active: true}], activeSpace = () => space;
+const shared = key => ({'captain.inline': inline, 'workspace.panels': ['files', 'changes', 'captain']})[key];
+const focused = () => ({space: space.id}), layout = () => ({id: 'panel', children: [{id: 'panel-body', active: now}]});
+const captain = {address: 'c', state: 'live', labels: {'herdr.space': 'deck', 'herdr.tab': 'a',
+  'captain.session': 's', 'captain.project': '/repo'}};
+const pane = {terminal: 'c', tab: 'a', program: {agent: true}};
+const terminals = () => [captain], panes = () => [pane];
+const saved = {session: 's', project: '/repo', generation: 'g', ended: false, argv: ['/cli']};
+const appHome = () => '/app', readTextFile = async () => JSON.stringify({deck: saved});
+let jobs = [], poll;
+const cx = {spawn(fn) {jobs.push(fn(cx));}, notify() {}, timer: {every(ms, fn) {poll = fn;}}};
+const flush = () => Promise.all(jobs.splice(0));
 """
-            + patches[0][1]
+            + source.replace("export default ", "").replace("export ", "")
             + """
-  return {hasCrew: enabled.includes('captain'), crewLabel, enabled};
+  return tab.named ? tab.name : lead.program.name;
 }
-assert.deepEqual(state(), {hasCrew: true, crewLabel: 'Captain', enabled: ['files', 'changes', 'captain']});
-assert.deepEqual(actions, []);
-active = 'occupied';
-assert.equal(state().hasCrew, true);
-inline = {space: active, name: 'Elizabeth'};
-assert.equal(state().crewLabel, 'Elizabeth');
-inline = null;
-selected = {space: active, crew: 'Gibbs', view: 'report'};
-assert.equal(state().crewLabel, 'Captain');
-active = 'empty';
-assert.equal(state().crewLabel, 'Captain');
-active = 'occupied'; selected = null;
-assert.equal(state().hasCrew, true);
-assert.deepEqual(actions, []); // Clearing the selection keeps the overview available.
-active = undefined; inline = null;
-assert.equal(state().hasCrew, true);
+const title = id => label({id, named: true, name: 'Captain Barbossa'}, {program: {name: 'zsh'}});
+const crew = new Crew();
+crew.overview = {refresh() {}, render: () => 'tips and release notes'};
+crew.search = {set_value() {}};
+const storedPanels = {deck: 'captain', empty: 'captain'}, queue = [];
+const tabs = {binding: new PanelBinding(cx, activeSpace),
+  savePanel(id, value) {storedPanels[id] = value;},
+  showPanel(want) {this.pending = {want}; queue.push(want);},
+  sync(enabled) {
+    const stored = storedPanels[space.id];
+"""
+            + patches["if (space.id !== this.space) {"]
+            + """
+      const switching = this.space !== undefined;
+      this.space = space.id; this.pending = null;
+      const want = enabled.includes(stored) ? stored : null;
+"""
+            + patches["if (switching && want !== now)"]
+            + """ {this.showPanel(want); return;}
+    }
+    if (this.pending && this.pending.want !== now) return;
+    this.pending = null;
+    if (now !== null || enabled.includes(stored)) this.savePanel(space.id, now);
+  },
+  render() {
+"""
+            + patches['const enabled = shared("workspace.panels") ?? ["files", "changes"];']
+            + """
+    this.sync(enabled);
+    return enabled.includes('captain') ? crewLabel : null;
+  }
+};
+const pollTabs = poll;
+crew.binding = new PanelBinding(cx, activeSpace);
+const publish = () => {for (const want of queue.splice(0)) now = want;};
+(async () => {
+  assert.equal(tabs.render(), null); assert.equal(crew.render(cx), 'blank');
+  await flush(); // A fast registry read wins the race with the queued hide.
+  assert.equal(tabs.render(), 'Captain'); publish(); assert.equal(now, 'captain');
+  assert.equal(crew.render(cx), 'tips and release notes');
+  inline = {space: 'deck', name: 'Elizabeth', session: 's'};
+  assert.equal(tabs.render(), 'Elizabeth'); inline = null;
+  assert.equal(title('a'), 'Captain Barbossa');
+  space = empty;
+  assert.equal(tabs.render(), null); assert.equal(title('b'), 'zsh');
+  assert.equal(crew.render(cx), 'blank'); // Before the queued hide lands.
+  publish(); assert.equal(now, null);
+  space = deck; tabs.render(); space = empty; tabs.render(); await flush();
+  assert.equal(tabs.render(), null); // Late registry read for the previous space.
+  space = deck; tabs.render(); await flush(); assert.equal(tabs.render(), 'Captain');
+  publish(); assert.equal(now, 'captain'); tabs.render();
+  crew.render(cx); await flush(); assert.equal(crew.render(cx), 'tips and release notes');
+  saved.ended = true; pollTabs(cx); poll(cx); await flush(); assert.equal(tabs.render(), null);
+  assert.equal(crew.render(cx), 'blank'); publish(); assert.equal(now, null);
+  saved.ended = false; pollTabs(cx); await flush(); assert.equal(tabs.render(), 'Captain'); publish();
+  storedPanels.empty = 'files'; space = empty; tabs.render(); publish(); assert.equal(now, 'files');
+  space = deck; tabs.render(); publish(); await flush(); tabs.render(); publish(); assert.equal(now, 'captain');
+  pane.program.agent = false; assert.equal(tabs.render(), null); assert.equal(title('a'), 'zsh');
+  pane.program.agent = true; captain.state = 'finished'; assert.equal(tabs.render(), null);
+  captain.state = 'live'; deck.machine = 'remote'; assert.equal(tabs.render(), null);
+  deck.machine = null; captain.labels['captain.session'] = 'other'; tabs.render(); await flush();
+  assert.equal(tabs.render(), null);
+})().catch(error => {console.error(error); process.exitCode = 1;});
 """
         )
         result = app_panel.processes.capture(self.home, ["node", "-e", script], timeout=10)
