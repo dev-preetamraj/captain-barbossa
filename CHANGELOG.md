@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.64.0] - 2026-12-13
+
 ### Added
 
 - Initial local Herdr desktop app support: detect an existing app terminal, start
