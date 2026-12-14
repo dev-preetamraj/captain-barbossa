@@ -6,6 +6,13 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.64.1] - 2026-12-14
+
+### Fixed
+
+- Huddle cards outside a Git repository show only the captain model instead of
+  a `-` branch placeholder.
+
 ## [0.64.0] - 2026-12-14
 
 ### Added

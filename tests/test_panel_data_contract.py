@@ -91,7 +91,7 @@ class PanelDataContractTests(unittest.TestCase):
         self.assertEqual(data["crew"], [])
         self.assertEqual(data["background"], [])
 
-    def test_snapshot_includes_captain_model_without_crew(self):
+    def test_snapshot_includes_captain_model_without_crew_or_git(self):
         self.session.meta["crew"] = {}
         self.save()
         (self.root / "captain.json").write_text(
@@ -102,6 +102,8 @@ class PanelDataContractTests(unittest.TestCase):
         self.assertEqual(result["data"]["captain_model"], "gpt-6-astra")
         self.assertEqual(result["data"]["captain_terminal_id"], "captain")
         self.assertEqual(result["data"]["crew"], [])
+        self.assertEqual(result["data"]["branch"], "")
+        self.assertEqual(result["data"]["git_error"], "No Git repository")
 
     def test_cli_dispatch_does_not_detect_or_mutate_workspace(self):
         with (

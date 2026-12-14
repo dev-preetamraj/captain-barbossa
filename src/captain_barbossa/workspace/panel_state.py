@@ -153,8 +153,9 @@ def _checked(project, timeout, recheck):
 def _git(project, timeout, recheck):
     root, executable = _checked(project, timeout, recheck)
     if executable is None:
-        _GIT_ERRORS.setdefault(str(project), "Git unavailable")
-        return "-", None, None, None, ()
+        error = _GIT_ERRORS.setdefault(str(project), "Git unavailable")
+        branch = "" if error == "No Git repository" else "-"
+        return branch, None, None, None, ()
 
     branch = "-"
     try:
