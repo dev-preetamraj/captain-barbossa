@@ -124,7 +124,7 @@ class SidePanelViewTests(unittest.TestCase):
         snapshot = replace(
             self.normal,
             project="exp-tracker",
-            branch="-",
+            branch="",
             added=None,
             removed=None,
             files=None,

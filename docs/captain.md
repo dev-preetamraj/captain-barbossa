@@ -170,7 +170,8 @@ The Agents sidebar's Huddle cards discover captains from terminal session labels
 including captains with no crew or an absent or ended space-registry entry.
 Crew avatars appear immediately from their parent labels and native status;
 finished terminals remain visible. Session snapshots enrich the cards with the
-captain model, questions, background reports and usage. Unknown totals are omitted.
+captain model, questions, background reports and usage. Outside a Git repository,
+Huddle shows the model without a branch label or separator. Unknown totals are omitted.
 Click a card or title to focus its captain, or a crew avatar to select and focus
 that crew; navigation rechecks terminal identity before focusing.
 
@@ -215,7 +216,8 @@ for where foreground crew run. The remaining panel instructions apply to Herdr T
 ### Read the session at a glance
 
 The header shows the project, branch (or short commit for a detached `HEAD`),
-session age, and change totals when Git stats are available.
+session age, and change totals when Git stats are available. Outside Git, it
+shows the project and `No Git repository`, without a branch placeholder.
 It shows `N waiting on you` only when crew have pending questions or grant requests.
 Each crew entry shows the name and color-coded status above the
 [assignment label](crew.md#reference) (or clipped task text if no label was set).

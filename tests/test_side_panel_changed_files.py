@@ -480,7 +480,7 @@ class ChangedFilesGitTests(unittest.TestCase):
     def test_non_repository_has_a_plain_outcome(self):
         root = self.root.parent / "exp-tracker"
         root.mkdir()
-        self.assertEqual(panel_state._git(root, 2.0, 0), ("-", None, None, None, ()))
+        self.assertEqual(panel_state._git(root, 2.0, 0), ("", None, None, None, ()))
         self.assertEqual(panel_state._GIT_ERRORS[str(root)], "No Git repository")
 
     def test_diff_failure_preserves_branch_and_error(self):
