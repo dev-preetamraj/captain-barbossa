@@ -696,6 +696,16 @@ class ProviderPayloadTests(SessionCase):
         self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertEqual(event["approval"]["code"], "flagged-outward")
 
+    def test_created_file_trust_survives_device_renumbering_but_not_inode_changes(self):
+        path = self.project / "new.py"
+        path.write_text("x\n")
+        status = path.stat()
+        stamp = [status.st_dev + 1, status.st_ino]
+        assignment = {"created": {str(path): stamp}}
+        self.assertEqual(events.trusted_created(assignment), (str(path),))
+        stamp[1] += 1
+        self.assertEqual(events.trusted_created(assignment), ())
+
     def test_a_creation_counts_only_once_its_call_ran_and_the_file_is_unchanged(self):
         self.provider("claude")
         (self.project / "src").mkdir()

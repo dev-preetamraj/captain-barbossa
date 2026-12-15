@@ -144,6 +144,23 @@ class CaptainCheckoutBindingTests(GitProjectCase):
         legacy = self.session._replace(meta={"project": str(self.project)})
         self.assertEqual(execution.root(legacy, {}), self.project)
 
+    def test_device_number_changes_are_allowed_but_inode_changes_are_refused(self):
+        for checkout in (self.project, self.checkout):
+            with self.subTest(checkout=checkout):
+                binding = checkout_identity.bind(checkout)
+                stamps = [key for key in binding if key.endswith("identity") and binding[key]]
+                for key in stamps:
+                    device, inode = binding[key]
+                    binding[key] = [device + 1, inode]
+                meta = {"project": str(self.project), "checkout": binding}
+                self.assertEqual(checkout_identity.resolve(meta), checkout)
+                for key in stamps:
+                    with self.subTest(stamp=key):
+                        device, inode = binding[key]
+                        changed = meta | {"checkout": binding | {key: [device, inode + 1]}}
+                        with self.assertRaisesRegex(CaptainError, "checkout identity changed"):
+                            checkout_identity.resolve(changed)
+
     def test_missing_replaced_or_repointed_checkout_never_falls_back(self):
         os.chdir(self.project)
         moved = self.base / "moved"

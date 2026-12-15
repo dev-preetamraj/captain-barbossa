@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from ..checkout import captain_worktrees
-from ..foundation import runtime, sessions, store
+from ..foundation import checkout_identity, runtime, sessions, store
 from ..foundation.runtime import CaptainError
 from . import onboarding
 
@@ -192,6 +192,9 @@ def _enter(args, pane, project):
             checkout = captain_worktrees.validate(record, branch=not record.get("resume"))
             if args.session != record["creator_session"] or Path.cwd().resolve() != checkout:
                 raise CaptainError("Captain checkout re-entry session or cwd changed.")
+            local = checkout_identity.bind(sessions.local_checkout(project.resolve()))
+            if not checkout_identity.bindings_match(local, record["binding"]):
+                raise CaptainError("Creator session is bound to another checkout.")
             captain_worktrees.update(
                 project,
                 identifier,
@@ -205,16 +208,17 @@ def _enter(args, pane, project):
                     store.lock(current.directory / "session.lock"),
                     sessions.crew_meta(current.directory) as meta,
                 ):
-                    if (
-                        meta.get("captain_checkout_generation") != record["generation"]
-                        or meta.get("checkout") != record["binding"]
+                    generation = meta.get("captain_checkout_generation")
+                    binding = meta.get("checkout")
+                    if generation != record["generation"] or not checkout_identity.bindings_match(
+                        binding, record["binding"]
                     ):
                         raise CaptainError("Stale or replaced session checkout during resume.")
                     meta["workspace"] = pane["workspace_id"]
             current = sessions.session(project, pane, args.session, create=True)
-            if current.meta.get("checkout") != record["binding"]:
-                raise CaptainError("Creator session is bound to another checkout.")
             with sessions.crew_meta(current.directory) as meta:
+                if not checkout_identity.bindings_match(meta.get("checkout"), record["binding"]):
+                    raise CaptainError("Creator session is bound to another checkout.")
                 meta["captain_checkout"] = identifier
                 meta["captain_checkout_generation"] = record["generation"]
     except BaseException as exc:
