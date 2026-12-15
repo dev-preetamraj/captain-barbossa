@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.64.2] - 2026-12-16
+
 ### Fixed
 
 - Session resume, crew history cleanup, and crew-created file tracking survive
