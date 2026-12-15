@@ -96,6 +96,8 @@ CODEX_HINT = re.compile(
 # Group captures the whole parameter list so a multi-parameter code (a truecolor prefix,
 # "38;2;153;153;153") is consumed as one sequence instead of failing to match at all.
 ANSI_SGR = re.compile(r"\x1b\[([\d;]*)m")
+# Claude's example prompt; its text changes with the repo, so only its shape is matched.
+CLAUDE_PLACEHOLDER = re.compile(r'Try "[^"]*(?:"|\.\.\.|…)?')
 # A shell startup hook (oh-my-zsh's update check, etc.) asks a yes/no question that
 # swallows the first keystroke of anything typed before it is answered. A bare
 # trailing "?" is not enough on its own; a normal prompt can end in one too.
@@ -366,7 +368,17 @@ class Pane:
         # passes no echo, so without this a landed doorbell gates `model` for the whole session.
         if not text or text == echo or text == WAKE_LINE:
             return None
-        return None if self._dim_suggestion(text, styled) else DRAFT_GATE
+        if self._dim_suggestion(text, styled):
+            return None
+        # Herdr returns plain text, so dimness cannot be seen: with no styling at all on the
+        # screen, Claude's own `Try "..."` example is the placeholder, not a draft.
+        if (
+            provider == "claude"
+            and CLAUDE_PLACEHOLDER.fullmatch(text)
+            and not any(ANSI_SGR.search(line) for line in styled)
+        ):
+            return None
+        return DRAFT_GATE
 
     def _dim_suggestion(self, text, lines):
         """Whether the composer's plain-text content is really a dim native suggestion.

@@ -542,6 +542,32 @@ class StartupTests(SessionCase):
                 ):
                     self.assertEqual(crew.pane.nudge_block(crew), gate)
 
+    def test_claude_try_placeholder_on_a_plain_text_screen_is_not_a_draft(self):
+        """Herdr gives plain text, so Claude's `Try "..."` example must not gate the composer."""
+        crew = Crew(
+            "jack",
+            {"name": "Jack", "agent": "c-session-jack", "provider": "claude"},
+            sessions.Session(self.directory, self.meta),
+        )
+        for screen, gate in (
+            ('❯ Try "fix lint errors"', None),
+            ('❯ Try "how does pane.py work?"', None),
+            ("❯ Try fixing the build", panes.DRAFT_GATE),
+            ("❯ half a sentence", panes.DRAFT_GATE),
+        ):
+            with self.subTest(screen=screen):
+
+                def api(*call, screen=screen, **kwargs):
+                    if call[:2] == ("agent", "get"):
+                        return {"agent": {"name": "c-session-jack", "agent_status": "idle"}}
+                    return screen
+
+                with (
+                    patch.object(runtime, "herdr", side_effect=api),
+                    patch.object(Pane, "nudge_block", REAL_NUDGE_BLOCK),
+                ):
+                    self.assertEqual(crew.pane.nudge_block(crew), gate)
+
     def test_a_done_status_crew_is_as_ringable_as_an_idle_one(self):
         """Herdr reports a crew that just finished a turn as done, not idle."""
         args = self.args(
