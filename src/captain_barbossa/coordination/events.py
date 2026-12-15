@@ -376,7 +376,15 @@ def trusted_created(assignment):
     created = assignment.get("created")
     if not isinstance(created, dict):
         return ()
-    return tuple(path for path, identity in created.items() if file_identity(path) == identity)
+    trusted = []
+    for path, saved in created.items():
+        if not isinstance(saved, list) or len(saved) != 2 or any(type(n) is not int for n in saved):
+            continue
+        current = file_identity(path)
+        # macOS can renumber the device at mount without changing file inodes.
+        if current is not None and current[1] == saved[1]:
+            trusted.append(path)
+    return tuple(trusted)
 
 
 def note_creating(directory, assignment_id, call, paths):

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from captain_barbossa import cli
 from captain_barbossa.checkout import captain_worktrees
 from captain_barbossa.commands import launch
-from captain_barbossa.foundation import config, runtime, sessions, store
+from captain_barbossa.foundation import checkout_identity, config, runtime, sessions, store
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.lifecycle import recovery, retention
 from captain_barbossa.workspace import worktree_launch, worktree_resume
@@ -394,6 +394,87 @@ class CaptainWorktreeResumeTests(GitProjectCase):
         self.assertEqual(saved.meta["checkout"], record["binding"])
         self.assertEqual(saved.meta["captain_checkout"], record["id"])
         self.assertEqual(Path.cwd(), Path(record["path"]))
+
+    def test_pending_session_restores_and_reenters_after_device_number_changes(self):
+        created = captain_worktrees.create(self.project, "pending-after-reboot")
+        binding = {
+            key: [value[0] + 1, value[1]] if isinstance(value, list) else value
+            for key, value in created["binding"].items()
+        }
+        identifier = created["creator_session"]
+        captain_worktrees.update(
+            self.project,
+            created["id"],
+            created["generation"],
+            binding=binding,
+            endpoint={"socket_path": "/saved/socket"},
+        )
+        self.assertIsNone(sessions.locate(self.project, identifier))
+        self.alive = False
+        with (
+            patch.object(worktree_resume.sys.stdin, "isatty", return_value=True),
+            patch.object(runtime, "in_workspace", return_value=True),
+            patch.object(runtime, "herdr", side_effect=self.herdr),
+        ):
+            self.assertEqual(cli.main(["--resume", identifier]), 0)
+        record = captain_worktrees.read(self.project, created["id"])
+        self.assertNotEqual(record["generation"], created["generation"])
+        saved = sessions.read_session(self.project, identifier)
+        self.assertEqual(saved.meta["checkout"], created["binding"])
+        self.assertEqual(saved.meta["captain_checkout"], created["id"])
+        with patch.dict(
+            os.environ,
+            {
+                worktree_launch.MARKER: record["id"],
+                worktree_launch.GENERATION: record["generation"],
+                "HERDR_SOCKET_PATH": "/saved/socket",
+            },
+        ):
+            args = cli.parser().parse_args(["--session", identifier])
+            worktree_launch.enter(args, self.new_pane, self.project)
+        saved = sessions.read_session(self.project, identifier)
+        self.assertEqual(saved.meta["checkout"], created["binding"])
+        self.assertEqual(saved.meta["workspace"], self.new_pane["workspace_id"])
+
+    def test_replaced_local_checkout_is_rejected_before_session_metadata_is_written(self):
+        for action in ("restore", "enter"):
+            with self.subTest(action=action):
+                record = captain_worktrees.create(self.project, f"replaced-{action}")
+                record = captain_worktrees.update(
+                    self.project,
+                    record["id"],
+                    record["generation"],
+                    workspace_verified=True,
+                    **self.pane,
+                )
+                identifier = record["creator_session"]
+                binding = record["binding"]
+                device, inode = binding["identity"]
+                replaced = {**binding, "identity": [device, inode + 1]}
+                args = cli.parser().parse_args(["--session", identifier])
+                self.assertIsNone(sessions.locate(self.project, identifier))
+                with (
+                    contextlib.chdir(record["path"]),
+                    patch.dict(
+                        os.environ,
+                        {
+                            worktree_launch.MARKER: record["id"],
+                            worktree_launch.GENERATION: record["generation"],
+                        },
+                    ),
+                    # The saved checkout validates, but the subsequent local bind differs.
+                    patch.object(checkout_identity, "bind", side_effect=[binding, replaced]),
+                    self.assertRaisesRegex(CaptainError, "bound to another checkout"),
+                ):
+                    if action == "restore":
+                        worktree_resume.restore(self.project, record)
+                    else:
+                        worktree_launch.enter(args, self.pane, self.project)
+                with self.subTest(effect="session metadata"):
+                    self.assertIsNone(sessions.locate(self.project, identifier))
+                with self.subTest(effect="entry record"):
+                    saved = captain_worktrees.read(self.project, record["id"])
+                    self.assertFalse(saved.get("entered"))
 
     def test_empty_project_list_does_not_create_a_namespace(self):
         other = self.base / "empty"

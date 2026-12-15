@@ -272,6 +272,48 @@ class NativeHistoryCleanupTests(unittest.TestCase):
             run.assert_not_called()
         self.assertEqual(external.read_text(), "unrelated")
 
+    def test_observe_does_not_duplicate_anchors_after_device_change(self):
+        transcript_dir = self.home / ".codex" / "sessions"
+        transcript_dir.mkdir(parents=True)
+        identity = str(uuid.uuid4())
+        transcript = transcript_dir / f"rollout-{identity}.jsonl"
+        transcript.write_text("{}\n")
+        self.prepare()
+        self.observe(identity, transcript_path=str(transcript))
+        record = self.record()
+        for anchor in record["anchors"]:
+            anchor["device"] += 1
+        store.write_json(native_history._path(self.crew), record)
+
+        self.observe(identity, transcript_path=str(transcript))
+        self.assertEqual(self.record()["anchors"], record["anchors"])
+
+    def test_anchor_device_change_allows_native_delete(self):
+        self.prepare()
+        identity = self.observe()
+        record = self.record()
+        record["anchors"][0]["device"] += 1
+        store.write_json(native_history._path(self.crew), record)
+
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)) as run:
+            result = native_history.cleanup(self.crew)
+        run.assert_called_once()
+        self.assertEqual(result["state"], "complete")
+        self.assertEqual(result["deleted_ids"], [identity])
+
+    def test_anchor_inode_change_blocks_native_delete(self):
+        self.prepare()
+        self.observe()
+        record = self.record()
+        record["anchors"][0]["inode"] += 1
+        store.write_json(native_history._path(self.crew), record)
+
+        with patch.object(processes, "capture") as run:
+            result = native_history.cleanup(self.crew)
+        run.assert_not_called()
+        self.assertEqual(result["state"], "partial")
+        self.assertEqual(result["reason"], "Native history root was replaced.")
+
     def test_symlink_root_substitution_blocks_native_delete(self):
         self.prepare()
         self.observe()

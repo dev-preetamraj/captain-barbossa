@@ -59,8 +59,8 @@ def _validate(record):
         raise CaptainError("Native history root alias was replaced.")
     for anchor in record["anchors"]:
         path = plain(anchor["path"])
-        info = path.stat()
-        if (info.st_dev, info.st_ino) != (anchor["device"], anchor["inode"]):
+        # macOS can assign a new device number when the same volume remounts.
+        if path.stat().st_ino != anchor["inode"]:
             raise CaptainError("Native history root was replaced.")
     plain(record["native_root"])
 
@@ -209,10 +209,13 @@ def _observe(record, event):
         root = Path(record["native_root"])
         if str(transcript) not in record["transcripts"]:
             record["transcripts"].append(str(transcript))
+        anchored = {(anchor["path"], anchor["inode"]) for anchor in record["anchors"]}
         for directory in (root, transcript.parent):
             anchor = _anchor(directory)
-            if anchor not in record["anchors"]:
+            identity = (anchor["path"], anchor["inode"])
+            if identity not in anchored:
                 record["anchors"].append(anchor)
+                anchored.add(identity)
     record["observed"] = True
 
 
