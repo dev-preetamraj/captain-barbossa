@@ -96,6 +96,13 @@ CODEX_HINT = re.compile(
 # Group captures the whole parameter list so a multi-parameter code (a truecolor prefix,
 # "38;2;153;153;153") is consumed as one sequence instead of failing to match at all.
 ANSI_SGR = re.compile(r"\x1b\[([\d;]*)m")
+CLAUDE_PLACEHOLDERS = frozenset(
+    {
+        '❯\u00a0Try "how do I log an error?"',
+        '❯\u00a0Try "fix lint errors"',
+        '❯\u00a0Try "how does pane.py work?"',
+    }
+)
 # A shell startup hook (oh-my-zsh's update check, etc.) asks a yes/no question that
 # swallows the first keystroke of anything typed before it is answered. A bare
 # trailing "?" is not enough on its own; a normal prompt can end in one too.
@@ -458,10 +465,10 @@ class Pane:
             # footer; without a rule below it the composer is still unreadable.
             while lines and not PANE_RULE.fullmatch(lines[-1]):
                 lines.pop()
-            # Only this captured native placeholder; arbitrary "Try ..." text is a draft.
+            # Only captured native placeholders; arbitrary "Try ..." text is a draft.
             if (
                 len(lines) >= 3
-                and lines[-2] == '❯\u00a0Try "how do I log an error?"'
+                and lines[-2] in CLAUDE_PLACEHOLDERS
                 and re.fullmatch(r"─{3,}", lines[-3])
                 and lines[-3] == lines[-1]
                 and sum(bool(re.fullmatch(r"─{3,}", line)) for line in lines) == 2

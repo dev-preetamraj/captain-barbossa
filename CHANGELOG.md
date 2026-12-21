@@ -6,6 +6,11 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A Claude crew's `Try "..."` example prompt is no longer read as a user draft on plain-text
+  Herdr screens, so crews start without a manual go.
+
 ## [0.64.2] - 2026-12-16
 
 ### Fixed
