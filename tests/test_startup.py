@@ -543,19 +543,27 @@ class StartupTests(SessionCase):
                     self.assertEqual(crew.pane.nudge_block(crew), gate)
 
     def test_claude_try_placeholder_on_a_plain_text_screen_is_not_a_draft(self):
-        """Herdr gives plain text, so Claude's `Try "..."` example must not gate the composer."""
+        """Herdr gives plain text, so captured Claude `Try "..."` placeholders do not gate."""
         crew = Crew(
             "jack",
             {"name": "Jack", "agent": "c-session-jack", "provider": "claude"},
             sessions.Session(self.directory, self.meta),
         )
-        for screen, gate in (
-            ('❯ Try "fix lint errors"', None),
-            ('❯ Try "how does pane.py work?"', None),
+        rule = "─" * 78
+        for composer, gate in (
+            ('❯\u00a0Try "how do I log an error?"', None),
+            ('❯\u00a0Try "fix lint errors"', None),
+            ('❯\u00a0Try "how does pane.py work?"', None),
+            ('❯\u00a0Try "delete files"', panes.DRAFT_GATE),
+            ('❯\u00a0Try "abc', panes.DRAFT_GATE),
+            ('❯ Try "fix lint errors"', panes.DRAFT_GATE),
             ("❯ Try fixing the build", panes.DRAFT_GATE),
             ("❯ half a sentence", panes.DRAFT_GATE),
         ):
-            with self.subTest(screen=screen):
+            screen = "\n".join(
+                [rule, composer, rule, "  ⏸ manual mode on · ? for shortcuts · ← for agents"]
+            )
+            with self.subTest(composer=composer):
 
                 def api(*call, screen=screen, **kwargs):
                     if call[:2] == ("agent", "get"):
