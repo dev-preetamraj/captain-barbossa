@@ -14,9 +14,12 @@ def restore(project, record):
     """A failed pre-entry launch has a reserved session id but no session metadata yet."""
     if Path.cwd().resolve() != captain_worktrees.validate(record, branch=False):
         raise CaptainError("Cannot restore a session outside its saved checkout.")
+    local = checkout_identity.bind(sessions.local_checkout(project.resolve()))
+    if not checkout_identity.bindings_match(local, record["binding"]):
+        raise CaptainError("Creator session is bound to another checkout.")
     current = sessions.session(project, None, record["creator_session"], create=True)
     with sessions.crew_meta(current.directory) as meta:
-        if meta.get("checkout") != record["binding"]:
+        if not checkout_identity.bindings_match(meta.get("checkout"), record["binding"]):
             raise CaptainError("Creator session is bound to another checkout.")
         meta["captain_checkout"] = record["id"]
         meta["captain_checkout_generation"] = record["generation"]
@@ -69,7 +72,7 @@ def resume(args, current):
             raise CaptainError("Captain checkout creation is incomplete; resume refused.")
         if (
             record["creator_session"] != meta["id"]
-            or record["binding"] != meta.get("checkout")
+            or not checkout_identity.bindings_match(meta.get("checkout"), record["binding"])
             or record["phase"] in ("removing", "removed")
         ):
             raise CaptainError("Captain checkout is removed, pending removal or bound elsewhere.")

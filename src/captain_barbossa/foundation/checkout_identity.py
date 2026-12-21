@@ -60,6 +60,31 @@ def _stamp(path):
     return [info.st_dev, info.st_ino]
 
 
+def _inode(stamp):
+    # Device numbers can change on remount; keep them in the saved format only.
+    if not isinstance(stamp, list) or len(stamp) != 2 or not all(type(n) is int for n in stamp):
+        raise ValueError("invalid checkout identity")
+    return stamp[1]
+
+
+def _binding_key(binding):
+    return binding | {
+        key: _inode(stamp) if stamp is not None else None
+        for key, stamp in binding.items()
+        if key in {"identity", "gitdir_identity", "common_identity"}
+    }
+
+
+def bindings_match(left, right):
+    """Compare saved checkout identities without relying on mount device numbers."""
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    try:
+        return _binding_key(left) == _binding_key(right)
+    except ValueError:
+        return False
+
+
 def bind(path):
     root = Path(path).resolve(strict=True)
     project, admin, common = layout(root)
@@ -84,12 +109,15 @@ def resolve(meta):
         if not isinstance(binding, dict):
             raise ValueError("invalid checkout binding")
         path = Path(binding["path"])
-        if str(path.resolve(strict=True)) != binding["path"] or _stamp(path) != binding["identity"]:
+        resolved = str(path.resolve(strict=True))
+        if resolved != binding["path"] or _stamp(path)[1] != _inode(binding["identity"]):
             raise ValueError("checkout identity changed")
         if binding["gitdir"] is None:
             if binding["path"] != meta["project"] or binding["project"] != meta["project"]:
                 raise ValueError("invalid ordinary checkout binding")
-        elif binding["project"] != str(canonical(meta["project"])) or bind(path) != binding:
+        elif binding["project"] != str(canonical(meta["project"])) or not bindings_match(
+            bind(path), binding
+        ):
             raise ValueError("linked checkout identity changed")
         return path
     except (OSError, ValueError, KeyError, TypeError) as exc:

@@ -11,6 +11,13 @@ All notable changes to Captain Barbossa. The format follows
 - A Claude crew's `Try "..."` example prompt is no longer read as a user draft on plain-text
   Herdr screens, so crews start without a manual go.
 
+## [0.64.2] - 2026-12-16
+
+### Fixed
+
+- Session resume, crew history cleanup, and crew-created file tracking survive
+  a reboot that changes the checkout volume's device number.
+
 ## [0.64.1] - 2026-12-14
 
 ### Fixed
