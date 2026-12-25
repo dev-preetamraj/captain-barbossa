@@ -108,7 +108,7 @@ class HostPlugAndPlayTests(unittest.TestCase):
             "choose": "pi",
             "executable": "/bin/pi",
             "session": self.current,
-            "prune_sessions": None,
+            "start_prune": None,
             "prepare_launch": (["pi"], {}),
             "close_panes_on_exit": None,
         }.items():

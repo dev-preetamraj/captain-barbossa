@@ -132,7 +132,7 @@ class LaunchTests(SessionCase):
         with (
             patch.object(launch, "executable", return_value="/bin/claude"),
             patch.object(launch, "prepare_launch", return_value=(["/bin/claude"], {})),
-            patch.object(launch, "prune_sessions"),
+            patch.object(launch, "start_prune"),
             patch.object(launch, "_publish_launch"),
             patch.object(launch, "close_panes_on_exit"),
             patch.object(sys.stdin, "isatty", return_value=True),

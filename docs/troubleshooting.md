@@ -179,7 +179,14 @@ Missing context may be expired, invalid, or omitted whole for exceeding the per-
   identities from recorded launch evidence, but never from a notification ID alone.
   Retained non-complete journals block pruning. Cleanup never broadens to captain
   or unrelated histories. After fixing the stated cause, repeat `dismiss NAME` for
-  a dismissed crew; age-eligible memory pruning also retries retained incarnations.
+  a dismissed crew; manual pruning and each launch's detached cleanup pass also retry
+  retained incarnations in age-eligible sessions, without delaying captain startup.
+  Concurrent pruning or cleanup of the same incarnation reports cleanup already in
+  progress instead of waiting. Brief shared history-metadata writes get up to five
+  seconds to finish before cleanup reports pending. Check `prune.json` beside the
+  project's `sessions/` directory for the last 32 cleanup events. History retries
+  use one per-session summary with counts by state and reason, including guardian
+  coverage, leaving room for worker errors rather than logging every incarnation.
   Compressed Codex rollout evidence requires `zstd`. Unavailable or slow inventory
   leaves separate guardian coverage `incomplete`, but an already observed,
   unambiguous root is still deleted and its manifest is `complete`; a retry does not

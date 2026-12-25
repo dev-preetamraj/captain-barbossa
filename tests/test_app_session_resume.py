@@ -79,7 +79,7 @@ class AppSessionResumeTests(GitProjectCase):
         self.enterContext(patch.object(launch.hosts.HerdrApp, "label_captain"))
         self.enterContext(patch.object(launch.sys.stdin, "isatty", return_value=True))
         self.enterContext(patch.object(launch, "check_for_update"))
-        self.enterContext(patch.object(launch, "prune_sessions"))
+        self.enterContext(patch.object(launch, "start_prune"))
         self.enterContext(patch.object(launch, "close_panes_on_exit"))
         self.enterContext(patch.object(launch, "executable", return_value="/bin/pi"))
         prepare = self.enterContext(patch.object(launch, "prepare_launch", return_value=([], {})))

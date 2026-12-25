@@ -159,10 +159,10 @@ class PruneTests(SessionCase):
         real_lock = retention.lock
 
         @contextlib.contextmanager
-        def resumed_before_prune(path):
-            with real_lock(path):
-                (resumed / "captain.json").write_text('{"provider": "claude"}')
-            with real_lock(path):
+        def resumed_before_prune(path, **kwargs):
+            if path == resumed / "session.lock":
+                sessions.session(self.project, None, resumed.name)
+            with real_lock(path, **kwargs):
                 yield
 
         with (
@@ -170,7 +170,7 @@ class PruneTests(SessionCase):
             patched_herdr(return_value=agent_list()),
         ):
             self.assertEqual(retention.prune_sessions(self.project), [])
-        acquire.assert_called_once_with(resumed / "session.lock")
+        acquire.assert_any_call(resumed / "session.lock", timeout=0)
         self.assertTrue(resumed.is_dir())
 
     def test_unreachable_herdr_skips_pruning_at_any_age(self):
@@ -396,7 +396,7 @@ class PruneTests(SessionCase):
                 self.assertEqual(cli.main(["memory", "prune", "--older-than", value]), 1)
                 self.assertTrue(recent.exists())
 
-    def test_launch_prunes_once_and_never_fails_on_retention(self):
+    def test_launch_schedules_prune_once_and_never_fails_on_spawn(self):
         stale = self.make_session("a" * 32, 30)
         args = cli.parser().parse_args(["--agent", "claude"])
         with (
@@ -405,15 +405,21 @@ class PruneTests(SessionCase):
             patch.object(launch, "executable", return_value="/bin/claude"),
             patch.object(os, "execvpe") as execute,
             patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(retention.retirement, "retry_history") as retry,
+            patch.object(retention.subprocess, "Popen") as spawn,
             contextlib.redirect_stdout(io.StringIO()),
         ):
             launch.launch(args, self.pane, self.project)
         execute.assert_called_once()
-        self.assertFalse(stale.exists())
+        retry.assert_not_called()
+        spawn.assert_called_once()
+        spawn.return_value.wait.assert_not_called()
+        spawn.return_value.communicate.assert_not_called()
+        self.assertTrue(stale.exists())
         blocked = self.make_session("b" * 32, 30)
         with (
             patch.object(runtime, "herdr"),
-            patch.object(launch, "prune_sessions", side_effect=OSError("state is unreadable")),
+            patch.object(retention.subprocess, "Popen", side_effect=OSError("spawn failed")),
             patch.object(launch, "executable", return_value="/bin/claude"),
             patch.object(os, "execvpe") as execute,
             patch.object(sys.stdin, "isatty", return_value=True),

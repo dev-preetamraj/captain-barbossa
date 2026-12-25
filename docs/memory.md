@@ -214,9 +214,12 @@ stored labels, not the full text spilled into note files.
 
 ## Prune old sessions
 
-Session directories accumulate as sessions end. `captain memory prune` (also
-run automatically, silently, and best-effort at every launch) removes eligible
-session directories in both the durable and legacy temp roots. A directory must
+Session directories accumulate as sessions end. `captain memory prune` removes eligible
+session directories in both the durable and legacy temp roots. Every launch also starts
+a detached, best-effort cleanup pass just before starting the native captain, without
+waiting for it. Both paths share a nonblocking project lock: another automatic pass
+exits immediately, and manual pruning reports "cleanup already in progress".
+A directory must
 be untouched for `--older-than` days (7 by default). In Herdr TUI, the agent list
 must show no live session agent. In the Herdr desktop app, each saved Core
 endpoint must confirm that the captain and any non-dismissed crew terminals
@@ -229,9 +232,20 @@ dismissed, protocol state that cannot be read, unresolved artifacts, an
 unsettled managed lifetime, or native-history cleanup not recorded `complete`.
 Retained captain checkout registrations and pending removal also pin their creator
 session and every session bound to their checkout. Unreadable registry evidence
-keeps sessions conservatively. Registry references are checked under the same lock
-used to reserve a new launch; removed checkouts without pending removal no longer
-pin otherwise eligible sessions.
+keeps sessions conservatively. After unlocked cleanup and liveness checks, pruning
+briefly locks the registry and session to recheck activity and registry changes before
+renaming the session out of the listing. Removed checkouts without pending removal no
+longer pin otherwise eligible sessions. Opening a session marks it active under the
+session lock, so a concurrent prune retains it. If pruning renamed it first, resume
+reports that the session is gone rather than recreating it. Deletion runs unlocked;
+a later prune finishes any leftover renamed directories.
+
+The last 32 cleanup events are kept in `prune.json` under the project's state directory
+(beside `sessions/`). History retries produce one summary per session, with counts by
+state and reason, including guardian coverage, rather than one event per incarnation.
+This leaves room for pass starts, completions and failures when many histories are
+retried. A failed spawn never stops launch; a later launch retries cleanup. No
+background daemon runs.
 
 ### Crew native-history cleanup
 
@@ -243,8 +257,12 @@ shared sidecar uncertainty leave non-complete journals that retain the session i
 of triggering broad deletion. The current session, the durable project graph, and the
 committed repo graph are never removed.
 
-Before the unresolved-history check, age-eligible pruning retries cleanup for
-retained dismissed or superseded crew incarnations. Each retry still requires
+Before the unresolved-history check, both manual and automatic pruning retry cleanup
+for age-eligible sessions' dismissed or superseded crew incarnations. A concurrent
+dismissal reports cleanup already in progress instead of waiting for that incarnation's
+retry. Cleanup waits up to five seconds for brief shared history-metadata writes,
+such as another crew's hook, before reporting pending cleanup. Slow scans and deletes
+do not hold that shared lock. Each retry still requires
 verified native shutdown and incarnation ownership; it never stops a live writer.
 This includes older successful Codex manifests that did not yet cover explicitly
 parented guardian reviews. Unresolved root ownership retains the session. An already
