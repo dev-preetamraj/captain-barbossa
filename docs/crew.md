@@ -125,9 +125,25 @@ Before targeted native-history deletion, cleanup verifies authoritative writer s
 usage. The ownership manifest is crew-only and incarnation-scoped: only locally recorded
 session IDs/transcripts are candidates, never the captain's or unrelated histories.
 Missing manifests, unproved/resumed/ambiguous identity, unknown writers, missing
-provider executables, unsupported providers, partial deletion, and shared
-history/sidecars remain `pending`, `partial`, or `unsupported`. They are reported with
-no broad deletion; retained non-complete history journals block pruning.
+provider executables and failed deletion remain `pending` or `partial`. Missing
+ownership manifests remain `unsupported`. No broad deletion is attempted; retained
+non-complete history journals block pruning.
+
+Claude cleanup removes recorded UUID transcripts, their subagent/tool-result directories,
+UUID directories under `file-history`, `session-env` and `tasks`, and matching debug/todo
+files. A recorded `/clear` start owns its new UUID; resuming someone else's session does
+not. Missed hooks can recover transcript paths for UUIDs Captain already recorded.
+Shared `history.jsonl` prompt recall is **retained**, not rewritten or blanked: the
+native CLI exposes no verified session-scoped locking contract that protects against
+concurrent rewrites. After the session files are removed the manifest is `complete`,
+with this residue explicitly listed; those shared lines do not block pruning.
+
+pi removes recorded UUID transcripts from its private session directory; unknown files
+stay pending rather than being swept up. Grok uses `sessions delete UUID` in the saved
+launch context, and Codex uses `delete UUID --force`. Successful native deletion settles
+the recorded local IDs, not arbitrary unrecorded or cloud sessions. Background Codex
+`--ephemeral` and pi `--no-session` are verified against the actual launch arguments
+before recording `native-no-history`.
 
 Codex cleanup can recover missed hooks from a saved fresh `thread/start` reply, or
 from a rollout's initial crew developer instructions matched to its launch and an
@@ -159,12 +175,21 @@ incarnation serialize separately, revalidate evidence and journal proof before e
 delete. Guardian deletes have a total 30-second budget per call; remaining coverage
 is retried later. A lost owner can authorize native cleanup only when its recorded
 managed process group is absent and no process carries the incarnation. A failed
-process check or missing group evidence is not enough; this does not authorize
-worktree removal.
+process check or missing group evidence is not enough. A free owner lock plus both
+owner and launch-state files predating the current machine boot can also prove death,
+provided a fresh process sweep finds no incarnation carrier. Boot timestamps alone are
+insufficient because clock adjustments can move them. Missing native exit reports can recover using these same checks. None of this authorizes
+worktree removal or overrides a replaced root.
 
 Repeat `captain dismiss NAME` for an already dismissed crew to retry its retained
-incarnations without closing terminals again. Age-eligible memory pruning also
-retries dismissed or superseded incarnations. Older successful Codex cleanup
+incarnations without closing terminals again. Each launch's detached pruning worker
+retries history immediately, including recent/current sessions, before applying the
+seven-day age threshold to session-directory removal. After the first attempt, unchanged
+failures (including incomplete guardian coverage) are retried at most once a day;
+changed manifests or lifetime evidence and explicit dismissal bypass that delay.
+Cleanup bookkeeping does not restart the retention clock. Stale roster entries are eligible
+only after positive writer-death proof; live or unproven writers and pending launches
+are untouched. Cleanup never delays captain startup. Older successful Codex cleanup
 journals are checked for guardian coverage and retried while it is incomplete.
 Captain sessions and their
 guardians are never candidates.

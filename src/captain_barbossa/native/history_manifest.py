@@ -68,9 +68,7 @@ def read_manifest(path):
     ):
         raise CaptainError(f"Native guardian ownership is malformed: {path}")
     try:
-        identities = list(parents)
-        if record["provider"] == "codex":
-            identities += record["session_ids"] + record["deleted_ids"]
+        identities = list(parents) + record["session_ids"] + record["deleted_ids"]
         for identity in identities:
             if str(uuid.UUID(identity)) != identity:
                 raise ValueError

@@ -252,14 +252,23 @@ background daemon runs.
 Native cleanup first requires authoritative writer shutdown and freezes usage, then
 considers only session identities recorded for that crew incarnation, never captain or
 unrelated history. Missing manifests are reported unsupported and cause no deletion;
-unproved identity, unknown writers, ambiguous identity, unsupported/partial providers, and
-shared sidecar uncertainty leave non-complete journals that retain the session instead
-of triggering broad deletion. The current session, the durable project graph, and the
-committed repo graph are never removed.
+unproved identity, unknown writers, ambiguous identity and failed deletion leave
+non-complete journals that retain the session instead of triggering broad deletion.
+Claude's shared prompt-recall lines are retained and listed as residue, but do not block
+completion after its UUID-owned files are removed. The current session directory, the
+durable project graph, and the committed repo graph are never removed.
 
 Before the unresolved-history check, both manual and automatic pruning retry cleanup
-for age-eligible sessions' dismissed or superseded crew incarnations. A concurrent
-dismissal reports cleanup already in progress instead of waiting for that incarnation's
+at every age, including the current session. Dismissed/superseded incarnations and
+stale current roster entries with proven dead writers are eligible; active writers and
+unstarted current launches are not. The age threshold governs directory removal, not
+history retries. The first attempt is immediate; unchanged failed records and incomplete
+guardian coverage are then retried at most daily. Explicit dismissal always retries
+immediately. Changed manifests or lifetime evidence also bypass the delay.
+History manifests, retry receipts, lifetime bookkeeping and frozen usage do not count
+as session activity or postpone pruning. Real native events/transcripts still count;
+concurrent changes after the prune evidence baseline still retain the session.
+A concurrent dismissal reports cleanup already in progress instead of waiting for that incarnation's
 retry. Cleanup waits up to five seconds for brief shared history-metadata writes,
 such as another crew's hook, before reporting pending cleanup. Slow scans and deletes
 do not hold that shared lock. Each retry still requires

@@ -278,8 +278,13 @@ Key facts:
   unrelated histories are never candidates. Codex can recover missing-hook identity
   from bound launch evidence; unproved or ambiguous identity stays pending/partial.
   Guardian coverage is separate: incomplete coverage retries without blocking pruning
-  of a completed root. Missing manifests, unsupported providers, partial root deletion
-  and shared sidecars remain conservative, with no broad deletion.
+  of a completed root. Detached retries cover all ages and proven-dead current roster
+  entries; unchanged failures retry at most daily after the first pass, while dismissal
+  bypasses the delay. Cleanup bookkeeping does not reset retention age. A prepared launch
+  or live/unproven writer is never revoked by retry. Missing exit reports may recover
+  from group/carrier absence or pre-boot launch evidence plus a fresh no-carrier sweep.
+  Claude UUID sidecars and recorded `/clear` sessions are owned; shared prompt recall is
+  retained and listed on complete manifests, never rewritten. No broad deletion.
 - Shared-checkout crew still use the generated editing contract (disjoint files,
   re-read before edit, stage only owned hunks). Nothing locks files or authorizes commits.
 - Generated instructions are token-budgeted. Every added line costs context in every

@@ -61,6 +61,9 @@ def _validate(record):
         raise CaptainError("Native history root alias was replaced.")
     for anchor in record["anchors"]:
         path = plain(anchor["path"])
+        # A removed project directory is absence, not a replaced native root.
+        if not path.exists() and path.is_relative_to(Path(record["native_root"]) / "projects"):
+            continue
         # macOS can assign a new device number when the same volume remounts.
         if path.stat().st_ino != anchor["inode"]:
             raise CaptainError("Native history root was replaced.")
@@ -188,16 +191,9 @@ def _observe(record, event):
         record["ambiguous"] = True
         return
     if session_id not in record["session_ids"]:
-        # A /clear session is counted for usage but never owned for deletion.
-        if provider == "claude" and event.get("source") == "clear":
-            transcript = _transcript(record, event.get("transcript_path"), session_id)
-            usage_transcripts = record.setdefault("usage_transcripts", [])
-            if transcript and str(transcript) not in usage_transcripts:
-                usage_transcripts.append(str(transcript))
-            record["ambiguous"] = True
-            return
-        # An observed resume is not proof that we created the resumed session.
-        if provider != "pi" and (provider != "codex" or record["session_ids"]):
+        # /clear creates a fresh session; resume does not establish ownership.
+        fresh_clear = provider == "claude" and event.get("source") == "clear"
+        if not fresh_clear and provider != "pi" and (provider != "codex" or record["session_ids"]):
             record["ambiguous"] = True
             return
         if event.get("source") == "resume" or event.get("reason") == "resume":
@@ -290,17 +286,16 @@ def _unlink(path):
         if not stat.S_ISREG(info.st_mode):
             raise CaptainError("Native transcript is not a regular file.")
         os.unlink(path.name, dir_fd=fd)
+    except FileNotFoundError:
+        return
     finally:
         os.close(fd)
 
 
 def _grok_delete_argv(record, launch):
     argv = launch["argv"]
-    if (
-        launch.get("state") != "exited"
-        or launch.get("receipt_version") != 2
-        or launch.get("native_returncode") != 0
-    ):
+    # The caller already proved shutdown, including a lost owner or a previous boot.
+    if launch.get("state") not in {"claimed", "exited"}:
         return None
     if len(record["session_ids"]) != 1 or not argv or argv[0] != record["binary"]:
         return None
@@ -465,12 +460,28 @@ def _cleanup(crew, path, locks):
                     _save_cleanup(path, record)
                     return record
                 record["history_policy"] = policy
-            if record["provider"] == "pi":
+            if record["provider"] in {"claude", "pi"} and not no_history:
                 with _outside_history(locks, path):
-                    events = list(usage.journal(path.with_suffix(".pi.jsonl")))
+                    journal = (
+                        path.with_suffix(".pi.jsonl")
+                        if record["provider"] == "pi"
+                        else Path(record["events"])
+                    )
+                    events = list(usage.journal(journal))
+                    transcripts = _owned_transcripts(record)
                 record = _reload_cleanup(path, record)
                 for event in events:
                     _observe(record, event)
+                for identity, transcript in transcripts:
+                    _observe(
+                        record,
+                        {
+                            "incarnation_id": record["incarnation_id"],
+                            "hook_event_name": "SessionStart",
+                            "session_id": identity,
+                            "transcript_path": str(transcript),
+                        },
+                    )
             if record["provider"] == "codex" and not no_history:
                 started, events, launch, rollouts, skipped = None, [], {}, {}, 1
                 evidence_error = None
@@ -522,7 +533,12 @@ def _cleanup(crew, path, locks):
                 coverage_error = coverage_error or evidence_error
                 # Persist parent proof before releasing the lock for native deletion.
                 _save_cleanup(path, record)
-            if not record["observed"] and not no_history and not grok_command:
+            if (
+                not record["observed"]
+                and not no_history
+                and not grok_command
+                and record["provider"] not in {"claude", "pi"}
+            ):
                 record.update(
                     state="pending",
                     reason=f"codex-history-evidence-pending: {coverage_error}"
@@ -573,15 +589,11 @@ def _cleanup(crew, path, locks):
                         return record
                     record["deleted_ids"].append(session_id)
                 record.update(
-                    state="partial",
-                    reason="initial-native-delete-reported-success",
+                    state="complete",
+                    reason="native-delete-succeeded",
                     conversation_cleanup="native-reported-success",
-                    remaining_artifacts={
-                        "unverified": [
-                            "changed or forked sessions",
-                            "native auxiliary or cloud artifacts",
-                        ]
-                    },
+                    remaining_artifacts={},
+                    cleanup_scope="recorded-local-session-ids",
                 )
             elif record["provider"] == "codex":
                 if not record["binary"]:
@@ -650,7 +662,48 @@ def _cleanup(crew, path, locks):
         return record
 
 
+def _owned_transcripts(record):
+    """Recover paths only for UUIDs already reserved or observed for this incarnation."""
+    root = plain(record["native_root"])
+    matches = []
+    for identity in record["session_ids"]:
+        if str(uuid.UUID(identity)) != identity:
+            raise CaptainError("Invalid native session UUID.")
+        candidates = (
+            root.glob(f"projects/*/{identity}.jsonl")
+            if record["provider"] == "claude"
+            else root.glob(f"*{identity}.jsonl")
+        )
+        for candidate in candidates:
+            transcript = _transcript(record, str(candidate), identity)
+            if transcript is not None:
+                matches.append((identity, transcript))
+    return matches
+
+
+def _remove_tree(path):
+    """Remove one UUID-owned directory through no-follow parent descriptors."""
+    path = plain(path)
+    if not shutil.rmtree.avoids_symlink_attacks:
+        raise CaptainError("Safe native sidecar removal unavailable.")
+    fd = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        shutil.rmtree(path.name, dir_fd=fd)
+    except FileNotFoundError:
+        if path.exists():
+            raise
+    finally:
+        os.close(fd)
+
+
 def _cleanup_files(record):
+    for transcript in record["transcripts"]:
+        if not any(_transcript(record, transcript, identity) for identity in record["session_ids"]):
+            raise CaptainError("Transcript is not bound to an owned native session.")
     for transcript in record["transcripts"]:
         _unlink(transcript)
     if record["provider"] == "pi":
@@ -659,20 +712,28 @@ def _cleanup_files(record):
             "state": "partial" if remaining else "complete",
             "reason": "unobserved-files" if remaining else "exclusive-sessions-removed",
         }
-    # No native locking contract exists for Claude's shared history or sidecars.
-    recall = Path(record["native_root"]) / "history.jsonl"
+    root = Path(record["native_root"])
+    for identity in record["session_ids"]:
+        if str(uuid.UUID(identity)) != identity:
+            raise CaptainError("Invalid native session UUID.")
+        for directory in ("file-history", "session-env", "tasks"):
+            _remove_tree(root / directory / identity)
+        _unlink(root / "debug" / f"{identity}.txt")
+        for todo in (root / "todos").glob(f"{identity}-agent-*.json"):
+            _unlink(todo)
+        # The transcript may already be gone from an earlier cleanup pass.
+        for sidecar in (root / "projects").glob(f"*/{identity}"):
+            _remove_tree(sidecar)
+    # Even same-length pwrite races a native in-place rewrite. No public lock contract.
+    recall = root / "history.jsonl"
     return {
-        "state": "partial",
-        "reason": "shared-history-or-sidecars-unverified",
-        "conversation_cleanup": "removed" if record["transcripts"] else "unobserved",
+        "state": "complete",
+        "reason": "session-files-removed",
+        "conversation_cleanup": "removed",
+        "deleted_ids": list(record["session_ids"]),
         "remaining_artifacts": {
             "shared_prompt_recall": str(recall) if recall.exists() else None,
-            "session_sidecars": [
-                str(Path(transcript).with_suffix(""))
-                for transcript in record["transcripts"]
-                if Path(transcript).with_suffix("").exists()
-            ],
-            "unverified": ["other native session sidecars and index entries"],
+            "shared_prompt_recall_status": "retained-not-rewritten",
         },
     }
 
