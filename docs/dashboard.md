@@ -119,46 +119,6 @@ Pi transcript usage supplies cumulative tokens and native-reported cost, but not
 
 Protocol Codex cost prices cumulative totals at the current model, so a mid-session model change can skew that estimate. Context limits use a configured override first, then the native limit where supplied; Claude can use cached price data or the bundled fallback.
 
-## Background jobs in a pi captain
-
-A pi captain also shows its unfinished background crew in a list above the
-editor, with no extra pane or process. The background-watch sweep that
-already runs every 5 seconds refreshes it:
-
-```text
- ⚓ Background crew
- ├─ working (1)
- │  └ ⠹ Jack  Find the slow path in the session prune loop
- └─ done (1)
-    └ ✓ Will  Summarise the open review comments on the dashboard
-```
-
-Jobs are grouped by state as a tree, working first, then asked, done, failed,
-cancelled and lost. A job whose watch stopped sits in its own
-`working · watch stopped` group. Each group header carries its count; each row
-shows a mark, the crew name and its task, cut with `…` to fit the terminal
-width. Lines are cut to the terminal width, never wrapped.
-
-| Mark | State | Color |
-|---|---|---|
-| spinner | `working` | accent |
-| `?` | `asked` | warning |
-| `✓` | `done` (finished, not yet delivered to you) | success |
-| `✗` | `failed`, `cancelled` or `lost` | error |
-| `!` | `working · watch stopped` group: the watch stopped on an error | warning |
-
-The spinner only means a job is running with a live watch. It does not show
-progress. Every other mark stays still, and the spinner timer runs only while
-some job is working. Each frame is drawn from memory, so the job files are
-still read only once per sweep. Colors come from the active pi theme.
-
-A job leaves the list once its result is delivered and acknowledged. The list
-and its timer go away when no jobs are left or the session shuts down. It
-shows at most 8 jobs, working first, followed by `└─ +N more`. RPC clients get the same rows as
-plain text, with a static `●` for working jobs and the task cut at 60
-characters. In print and JSON modes, which have no UI, no list is shown and
-watches still run.
-
 ## Pane layout
 
 The frame fits the pane rather than wrapping. Short panes keep the column
