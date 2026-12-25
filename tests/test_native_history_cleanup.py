@@ -92,6 +92,63 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         with self.assertRaises(CaptainError):
             self.prepare()
 
+    def test_brief_hook_history_lock_contention_still_completes_cleanup(self):
+        self.prepare()
+        self.observe()
+        blocked = threading.Event()
+        results = []
+        original_flock = store.fcntl.flock
+
+        def flock(fd, flags):
+            try:
+                return original_flock(fd, flags)
+            except BlockingIOError:
+                blocked.set()
+                raise
+
+        def cleanup():
+            results.append(native_history.cleanup(self.crew))
+
+        with (
+            patch.object(store.fcntl, "flock", side_effect=flock),
+            patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)),
+        ):
+            thread = threading.Thread(target=cleanup, daemon=True)
+            try:
+                with store.lock(native_history._path(self.crew).parent / "history.lock"):
+                    thread.start()
+                    self.assertTrue(blocked.wait(2), "cleanup did not reach the hook lock")
+            finally:
+                thread.join(7)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["state"], "complete")
+
+    def test_contended_history_lock_returns_pending_without_rewriting_manifest(self):
+        self.prepare()
+        before = self.record()
+        with store.lock(native_history._path(self.crew).parent / "history.lock"):
+            self.assertEqual(
+                native_history.cleanup(self.crew),
+                {"state": "pending", "reason": "cleanup already in progress"},
+            )
+        self.assertEqual(self.record(), before)
+
+    def test_usage_freezing_does_not_hold_the_history_lock(self):
+        self.prepare()
+        self.observe()
+
+        def freeze(*args, **kwargs):
+            with store.lock(native_history._path(self.crew).parent / "history.lock", timeout=0):
+                pass
+
+        with (
+            patch.object(usage, "freeze", side_effect=freeze) as frozen,
+            patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)),
+        ):
+            self.assertEqual(native_history.cleanup(self.crew)["state"], "complete")
+        frozen.assert_called_once()
+
     def test_running_owner_cannot_delete(self):
         self.prepare()
         self.observe()
@@ -1284,6 +1341,11 @@ assert.equal(readFileSync(target, 'utf8'), 'kept');
             try:
                 self.assertTrue(entered.wait(3))
                 second.start()
+                second.join(2)
+                self.assertFalse(second.is_alive(), "cleanup must not wait for another retry")
+                self.assertEqual(
+                    results, [{"state": "pending", "reason": "cleanup already in progress"}]
+                )
             finally:
                 release.set()
                 first.join(3)
@@ -1291,7 +1353,7 @@ assert.equal(readFileSync(target, 'utf8'), 'kept');
                     second.join(3)
             self.assertEqual(run.call_count, 1)
         self.assertEqual(len(results), 2)
-        self.assertTrue(all(result["deleted_ids"] == [root] for result in results))
+        self.assertEqual(results[-1]["deleted_ids"], [root])
 
     def test_malformed_guardian_coverage_is_retained_without_deletion(self):
         self.prepare()

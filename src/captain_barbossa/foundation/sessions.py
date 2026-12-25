@@ -1,9 +1,11 @@
 """The session directory lifecycle: open one, create one, name its crew, prune the dead."""
 
+import fcntl
 import json
 import os
 import re
 import shutil
+import stat
 import time
 import uuid
 from collections import namedtuple
@@ -339,7 +341,39 @@ def session_directory(project, session_id, *, create=False):
         if not create:
             raise CaptainError("This session does not exist for the current project.")
         directory = private_dir(state_storage(project) / "sessions") / session_id
-    return private_dir(directory)
+        return private_dir(directory)
+    return directory
+
+
+@contextmanager
+def session_lock(directory):
+    """Lock an existing directory without recreating it after prune's rename."""
+    try:
+        parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError as exc:
+        raise CaptainError("This session has been pruned; start a new session.") from exc
+    try:
+        if os.fstat(parent).st_uid != os.getuid():
+            raise CaptainError(f"Memory directory belongs to another user: {directory}")
+        os.fchmod(parent, 0o700)
+        fd = os.open(
+            "session.lock",
+            os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            0o600,
+            dir_fd=parent,
+        )
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise CaptainError("Session lock must be a regular file.")
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            if not directory.exists() or directory.stat().st_ino != os.fstat(parent).st_ino:
+                raise CaptainError("This session has been pruned; start a new session.")
+            yield
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent)
 
 
 def session(project, pane, session_id=None, create=False, *, allow_dead_workspace=False):
@@ -351,7 +385,12 @@ def session(project, pane, session_id=None, create=False, *, allow_dead_workspac
     if not SESSION_ID.fullmatch(session_id):
         raise CaptainError("Invalid captain session ID.")
     directory = session_directory(project, session_id, create=create)
-    with lock(directory / "session.lock"):
+    dead_workspace = None
+    if allow_dead_workspace and (directory / "session.json").exists():
+        saved_workspace = read_json(directory / "session.json")["workspace"]
+        if workspace_gone(saved_workspace):
+            dead_workspace = saved_workspace
+    with session_lock(directory):
         meta_path = directory / "session.json"
         if meta_path.exists():
             meta = read_json(meta_path)
@@ -360,10 +399,12 @@ def session(project, pane, session_id=None, create=False, *, allow_dead_workspac
             if meta["project"] != str(project) or (
                 pane is not None
                 and meta["workspace"] != pane["workspace_id"]
-                and not (allow_dead_workspace and workspace_gone(meta["workspace"]))
+                and not (allow_dead_workspace and meta["workspace"] == dead_workspace)
             ):
                 raise CaptainError("This session belongs to another project or Herdr workspace.")
         else:
+            if not create:
+                raise CaptainError("This session has been pruned; start a new session.")
             meta = {
                 "id": session_id,
                 "project": str(project),
@@ -374,6 +415,7 @@ def session(project, pane, session_id=None, create=False, *, allow_dead_workspac
             if pane is not None and pane.get("host"):
                 meta["host"] = pane["host"]
             write_json(meta_path, meta)
+        write_json(directory / "active.json", {"opened": time.time_ns()})
         if pane is not None and meta["workspace"] == pane["workspace_id"]:
             backfill_terminal_id(directory, pane)
     try:

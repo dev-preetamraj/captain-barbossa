@@ -18,7 +18,7 @@ from ..foundation.runtime import HERDR_ERRORS, CaptainError, executable
 from ..foundation.sessions import check_session_pane, crew_meta, read_session, session
 from ..foundation.store import lock, private_dir, read_json, state_root, temp_root, write_json
 from ..lifecycle import captain_removal, recovery, retirement
-from ..lifecycle.retention import live_agents, prune_sessions
+from ..lifecycle.retention import live_agents, start_prune
 from ..memory import add_memory
 from ..native import instructions
 from ..native.models import PROVIDERS, resolve_model
@@ -526,17 +526,13 @@ def _launch(args, pane, project, *, lease_fd=None):
     binary = executable(provider)
     moving = False
     if app_host and args.session:
-        current = read_session(project, args.session)
+        current = session(project, None, args.session)
         moving = check_session_pane(current.meta, pane, allow_app_move=True)
         if moving:
             _check_captain_stopped(current.directory, current.meta)
     if not moving:
         current = session(project, pane, args.session, create=args.session is None)
     meta = current.meta
-    try:
-        prune_sessions(project, current=meta["id"])
-    except HERDR_ERRORS:
-        pass  # retention is housekeeping; never block a launch on it
     model = config.text("captain", "model")
     model = resolve_model(provider, model) if model else None
     target = current._replace(meta={**meta, "host": app_host}) if moving else current
@@ -625,6 +621,7 @@ def _launch(args, pane, project, *, lease_fd=None):
         if "checkout" in current.meta:
             os.chdir(checkout_identity.resolve(current.meta))
         worktree_launch.launched(current, generation)
+        start_prune(project, meta["id"])
         os.execvpe(binary, command, env)
     except BaseException as exc:
         app_panel.end_panel(panel, project)

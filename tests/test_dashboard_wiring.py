@@ -205,7 +205,7 @@ class AppDashboardWiringTests(LaunchHarness):
         super().setUp()
         self.enterContext(patch.object(HerdrApp, "rename_tab"))
         self.enterContext(patch.object(HerdrApp, "label_captain"))
-        self.enterContext(patch.object(launch, "prune_sessions"))
+        self.enterContext(patch.object(launch, "start_prune"))
         self.enterContext(patch.object(launch, "close_panes_on_exit"))
         self.app = HerdrApp(app_socket="/saved/herdr-app.sock")
         self.parent = TerminalIdentity("herdr-app", "/saved/core.sock", "ct", "space", "tab", "cp")

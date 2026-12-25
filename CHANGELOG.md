@@ -6,6 +6,16 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.64.4] - 2026-12-25
+
+### Fixed
+
+- Captain startup now runs old-session pruning and native-history retries in a
+  detached one-shot worker rather than waiting for cleanup. Concurrent passes
+  coalesce, resumes mark sessions active before pruning, and repeated dismissal
+  reports in-progress cleanup instead of waiting. A bounded project-state log
+  records cleanup results and errors.
+
 ## [0.64.3] - 2026-12-25
 
 ### Fixed

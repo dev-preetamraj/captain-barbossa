@@ -377,9 +377,21 @@ def cleanup(crew):
     path = _path(crew)
     if not path.exists():
         return {"state": "unsupported", "reason": "no-ownership-manifest"}
-    # Serialize only this incarnation's cleanups, never its hooks or other crew.
-    with store.lock(path.with_suffix(".cleanup.lock")), ExitStack() as locks:
-        locks.enter_context(store.lock(path.parent / "history.lock"))
+    # A background retry must not make dismissal wait while holding crew.lock.
+    with ExitStack() as owner:
+        try:
+            owner.enter_context(store.lock(path.with_suffix(".cleanup.lock"), timeout=0))
+            locks = owner.enter_context(ExitStack())
+            locks.enter_context(store.lock(path.parent / "history.lock", timeout=5))
+        except CaptainError as exc:
+            if isinstance(exc.__cause__, BlockingIOError):
+                return {"state": "pending", "reason": "cleanup already in progress"}
+            raise
+        return _cleanup(crew, path, locks)
+
+
+def _cleanup(crew, path, locks):
+    with locks:
         try:
             record = read_manifest(path)
         except CaptainError as exc:
@@ -397,22 +409,23 @@ def cleanup(crew):
         ):
             return record
         # Only the native process writes history; an escaped descendant does not block it.
-        verdict = lifetime.check(
-            crew.session,
-            record["incarnation_id"],
-            crew_id=record["crew_id"],
-            incarnation_id=record["incarnation_id"],
-            root=record["execution_root"],
-            worktree=record["worktree_id"] or None,
-            closure=False,
-            scope="native",
-        )
-        if not verdict.ok:
-            record.update(state="pending", reason=verdict.reason)
-            _save_cleanup(path, record)
-            return record
+        with _outside_history(locks, path):
+            verdict = lifetime.check(
+                crew.session,
+                record["incarnation_id"],
+                crew_id=record["crew_id"],
+                incarnation_id=record["incarnation_id"],
+                root=record["execution_root"],
+                worktree=record["worktree_id"] or None,
+                closure=False,
+                scope="native",
+            )
         try:
-            _validate(record)
+            record = _reload_cleanup(path, record)
+            if not verdict.ok:
+                record.update(state="pending", reason=verdict.reason)
+                _save_cleanup(path, record)
+                return record
             if verdict.reason == "never-launched" and not record["observed"]:
                 record.update(
                     state="complete", reason="native-never-launched", codex_cleanup_version=1
@@ -453,7 +466,10 @@ def cleanup(crew):
                     return record
                 record["history_policy"] = policy
             if record["provider"] == "pi":
-                for event in usage.journal(path.with_suffix(".pi.jsonl")):
+                with _outside_history(locks, path):
+                    events = list(usage.journal(path.with_suffix(".pi.jsonl")))
+                record = _reload_cleanup(path, record)
+                for event in events:
                     _observe(record, event)
             if record["provider"] == "codex" and not no_history:
                 started, events, launch, rollouts, skipped = None, [], {}, {}, 1
@@ -519,14 +535,18 @@ def cleanup(crew):
             for transcript in counted:
                 plain(transcript)
             plain(Path(record["events"]).with_suffix(".usage.json"))
-            saved_usage = usage.freeze(
-                record["events"],
-                record["incarnation_id"],
-                provider=record["provider"],
-                transcripts=counted,
-                native_root=record["native_root"],
-            )
+            _save_cleanup(path, record)
+            with _outside_history(locks, path):
+                saved_usage = usage.freeze(
+                    record["events"],
+                    record["incarnation_id"],
+                    provider=record["provider"],
+                    transcripts=counted,
+                    native_root=record["native_root"],
+                )
+            record = _reload_cleanup(path, record)
             record["accounting"] = "saved" if saved_usage is not None else "unknown"
+            _save_cleanup(path, record)
             if record["ambiguous"]:
                 record.update(state="partial", reason="ambiguous-native-identity")
             elif no_history:
@@ -539,12 +559,14 @@ def cleanup(crew):
             elif grok_command:
                 session_id = record["session_ids"][0]
                 if session_id not in record["deleted_ids"]:
-                    result = processes.capture(
-                        record["execution_root"],
-                        grok_command,
-                        timeout=30,
-                        env={**os.environ, **record["grok_environment"]},
-                    )
+                    with _outside_history(locks, path):
+                        result = processes.capture(
+                            record["execution_root"],
+                            grok_command,
+                            timeout=30,
+                            env={**os.environ, **record["grok_environment"]},
+                        )
+                    record = _reload_cleanup(path, record)
                     if result.returncode:
                         record.update(state="pending", reason="native-delete-result-unconfirmed")
                         store.write_json(path, record)
@@ -611,30 +633,10 @@ def cleanup(crew):
                     state="complete", reason="native-delete-succeeded", codex_cleanup_version=1
                 )
             elif record["provider"] in {"claude", "pi"}:
-                for transcript in record["transcripts"]:
-                    _unlink(transcript)
-                # No native locking contract exists for Claude's shared history or sidecars.
-                record.update(state="partial", reason="shared-history-or-sidecars-unverified")
-                if record["provider"] == "claude":
-                    record["conversation_cleanup"] = (
-                        "removed" if record["transcripts"] else "unobserved"
-                    )
-                    recall = Path(record["native_root"]) / "history.jsonl"
-                    record["remaining_artifacts"] = {
-                        "shared_prompt_recall": str(recall) if recall.exists() else None,
-                        "session_sidecars": [
-                            str(Path(transcript).with_suffix(""))
-                            for transcript in record["transcripts"]
-                            if Path(transcript).with_suffix("").exists()
-                        ],
-                        "unverified": ["other native session sidecars and index entries"],
-                    }
-                if record["provider"] == "pi":
-                    remaining = list(plain(record["native_root"]).iterdir())
-                    record.update(
-                        state="partial" if remaining else "complete",
-                        reason="unobserved-files" if remaining else "exclusive-sessions-removed",
-                    )
+                with _outside_history(locks, path):
+                    outcome = _cleanup_files(record)
+                record = _reload_cleanup(path, record)
+                record.update(outcome)
             else:
                 record.update(
                     state="unsupported", reason="native-root-and-fork-coverage-unverified"
@@ -646,6 +648,33 @@ def cleanup(crew):
                 record.update(state="partial", reason=str(exc))
         _save_cleanup(path, record)
         return record
+
+
+def _cleanup_files(record):
+    for transcript in record["transcripts"]:
+        _unlink(transcript)
+    if record["provider"] == "pi":
+        remaining = list(plain(record["native_root"]).iterdir())
+        return {
+            "state": "partial" if remaining else "complete",
+            "reason": "unobserved-files" if remaining else "exclusive-sessions-removed",
+        }
+    # No native locking contract exists for Claude's shared history or sidecars.
+    recall = Path(record["native_root"]) / "history.jsonl"
+    return {
+        "state": "partial",
+        "reason": "shared-history-or-sidecars-unverified",
+        "conversation_cleanup": "removed" if record["transcripts"] else "unobserved",
+        "remaining_artifacts": {
+            "shared_prompt_recall": str(recall) if recall.exists() else None,
+            "session_sidecars": [
+                str(Path(transcript).with_suffix(""))
+                for transcript in record["transcripts"]
+                if Path(transcript).with_suffix("").exists()
+            ],
+            "unverified": ["other native session sidecars and index entries"],
+        },
+    }
 
 
 def pending(session_directory):
