@@ -6,6 +6,13 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.64.5] - 2026-12-25
+
+### Fixed
+
+- Publishes the 0.64.4 startup fix. 0.64.4 was tagged but never reached PyPI because
+  its release tests failed.
+
 ## [0.64.4] - 2026-12-25
 
 ### Fixed
