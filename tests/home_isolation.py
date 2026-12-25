@@ -10,6 +10,8 @@ The caller's environment would otherwise decide what the tests see:
   CAPTAIN_MEMORY_ROOT is then overruled and writes into the real memory root, leaving a
   project directory behind on every run.
 - a Herdr app terminal exports host identity and routing that can override test fixtures.
+- retention.start_prune launches a real detached cleanup worker at captain launch; its
+  Popen is replaced with a mock for the whole suite.
 
 Importing this module once isolates every test in the process: imports all happen before
 any test runs, and nothing reads these variables at import time. Dropping the two
@@ -28,9 +30,10 @@ import os
 import shutil
 import subprocess
 import tempfile
+import types
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = tempfile.mkdtemp(prefix="captain-tests-")
 HOME = os.path.join(ROOT, "home")
@@ -60,6 +63,18 @@ for name in INHERITED:
 # USERPROFILE is what Path.home() reads on Windows, HOME everywhere else.
 os.environ.update(HOME=HOME, USERPROFILE=HOME, CAPTAIN_MEMORY_ROOT=MEMORY_ROOT)
 atexit.register(shutil.rmtree, ROOT, ignore_errors=True)
+
+
+def block_prune_worker():
+    # A launching test would start a real detached worker that races temp teardown.
+    from captain_barbossa.lifecycle import retention
+
+    retention.subprocess = types.SimpleNamespace(
+        Popen=Mock(name="prune worker"), DEVNULL=subprocess.DEVNULL
+    )
+
+
+block_prune_worker()
 
 
 def pane_transport(case):
