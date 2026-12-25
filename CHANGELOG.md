@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.64.3] - 2026-12-25
+
 ### Fixed
 
 - Codex crew history cleanup recovers verified identities when hooks were missed,
