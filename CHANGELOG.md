@@ -25,6 +25,11 @@ All notable changes to Captain Barbossa. The format follows
 - Grok native deletion settles its recorded local session after verified shutdown,
   including nonzero exits, instead of remaining permanently partial after success.
 
+### Removed
+
+- The pi captain no longer lists background crew above the editor; the side panel
+  and `captain status` show them.
+
 ## [0.64.5] - 2026-12-25
 
 ### Fixed
