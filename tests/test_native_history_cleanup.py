@@ -673,7 +673,27 @@ assert.equal(readFileSync(target, 'utf8'), 'kept');
         }
         return text
 
-    def rollout(self, identity, *, developer=None, parent=None, archived=False, **metadata):
+    def codex_message(self, role, *parts):
+        return {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": role,
+                "content": [{"type": "input_text", "text": text} for text in parts],
+            },
+        }
+
+    def rollout(
+        self,
+        identity,
+        *,
+        developer=None,
+        parent=None,
+        archived=False,
+        legacy=False,
+        tools_bytes=0,
+        **metadata,
+    ):
         directory = self.home / ".codex" / ("archived_sessions" if archived else "sessions")
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"rollout-{identity}.jsonl"
@@ -683,22 +703,39 @@ assert.equal(readFileSync(target, 'utf8'), 'kept');
             "cwd": str(self.root),
             "source": {"subagent": {"other": "guardian"}} if parent else "cli",
             "thread_source": "guardian_review" if parent else "user",
+            "base_instructions": {"text": "x" * (24 * 1024)},
             **metadata,
         }
         if parent:
             meta["parent_thread_id"] = parent
         rows = [{"type": "session_meta", "payload": meta}]
-        if developer is not None:
-            rows.append(
-                {
-                    "type": "response_item",
-                    "payload": {
-                        "type": "message",
-                        "role": "developer",
-                        "content": [{"type": "input_text", "text": developer}],
+        if not legacy:
+            rows.extend(
+                [
+                    {"type": "event_msg", "payload": {"type": "task_started"}},
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "additional_tools",
+                            "role": "developer",
+                            "tools": [{"description": "x" * tools_bytes}],
+                        },
                     },
-                }
+                    self.codex_message("developer", "You are Codex, an agent based on GPT-6"),
+                ]
             )
+        if developer is not None:
+            parts = [developer] if isinstance(developer, str) else developer
+            if not legacy:
+                parts = [
+                    *parts,
+                    "<skills_instructions>Skills</skills_instructions>",
+                    "<permissions instructions>Permissions</permissions instructions>",
+                ]
+            rows.append(self.codex_message("developer", *parts))
+        if not legacy:
+            rows.append(self.codex_message("developer", "Other startup instructions"))
+        rows.append(self.codex_message("user", "Assignment"))
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
         return path
 
@@ -763,26 +800,71 @@ assert.equal(readFileSync(target, 'utf8'), 'kept');
             result = native_history.cleanup(self.crew)
         self.assertEqual(result["deleted_ids"], [identity])
 
-    def test_marker_in_user_echo_or_late_developer_message_never_proves_ownership(self):
+    def test_old_layout_with_crew_instructions_first_still_recovers(self):
+        text = self.codex_launch(marker=False)
+        identity = str(uuid.uuid4())
+        self.rollout(identity, developer=text, legacy=True)
+        self.notify(identity)
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(native_history.cleanup(self.crew)["deleted_ids"], [identity])
+
+    def test_crew_instructions_in_a_later_content_part_recovers(self):
         text = self.codex_launch()
-        path = self.rollout(str(uuid.uuid4()))
-        with path.open("a") as file:
-            for role in ("user", "developer"):
-                file.write(
-                    json.dumps(
-                        {
-                            "type": "response_item",
-                            "payload": {
-                                "role": role,
-                                "content": [{"type": "input_text", "text": text}],
-                            },
-                        }
-                    )
-                    + "\n"
-                )
+        identity = str(uuid.uuid4())
+        self.rollout(identity, developer=["Other instructions", text])
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(native_history.cleanup(self.crew)["deleted_ids"], [identity])
+
+    def test_current_layout_with_large_prefix_recovers_inside_bounded_read(self):
+        text = self.codex_launch()
+        identity = str(uuid.uuid4())
+        path = self.rollout(identity, developer=text, tools_bytes=300 * 1024)
+        data = path.read_bytes()
+        self.assertGreater(len(data.splitlines()[0]), 19 * 1024)
+        self.assertLess(len(data.splitlines()[0]), 29 * 1024)
+        self.assertGreater(data.index(text.splitlines()[0].encode()), 256 * 1024)
+        self.assertLess(len(data), codex_history.PREFIX_BYTES)
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(native_history.cleanup(self.crew)["deleted_ids"], [identity])
+
+    def test_crew_instructions_beyond_prefix_limit_never_prove_ownership(self):
+        text = self.codex_launch()
+        self.rollout(str(uuid.uuid4()), developer=text, tools_bytes=codex_history.PREFIX_BYTES)
         with patch.object(processes, "capture") as run:
             self.assertEqual(native_history.cleanup(self.crew)["state"], "pending")
             run.assert_not_called()
+
+    def test_marker_in_user_or_after_conversation_start_never_proves_ownership(self):
+        text = self.codex_launch()
+        cases = {
+            "user": [self.codex_message("user", text)],
+            "after_user": [
+                self.codex_message("user", "Task"),
+                self.codex_message("developer", text),
+            ],
+            "after_assistant": [
+                self.codex_message("assistant", "Reply"),
+                self.codex_message("developer", text),
+            ],
+        }
+        for name, rows in cases.items():
+            with self.subTest(name=name):
+                path = self.rollout(str(uuid.uuid4()))
+                # Replace only the fixture's final user row to test each boundary independently.
+                prefix = path.read_text().rsplit("\n", 2)[0] + "\n"
+                path.write_text(prefix + "".join(json.dumps(row) + "\n" for row in rows))
+                with patch.object(processes, "capture") as run:
+                    self.assertEqual(native_history.cleanup(self.crew)["state"], "pending")
+                    run.assert_not_called()
+
+    def test_marker_mid_part_or_split_across_parts_never_proves_ownership(self):
+        text = self.codex_launch()
+        for parts in (["Quoted instructions: " + text], text.splitlines(keepends=True)):
+            with self.subTest(parts=parts):
+                self.rollout(str(uuid.uuid4()), developer=parts)
+                with patch.object(processes, "capture") as run:
+                    self.assertEqual(native_history.cleanup(self.crew)["state"], "pending")
+                    run.assert_not_called()
 
     def test_fork_or_resume_launch_and_multiple_marker_matches_are_not_owned(self):
         text = self.codex_launch()

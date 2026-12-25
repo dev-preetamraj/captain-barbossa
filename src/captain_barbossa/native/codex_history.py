@@ -16,7 +16,7 @@ from ..transport import protocol_state
 from . import usage
 from .history_manifest import plain
 
-PREFIX_BYTES = 256 * 1024
+PREFIX_BYTES = 1024 * 1024
 
 
 def marker(incarnation):
@@ -156,7 +156,7 @@ def inventory(record):
             ):
                 skipped += 1
                 continue
-            developer = None
+            developer_parts = []
             for line in lines[1:]:
                 if not line.endswith(b"\n"):
                     break
@@ -167,20 +167,23 @@ def inventory(record):
                 if not isinstance(item, dict):
                     break
                 payload = item.get("payload")
-                if item.get("type") == "response_item" and isinstance(payload, dict):
-                    if payload.get("role") == "developer":
-                        content = payload.get("content")
-                        if isinstance(content, list):
-                            developer = "\n".join(
-                                part.get("text", "")
-                                for part in content
-                                if isinstance(part, dict) and isinstance(part.get("text", ""), str)
-                            )
-                        break
+                if (
+                    item.get("type") == "response_item"
+                    and isinstance(payload, dict)
+                    and payload.get("type") == "message"
+                ):
                     # A marker echoed later in a conversation cannot prove creation.
                     if payload.get("role") in ("user", "assistant"):
                         break
-            value = {"meta": meta, "developer": developer, "path": str(root / relative)}
+                    if payload.get("role") == "developer":
+                        content = payload.get("content")
+                        if isinstance(content, list):
+                            developer_parts.extend(
+                                part["text"]
+                                for part in content
+                                if isinstance(part, dict) and isinstance(part.get("text"), str)
+                            )
+            value = {"meta": meta, "developer_parts": developer_parts, "path": str(root / relative)}
             if identity in found or identity in rejected:
                 found.pop(identity, None)
                 rejected.add(identity)
@@ -228,7 +231,7 @@ def recover(record, launch, events, rollouts):
     }
     candidates = set()
     for identity, rollout in rollouts.items():
-        meta, developer = rollout["meta"], rollout["developer"]
+        meta = rollout["meta"]
         if (
             meta.get("source") != "cli"
             or meta.get("parent_thread_id")
@@ -236,8 +239,7 @@ def recover(record, launch, events, rollouts):
             or meta.get("session_id", identity) != identity
             or meta.get("cwd") != record["execution_root"]
             or not expected
-            or not developer
-            or not developer.startswith(expected)
+            or not any(part.startswith(expected) for part in rollout["developer_parts"])
         ):
             continue
         bound = identity in notified or identity in notified_parents
