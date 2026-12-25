@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.64.6] - 2026-12-25
+
 ### Fixed
 
 - Detached native-history retries now run at every session age, including stopped
