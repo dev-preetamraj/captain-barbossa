@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.64.4] - 2026-12-25
+
 ### Fixed
 
 - Captain startup now runs old-session pruning and native-history retries in a
