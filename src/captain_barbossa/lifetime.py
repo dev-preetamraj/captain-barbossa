@@ -400,6 +400,10 @@ def cwd_holders(root):
     return sorted(holders)
 
 
+class _BootTime(ctypes.Structure):
+    _fields_ = [("sec", ctypes.c_long), ("usec", ctypes.c_int32)]
+
+
 class _BsdInfo(ctypes.Structure):
     _fields_ = [
         *((name, ctypes.c_uint32) for name in ("flags", "status", "xstatus", "pid", "ppid")),
@@ -985,27 +989,32 @@ def _shutdown_verdict(record, scope):
     return Verdict(True, "managed-group-stopped")
 
 
+def _boot_time():
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        value = _BootTime()
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        if (
+            libc.sysctlbyname(
+                b"kern.boottime", ctypes.byref(value), ctypes.byref(size), None, ctypes.c_size_t(0)
+            )
+            != 0
+        ):
+            raise OSError(ctypes.get_errno(), "sysctlbyname(kern.boottime) failed")
+        return value.sec
+    if sys.platform.startswith("linux"):
+        match = re.search(r"^btime (\d+)$", Path("/proc/stat").read_text(), re.M)
+        return int(match[1]) if match else 0
+    return 0
+
+
 def _owner_predates_boot(path):
     """Both the owner file and its last launch-state write must predate this boot."""
     try:
-        if sys.platform == "darwin":
-            result = subprocess.run(
-                ["/usr/sbin/sysctl", "-n", "kern.boottime"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=True,
-            )
-            match = re.search(r"\bsec = (\d+),", result.stdout)
-            boot = int(match[1]) if match else 0
-        elif sys.platform.startswith("linux"):
-            match = re.search(r"^btime (\d+)$", Path("/proc/stat").read_text(), re.M)
-            boot = int(match[1]) if match else 0
-        else:
-            return False
+        boot = _boot_time()
         infos = [item.stat() for item in (path, path.with_suffix(".json"))]
         return all(0 < stamp < boot for info in infos for stamp in (info.st_mtime, info.st_ctime))
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, AttributeError):
         return False
 
 

@@ -160,10 +160,7 @@ class InteractiveLifetimeTests(SessionCase):
         ref = self.prepare()
         path = lifetime._path(self.session, ref, ".owner")
         with (
-            patch.object(lifetime.sys, "platform", "darwin"),
-            patch.object(
-                lifetime.subprocess, "run", return_value=Mock(stdout="{ sec = 100, usec = 0 }")
-            ),
+            patch.object(lifetime, "_boot_time", return_value=100),
             patch.object(
                 type(path),
                 "stat",
@@ -174,6 +171,14 @@ class InteractiveLifetimeTests(SessionCase):
             ),
         ):
             self.assertFalse(lifetime._owner_predates_boot(path))
+
+    @unittest.skipUnless(sys.platform == "darwin" or sys.platform.startswith("linux"), "boot time")
+    def test_boot_time_is_read_without_a_subprocess_or_sleep(self):
+        with (
+            patch.object(lifetime.subprocess, "run", side_effect=AssertionError),
+            patch.object(lifetime.time, "sleep", side_effect=AssertionError),
+        ):
+            self.assertTrue(0 < lifetime._boot_time() < time.time())
 
     def test_app_close_requires_writer_receipt_and_preserves_uncertain_endpoint(self):
         terminal = TerminalIdentity("herdr-app", "/core.sock", "t2", "workspace", "tab", "pane")
