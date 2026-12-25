@@ -12,6 +12,7 @@ from ..foundation.runtime import HERDR_ERRORS, CaptainError, herdr
 from ..foundation.sessions import Session, crew_prefix, newest_mtime, session_directories
 from ..foundation.store import lock, read_json
 from ..native import native_history
+from . import retirement
 
 PRUNE_DAYS = 7
 
@@ -156,10 +157,13 @@ def _prune_sessions(project, days, current):
             continue
         with lock(directory / "session.lock"):
             activity = newest_mtime(directory)
-            if activity >= cutoff or unresolved(directory):
+            if activity >= cutoff:
                 continue
             try:
                 meta = read_json(directory / "session.json")
+                retirement.retry_history(Session(directory, meta))
+                if unresolved(directory):
+                    continue
                 if meta.get("host"):
                     if not _app_absent(directory, meta):
                         continue

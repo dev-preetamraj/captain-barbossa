@@ -8,13 +8,15 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 import uuid
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from .. import lifetime
 from ..foundation import processes, store
 from ..foundation.runtime import CaptainError
-from . import pi_history, usage
+from . import codex_history, pi_history, usage
 from .history_manifest import plain, read_manifest
 from .instructions import hook_command
 
@@ -161,6 +163,8 @@ def prepare(crew, *, incarnation, project, background=False):
             "events": str(path.parent.parent / "events" / f"{crew.crew_id}-{incarnation}.jsonl"),
             "binary": shutil.which(provider),
         }
+        if provider == "codex" and not background:
+            record["launch_marker"] = codex_history.marker(incarnation)
         if provider == "grok":
             record["grok_context"] = _grok_context()
             record["grok_environment"] = env
@@ -324,21 +328,73 @@ def _grok_delete_argv(record, launch):
     return command + record["session_ids"]
 
 
+@contextmanager
+def _outside_history(locks, path):
+    locks.close()
+    try:
+        yield
+    finally:
+        locks.enter_context(store.lock(path.parent / "history.lock"))
+
+
+def _reload_cleanup(path, previous):
+    record = read_manifest(path)
+    if any(
+        record[key] != previous[key]
+        for key in (
+            "crew_id",
+            "incarnation_id",
+            "provider",
+            "native_root",
+            "native_alias",
+            "execution_root",
+            "worktree_id",
+            "binary",
+        )
+    ):
+        raise CaptainError("Native history binding changed during cleanup.")
+    _validate(record)
+    return record
+
+
+def _save_cleanup(path, record):
+    previous = read_manifest(path)
+    if record["provider"] == "codex" and record["state"] != "complete":
+        record["guardian_coverage"] = {"state": "incomplete", "reason": record["reason"]}
+    if previous["state"] == "complete" and record["state"] != "complete":
+        record["guardian_coverage"] = {"state": "incomplete", "reason": record["reason"]}
+        record.update(state="complete", reason=previous["reason"])
+    store.write_json(path, record)
+
+
 def cleanup(crew):
     """Freeze accounting before deletion; retain incomplete manifests for retry/pruning."""
 
+    if crew.crew_id.lower() == "captain":
+        return {"state": "unsupported", "reason": "captain-history-protected"}
     if not crew.record.get("incarnation_id"):
         return {"state": "unsupported", "reason": "no-ownership-manifest"}
     path = _path(crew)
     if not path.exists():
         return {"state": "unsupported", "reason": "no-ownership-manifest"}
-    with store.lock(path.parent / "history.lock"):
+    # Serialize only this incarnation's cleanups, never its hooks or other crew.
+    with store.lock(path.with_suffix(".cleanup.lock")), ExitStack() as locks:
+        locks.enter_context(store.lock(path.parent / "history.lock"))
         try:
             record = read_manifest(path)
         except CaptainError as exc:
             # Retain the unreadable manifest untouched; it keeps pruning conservative.
             return {"state": "partial", "reason": str(exc)}
-        if record["state"] == "complete":
+        if (record["crew_id"], record["incarnation_id"]) != (
+            crew.crew_id,
+            crew.record["incarnation_id"],
+        ):
+            return {"state": "partial", "reason": "manifest-identity-mismatch"}
+        if record["state"] == "complete" and (
+            record["provider"] != "codex"
+            or record.get("guardian_coverage", {}).get("state") == "done"
+            or record.get("reason") in {"native-no-history", "native-never-launched"}
+        ):
             return record
         # Only the native process writes history; an escaped descendant does not block it.
         verdict = lifetime.check(
@@ -353,11 +409,18 @@ def cleanup(crew):
         )
         if not verdict.ok:
             record.update(state="pending", reason=verdict.reason)
-            store.write_json(path, record)
+            _save_cleanup(path, record)
             return record
         try:
             _validate(record)
+            if verdict.reason == "never-launched" and not record["observed"]:
+                record.update(
+                    state="complete", reason="native-never-launched", codex_cleanup_version=1
+                )
+                store.write_json(path, record)
+                return record
             no_history = False
+            coverage_error = None
             grok_command = None
             if record["provider"] == "grok":
                 launch = lifetime.read(crew.session, record["incarnation_id"])
@@ -386,15 +449,71 @@ def cleanup(crew):
                 )
                 if not no_history:
                     record.update(state="pending", reason="no-history-launch-policy-unverified")
-                    store.write_json(path, record)
+                    _save_cleanup(path, record)
                     return record
                 record["history_policy"] = policy
             if record["provider"] == "pi":
                 for event in usage.journal(path.with_suffix(".pi.jsonl")):
                     _observe(record, event)
+            if record["provider"] == "codex" and not no_history:
+                started, events, launch, rollouts, skipped = None, [], {}, {}, 1
+                evidence_error = None
+                with _outside_history(locks, path):
+                    try:
+                        events = codex_history.crew_events(record)
+                        started = codex_history.protocol_start(crew.session, record)
+                        launch = lifetime.read(crew.session, record["incarnation_id"])
+                    except (
+                        CaptainError,
+                        OSError,
+                        ValueError,
+                        TypeError,
+                        AttributeError,
+                        subprocess.SubprocessError,
+                    ) as exc:
+                        evidence_error = str(exc)
+                    try:
+                        rollouts, skipped = codex_history.inventory(record)
+                        if skipped:
+                            coverage_error = f"{skipped} unusable rollout(s) skipped"
+                    except (
+                        CaptainError,
+                        OSError,
+                        ValueError,
+                        TypeError,
+                        AttributeError,
+                        subprocess.SubprocessError,
+                    ) as exc:
+                        coverage_error = str(exc)
+                record = _reload_cleanup(path, record)
+                for event in events:
+                    _observe(record, event)
+                if started is not None:
+                    _observe(record, started)
+                # Failed evidence or incomplete scans cannot establish a new root.
+                codex_history.recover(
+                    record,
+                    launch if not evidence_error and (record["observed"] or not skipped) else {},
+                    events,
+                    rollouts,
+                )
+                guardians = []
+                for identity in record.get("guardian_parents", {}):
+                    if identity in rollouts:
+                        guardians.append(identity)
+                    elif not skipped and identity not in record["deleted_ids"]:
+                        record["deleted_ids"].append(identity)
+                coverage_error = coverage_error or evidence_error
+                # Persist parent proof before releasing the lock for native deletion.
+                _save_cleanup(path, record)
             if not record["observed"] and not no_history and not grok_command:
-                record.update(state="pending", reason="native-identity-unobserved")
-                store.write_json(path, record)
+                record.update(
+                    state="pending",
+                    reason=f"codex-history-evidence-pending: {coverage_error}"
+                    if coverage_error
+                    else "native-identity-unobserved",
+                )
+                _save_cleanup(path, record)
                 return record
             counted = record["transcripts"] + record.get("usage_transcripts", [])
             for transcript in counted:
@@ -445,20 +564,52 @@ def cleanup(crew):
             elif record["provider"] == "codex":
                 if not record["binary"]:
                     raise CaptainError("Native Codex executable unavailable.")
-                for session_id in record["session_ids"]:
+                _save_cleanup(path, record)
+                deadline = time.monotonic() + 30
+                for session_id in [*guardians, *record["session_ids"]]:
+                    record = _reload_cleanup(path, record)
+                    if record["ambiguous"]:
+                        raise CaptainError("ambiguous-native-identity")
                     if session_id in record["deleted_ids"]:
                         continue
-                    result = processes.capture(
-                        None,
-                        [record["binary"], "delete", session_id, "--force"],
-                        timeout=30,
-                        env={**os.environ, "CODEX_HOME": record["native_root"]},
-                    )
-                    if result.returncode:
-                        raise CaptainError("Native Codex deletion failed; retry required.")
-                    record["deleted_ids"].append(session_id)
-                    store.write_json(path, record)
-                record.update(state="complete", reason="native-delete-succeeded")
+                    guardian = session_id in guardians
+                    remaining = deadline - time.monotonic() if guardian else 30
+                    if remaining <= 0:
+                        coverage_error = coverage_error or "guardian-delete-budget-exhausted"
+                        continue
+                    _save_cleanup(path, record)
+                    error = None
+                    with _outside_history(locks, path):
+                        try:
+                            result = processes.capture(
+                                None,
+                                [record["binary"], "delete", session_id, "--force"],
+                                timeout=remaining,
+                                env={**os.environ, "CODEX_HOME": record["native_root"]},
+                            )
+                            if result.returncode:
+                                error = CaptainError(
+                                    "Native Codex deletion failed; retry required."
+                                )
+                        except (CaptainError, OSError, subprocess.SubprocessError) as exc:
+                            error = exc
+                    record = _reload_cleanup(path, record)
+                    if error:
+                        if not guardian:
+                            raise error
+                        coverage_error = coverage_error or str(error)
+                    else:
+                        record["deleted_ids"].append(session_id)
+                    _save_cleanup(path, record)
+                if record["ambiguous"]:
+                    raise CaptainError("ambiguous-native-identity")
+                record["guardian_coverage"] = {
+                    "state": "incomplete" if coverage_error else "done",
+                    "reason": coverage_error or "verified-guardians-removed",
+                }
+                record.update(
+                    state="complete", reason="native-delete-succeeded", codex_cleanup_version=1
+                )
             elif record["provider"] in {"claude", "pi"}:
                 for transcript in record["transcripts"]:
                     _unlink(transcript)
@@ -493,7 +644,7 @@ def cleanup(crew):
                 record.update(state="pending", reason="native-delete-timeout-unconfirmed")
             else:
                 record.update(state="partial", reason=str(exc))
-        store.write_json(path, record)
+        _save_cleanup(path, record)
         return record
 
 

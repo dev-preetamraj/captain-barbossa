@@ -9,11 +9,13 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from captain_barbossa import cli, memory
+from captain_barbossa import cli, lifetime, memory
 from captain_barbossa.commands import launch
+from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import runtime, sessions, store
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.lifecycle import retention
+from captain_barbossa.native import native_history
 from tests.home_isolation import HERDR, SessionCase
 
 SERVER = {"name": "cb-abc"}
@@ -79,6 +81,32 @@ class PruneTests(SessionCase):
             [(row["source"], row["relation"], row["target"]) for row in memory.rows(project_graph)],
             [("project", "test command", "python -m unittest")],
         )
+
+    def test_prune_retries_dismissed_never_launched_history_before_unresolved_check(self):
+        directory = self.make_session("a" * 32, 30)
+        current = sessions.Session(directory, store.read_json(directory / "session.json"))
+        record = {
+            "id": "jack",
+            "provider": "codex",
+            "incarnation_id": "b" * 32,
+            "status": "dismissed",
+        }
+        current.meta["crew"]["jack"] = record
+        store.write_json(directory / "session.json", current.meta)
+        crew = Crew("jack", record, current)
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex")}):
+            native_history.prepare(crew, incarnation="b" * 32, project=self.project)
+        lifetime.prepare(current, record, ["codex"], {}, self.project)
+        self.assertTrue(retention.unresolved(directory))
+        stamp = time.time() - 30 * 86400
+        for path in (*directory.rglob("*"), directory):
+            os.utime(path, (stamp, stamp))
+        with (
+            patched_herdr(return_value=agent_list()),
+            patch.object(native_history.processes, "capture") as run,
+        ):
+            self.assertEqual(retention.prune_sessions(self.project), [directory])
+            run.assert_not_called()
 
     def test_prune_queries_herdr_once_for_multiple_stale_sessions(self):
         stale = [self.make_session(letter * 32, 30) for letter in ("a", "b")]

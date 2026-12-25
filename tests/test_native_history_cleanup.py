@@ -1,8 +1,10 @@
 import json
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import unittest
 import uuid
 from pathlib import Path
@@ -16,12 +18,15 @@ from captain_barbossa import lifetime
 from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import processes, sessions, store
 from captain_barbossa.foundation.runtime import CaptainError
-from captain_barbossa.native import native_history, pi_history, usage
+from captain_barbossa.lifecycle import retirement
+from captain_barbossa.native import codex_history, native_history, pi_history, usage
 from captain_barbossa.native.instructions import hook_command
+from captain_barbossa.transport import protocol_state
 
 
 class NativeHistoryCleanupTests(unittest.TestCase):
     def setUp(self):
+        self.zstd = shutil.which("zstd")
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
@@ -651,6 +656,672 @@ assert.equal(readFileSync(target, 'utf8'), 'kept');
             )
         except FileNotFoundError:
             self.skipTest("Node is unavailable for the isolated pi extension fixture")
+
+    def codex_launch(self, *, marker=True):
+        self.prepare()
+        text = "You are crew member Jack in a Captain Barbossa session inside Herdr.\n"
+        text += f"Session: {self.session.directory.name}\n"
+        if marker:
+            text += codex_history.marker(self.incarnation) + "\n"
+        self.lifetime_read.return_value = {
+            "argv": ["/mock/native", "-c", "developer_instructions=" + json.dumps(text)],
+            "crew_id": "jack",
+            "incarnation_id": self.incarnation,
+            "root": str(self.root),
+            "worktree_id": None,
+            "revoked": True,
+        }
+        return text
+
+    def rollout(self, identity, *, developer=None, parent=None, archived=False, **metadata):
+        directory = self.home / ".codex" / ("archived_sessions" if archived else "sessions")
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"rollout-{identity}.jsonl"
+        meta = {
+            "id": identity,
+            "session_id": parent or identity,
+            "cwd": str(self.root),
+            "source": {"subagent": {"other": "guardian"}} if parent else "cli",
+            "thread_source": "guardian_review" if parent else "user",
+            **metadata,
+        }
+        if parent:
+            meta["parent_thread_id"] = parent
+        rows = [{"type": "session_meta", "payload": meta}]
+        if developer is not None:
+            rows.append(
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "message",
+                        "role": "developer",
+                        "content": [{"type": "input_text", "text": developer}],
+                    },
+                }
+            )
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return path
+
+    def notify(self, *identities, incarnation=None):
+        self.crew.events.parent.mkdir(parents=True, exist_ok=True)
+        self.crew.events.write_text(
+            "".join(
+                json.dumps(
+                    {
+                        "type": "agent-turn-complete",
+                        "thread-id": identity,
+                        "incarnation_id": incarnation or self.incarnation,
+                    }
+                )
+                + "\n"
+                for identity in identities
+            )
+        )
+
+    def test_legacy_notify_recovers_only_matching_initial_crew_instructions(self):
+        text = self.codex_launch(marker=False)
+        root, captain = str(uuid.uuid4()), str(uuid.uuid4())
+        self.rollout(root, developer=text)
+        captain_path = self.rollout(captain, developer="You are the captain.")
+        self.notify(root, captain)
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)) as run:
+            result = native_history.cleanup(self.crew)
+        self.assertEqual(result["state"], "complete")
+        self.assertEqual(result["deleted_ids"], [root])
+        self.assertEqual(run.call_args.args[1], ["/mock/native", "delete", root, "--force"])
+        self.assertTrue(captain_path.exists())
+
+    def test_auxiliary_notify_requires_recorded_parent_and_never_owns_notify_id(self):
+        text = self.codex_launch(marker=False)
+        root, title = str(uuid.uuid4()), str(uuid.uuid4())
+        self.rollout(root, developer=text)
+        self.rollout(
+            title, parent=root, source={"subagent": {"other": "title"}}, thread_source="title"
+        )
+        self.notify(title)
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)):
+            result = native_history.cleanup(self.crew)
+        self.assertEqual(result["deleted_ids"], [root])
+        self.assertEqual(result["guardian_parents"], {})
+
+    def test_notify_without_rollout_parent_or_initial_instructions_stays_pending(self):
+        text = self.codex_launch(marker=False)
+        self.rollout(str(uuid.uuid4()), developer=text)
+        self.notify(str(uuid.uuid4()))
+        with patch.object(processes, "capture") as run:
+            self.assertEqual(
+                native_history.cleanup(self.crew)["reason"], "native-identity-unobserved"
+            )
+            run.assert_not_called()
+
+    def test_incarnation_marker_recovers_when_no_hooks_ran(self):
+        text = self.codex_launch()
+        identity = str(uuid.uuid4())
+        self.rollout(identity, developer=text)
+        self.rollout(str(uuid.uuid4()), developer=text.replace(self.incarnation, uuid.uuid4().hex))
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)):
+            result = native_history.cleanup(self.crew)
+        self.assertEqual(result["deleted_ids"], [identity])
+
+    def test_marker_in_user_echo_or_late_developer_message_never_proves_ownership(self):
+        text = self.codex_launch()
+        path = self.rollout(str(uuid.uuid4()))
+        with path.open("a") as file:
+            for role in ("user", "developer"):
+                file.write(
+                    json.dumps(
+                        {
+                            "type": "response_item",
+                            "payload": {
+                                "role": role,
+                                "content": [{"type": "input_text", "text": text}],
+                            },
+                        }
+                    )
+                    + "\n"
+                )
+        with patch.object(processes, "capture") as run:
+            self.assertEqual(native_history.cleanup(self.crew)["state"], "pending")
+            run.assert_not_called()
+
+    def test_fork_or_resume_launch_and_multiple_marker_matches_are_not_owned(self):
+        text = self.codex_launch()
+        self.rollout(str(uuid.uuid4()), developer=text)
+        self.rollout(str(uuid.uuid4()), developer=text)
+        with patch.object(processes, "capture") as run:
+            self.assertNotEqual(native_history.cleanup(self.crew)["state"], "complete")
+            run.assert_not_called()
+        self.assertTrue(self.record()["ambiguous"])
+        for option in ("resume", "fork", "--resume=external"):
+            with self.subTest(option=option):
+                launch = {"argv": [*self.lifetime_read.return_value["argv"], option]}
+                self.assertIsNone(codex_history._fresh_instructions(launch))
+
+    def test_session_start_is_replayed_after_failed_live_observation(self):
+        self.prepare()
+        identity = str(uuid.uuid4())
+        self.crew.events.parent.mkdir()
+        self.crew.events.write_text(
+            json.dumps(
+                {
+                    "hook_event_name": "SessionStart",
+                    "session_id": identity,
+                    "source": "startup",
+                    "incarnation_id": self.incarnation,
+                }
+            )
+            + "\n"
+        )
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(native_history.cleanup(self.crew)["deleted_ids"], [identity])
+
+    def test_protocol_fresh_thread_reply_recovers_without_hooks_including_legacy_journal(self):
+        self.prepare()
+        identity = str(uuid.uuid4())
+        base = protocol_state.directory(self.session, "jack", self.incarnation)
+        base.mkdir(parents=True)
+        launch = {
+            "schema": protocol_state.SCHEMA,
+            "session": self.session.directory.name,
+            "crew": "jack",
+            "incarnation": self.incarnation,
+            "lifetime_id": self.incarnation,
+            "provider": "codex",
+            "cwd": str(self.root),
+            "resume": False,
+            "native_id": identity,
+            "epoch": "epoch",
+            "native_history_origin": "thread/start",
+        }
+        protocol_state.write_launch(base, launch)
+        self.lifetime_read.return_value = {"argv": ["/mock/native", "app-server"]}
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=1)):
+            result = native_history.cleanup(self.crew)
+        self.assertEqual(result["session_ids"], [identity])
+        launch.pop("native_history_origin")
+        protocol_state.write_launch(base, launch)
+        protocol_state.paths(base)["journal"].write_text(
+            json.dumps(
+                {
+                    "kind": "ready",
+                    "epoch": "epoch",
+                    "data": {"native_id": identity},
+                }
+            )
+            + "\n"
+        )
+        self.assertEqual(
+            codex_history.protocol_start(self.session, self.record())["session_id"], identity
+        )
+        for field, value in (("resume", True), ("native_id", None)):
+            protocol_state.write_launch(base, {**launch, field: value})
+            self.assertIsNone(codex_history.protocol_start(self.session, self.record()))
+        protocol_state.write_launch(base, {**launch, "crew": "captain"})
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(native_history.cleanup(self.crew)["state"], "complete")
+            self.assertEqual(run.call_args.args[1][2], identity)
+
+    def test_guardians_require_exact_parent_proof_and_captain_guardians_stay(self):
+        self.prepare()
+        root = self.observe()
+        guardian, captain, unrelated, unparented = (str(uuid.uuid4()) for _ in range(4))
+        self.rollout(guardian, parent=root, archived=True)
+        keep = [self.rollout(captain), self.rollout(unrelated, parent=captain)]
+        keep.append(
+            self.rollout(
+                unparented,
+                source={"subagent": {"other": "guardian"}},
+                thread_source="guardian_review",
+            )
+        )
+
+        def delete(_root, argv, **kwargs):
+            self.assertEqual(self.record()["guardian_parents"], {guardian: root})
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(processes, "capture", side_effect=delete):
+            result = native_history.cleanup(self.crew)
+        self.assertEqual(result["deleted_ids"], [guardian, root])
+        self.assertTrue(all(path.exists() for path in keep))
+
+    def test_old_complete_manifest_is_upgraded_and_child_retry_keeps_proof(self):
+        self.prepare()
+        root = self.observe()
+        child = str(uuid.uuid4())
+        self.rollout(child, parent=root)
+        record = self.record()
+        record.update(state="complete", reason="native-delete-succeeded", deleted_ids=[root])
+        store.write_json(native_history._path(self.crew), record)
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=1)):
+            self.assertEqual(native_history.cleanup(self.crew)["state"], "complete")
+        self.assertEqual(self.record()["guardian_coverage"]["state"], "incomplete")
+        self.assertEqual(self.record()["guardian_parents"], {child: root})
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)) as run:
+            result = native_history.cleanup(self.crew)
+            native_history.cleanup(self.crew)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(result["deleted_ids"], [root, child])
+        self.assertEqual(result["codex_cleanup_version"], 1)
+
+    def test_guardian_parent_change_after_failed_delete_retains_everything(self):
+        self.prepare()
+        root = self.observe()
+        child = str(uuid.uuid4())
+        self.rollout(child, parent=root)
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=1)):
+            native_history.cleanup(self.crew)
+        self.rollout(child, parent=str(uuid.uuid4()))
+        with patch.object(processes, "capture") as run:
+            self.assertEqual(
+                native_history.cleanup(self.crew)["reason"], "ambiguous-native-identity"
+            )
+            run.assert_not_called()
+
+    def test_compressed_archived_guardian_metadata_uses_bounded_read_only_decompressor(self):
+        if not self.zstd:
+            self.skipTest("zstd unavailable")
+        self.prepare()
+        root = self.observe()
+        child = str(uuid.uuid4())
+        path = self.rollout(child, parent=root, archived=True)
+        compressed = subprocess.run(
+            [self.zstd, "-c", str(path)], check=True, capture_output=True
+        ).stdout
+        path.with_suffix(".jsonl.zst").write_bytes(compressed)
+        path.unlink()
+        with (
+            patch.object(codex_history.shutil, "which", return_value=self.zstd),
+            patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)),
+        ):
+            self.assertEqual(native_history.cleanup(self.crew)["deleted_ids"], [child, root])
+
+    def test_inventory_errors_delete_observed_root_once_and_retry_only_coverage(self):
+        self.prepare()
+        identity = self.observe()
+        errors = (
+            OSError("denied"),
+            CaptainError("scan budget"),
+            subprocess.TimeoutExpired("zstd", 5),
+        )
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)) as run:
+            for error in errors:
+                with (
+                    self.subTest(error=error),
+                    patch.object(codex_history, "inventory", side_effect=error),
+                ):
+                    result = native_history.cleanup(self.crew)
+                    self.assertEqual(result["state"], "complete")
+                    self.assertEqual(result["guardian_coverage"]["state"], "incomplete")
+                    self.assertTrue(result["guardian_coverage"]["reason"])
+                    self.assertFalse(native_history.pending(self.session.directory))
+                    self.assertEqual(result["deleted_ids"], [identity])
+                    self.assertEqual(run.call_count, 1)
+            self.assertEqual(native_history.cleanup(self.crew)["state"], "complete")
+            self.assertEqual(run.call_count, 1)
+
+    def test_missing_zstd_does_not_block_root_and_guardian_retry_does_not_repeat_it(self):
+        self.prepare()
+        root = self.observe()
+        child = str(uuid.uuid4())
+        path = self.rollout(child, parent=root, archived=True)
+        compressed = path.with_suffix(".jsonl.zst")
+        path.rename(compressed)
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)) as run:
+            with patch.object(codex_history.shutil, "which", return_value=None):
+                result = native_history.cleanup(self.crew)
+            self.assertEqual(result["state"], "complete")
+            self.assertEqual(result["guardian_coverage"]["state"], "incomplete")
+            self.assertEqual(result["deleted_ids"], [root])
+            self.assertEqual(result["guardian_parents"], {})
+            # Make the fixture readable without depending on zstd being installed.
+            compressed.rename(path)
+            result = native_history.cleanup(self.crew)
+            self.assertEqual(result["state"], "complete")
+            self.assertEqual(result["deleted_ids"], [root, child])
+            self.assertEqual([call.args[1][2] for call in run.call_args_list], [root, child])
+
+    def test_scan_deadline_does_not_block_observed_root_and_retry_finishes_guardians(self):
+        self.prepare()
+        root = self.observe()
+        child = str(uuid.uuid4())
+        self.rollout(child, parent=root)
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)) as run:
+            with patch.object(codex_history.safe_read, "TIMEOUT", 0):
+                result = native_history.cleanup(self.crew)
+            self.assertEqual(result["state"], "complete")
+            self.assertEqual(result["guardian_coverage"]["state"], "incomplete")
+            self.assertEqual(result["deleted_ids"], [root])
+            result = native_history.cleanup(self.crew)
+            self.assertEqual(result["state"], "complete")
+            self.assertEqual([call.args[1][2] for call in run.call_args_list], [root, child])
+
+    def test_corrupt_unrelated_rollout_is_skipped_without_losing_valid_guardians(self):
+        self.prepare()
+        root = self.observe()
+        child, unrelated = str(uuid.uuid4()), str(uuid.uuid4())
+        self.rollout(child, parent=root)
+        path = self.rollout(unrelated)
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)) as run:
+            for text in ("[]\n", "{}\n", "not json\n"):
+                with self.subTest(text=text):
+                    path.write_text(text)
+                    result = native_history.cleanup(self.crew)
+                    self.assertEqual(result["state"], "complete")
+                    self.assertEqual(result["guardian_coverage"]["state"], "incomplete")
+                    self.assertEqual(result["deleted_ids"], [child, root])
+                    self.assertEqual(result["guardian_parents"], {child: root})
+            self.rollout(unrelated)
+            self.assertEqual(native_history.cleanup(self.crew)["state"], "complete")
+            self.assertEqual([call.args[1][2] for call in run.call_args_list], [child, root])
+
+    def test_unreadable_unrelated_rollout_is_skipped_without_losing_valid_guardians(self):
+        self.prepare()
+        root = self.observe()
+        child, unrelated = str(uuid.uuid4()), str(uuid.uuid4())
+        self.rollout(child, parent=root)
+        path = self.rollout(unrelated)
+        prefix = codex_history._prefix
+
+        def read(root, relative, deadline):
+            if relative.name == path.name:
+                raise PermissionError("unrelated rollout unreadable")
+            return prefix(root, relative, deadline)
+
+        with (
+            patch.object(codex_history, "_prefix", side_effect=read),
+            patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)) as run,
+        ):
+            result = native_history.cleanup(self.crew)
+        self.assertEqual(result["state"], "complete")
+        self.assertEqual(result["guardian_coverage"]["state"], "incomplete")
+        self.assertEqual(result["deleted_ids"], [child, root])
+        self.assertEqual([call.args[1][2] for call in run.call_args_list], [child, root])
+        self.assertTrue(path.exists())
+
+    def test_malformed_event_lines_do_not_hide_recoverable_identity(self):
+        text = self.codex_launch(marker=False)
+        root = str(uuid.uuid4())
+        self.rollout(root, developer=text)
+        self.notify(root)
+        with self.crew.events.open("a") as stream:
+            stream.write("\x00\nnot json\n[]\n")
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(native_history.cleanup(self.crew)["deleted_ids"], [root])
+
+    def test_oversized_events_only_skip_recovery_not_observed_root(self):
+        self.prepare()
+        root = self.observe()
+        self.crew.events.parent.mkdir(exist_ok=True)
+        self.crew.events.write_bytes(b"\x00\n" * ((8 << 20) + 1))
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)):
+            result = native_history.cleanup(self.crew)
+        self.assertEqual(result["deleted_ids"], [root])
+        self.assertEqual(result["state"], "complete")
+        self.assertEqual(result["guardian_coverage"]["state"], "incomplete")
+
+    def test_complete_manifest_survives_failed_lifetime_and_anchor_rechecks(self):
+        self.prepare()
+        root = self.observe()
+        record = self.record()
+        record.update(state="complete", reason="native-delete-succeeded", deleted_ids=[root])
+        store.write_json(native_history._path(self.crew), record)
+        with patch.object(processes, "capture") as run:
+            self.lifetime_check.return_value = lifetime.Verdict(False, "exit-unknown")
+            result = native_history.cleanup(self.crew)
+            self.assertEqual(result["state"], "complete")
+            self.assertEqual(result["guardian_coverage"]["reason"], "exit-unknown")
+            self.lifetime_check.return_value = lifetime.Verdict(True, "stopped")
+            with patch.object(native_history, "_validate", side_effect=CaptainError("anchor")):
+                result = native_history.cleanup(self.crew)
+            self.assertEqual(result["state"], "complete")
+            self.assertEqual(result["guardian_coverage"]["reason"], "anchor")
+            self.assertFalse(native_history.pending(self.session.directory))
+            run.assert_not_called()
+
+    def test_recorded_guardian_absent_from_complete_inventory_is_already_gone(self):
+        self.prepare()
+        root = self.observe()
+        child = str(uuid.uuid4())
+        record = self.record()
+        record["guardian_parents"] = {child: root}
+        store.write_json(native_history._path(self.crew), record)
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)) as run:
+            result = native_history.cleanup(self.crew)
+        self.assertEqual(result["deleted_ids"], [child, root])
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[1][2], root)
+
+    def test_guardian_delete_budget_does_not_delay_root_or_block_pruning(self):
+        self.prepare()
+        root = self.observe()
+        children = [str(uuid.uuid4()) for _ in range(3)]
+        for child in children:
+            self.rollout(child, parent=root)
+        clock = [0]
+
+        def delete(_root, argv, **kwargs):
+            if argv[2] != root:
+                self.assertLessEqual(kwargs["timeout"], 30)
+                clock[0] += 31
+            return SimpleNamespace(returncode=0)
+
+        with (
+            patch.object(native_history.time, "monotonic", side_effect=lambda: clock[0]),
+            patch.object(processes, "capture", side_effect=delete) as run,
+        ):
+            result = native_history.cleanup(self.crew)
+        self.assertEqual(run.call_count, 2)
+        self.assertIn(root, result["deleted_ids"])
+        self.assertEqual(result["state"], "complete")
+        self.assertEqual(result["guardian_coverage"]["reason"], "guardian-delete-budget-exhausted")
+
+    def test_inventory_entry_limit_keeps_root_complete(self):
+        self.prepare()
+        root = self.observe()
+        self.rollout(str(uuid.uuid4()))
+        with (
+            patch.object(codex_history.safe_read, "MAX_ENTRIES", 0),
+            patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)),
+        ):
+            result = native_history.cleanup(self.crew)
+        self.assertEqual(result["state"], "complete")
+        self.assertEqual(result["deleted_ids"], [root])
+        self.assertEqual(result["guardian_coverage"]["state"], "incomplete")
+        self.assertFalse(native_history.pending(self.session.directory))
+
+    def test_observation_during_scan_is_revalidated_before_deletion(self):
+        self.prepare()
+        self.observe()
+
+        def inventory(record):
+            self.observe(str(uuid.uuid4()))
+            return {}, 0
+
+        with (
+            patch.object(codex_history, "inventory", side_effect=inventory),
+            patch.object(processes, "capture") as run,
+        ):
+            result = native_history.cleanup(self.crew)
+        self.assertEqual(result["reason"], "ambiguous-native-identity")
+        run.assert_not_called()
+
+    def test_observe_is_not_blocked_by_inventory_or_native_delete(self):
+        self.prepare()
+        root = self.observe()
+        original = codex_history.inventory
+        threads = []
+
+        def observe_now():
+            finished = threading.Event()
+
+            def hook():
+                self.observe(root)
+                finished.set()
+
+            thread = threading.Thread(target=hook, daemon=True)
+            threads.append(thread)
+            thread.start()
+            self.assertTrue(finished.wait(2), "observe blocked on history.lock")
+
+        def inventory(record):
+            observe_now()
+            return original(record)
+
+        def delete(*args, **kwargs):
+            observe_now()
+            return SimpleNamespace(returncode=0)
+
+        try:
+            with (
+                patch.object(codex_history, "inventory", side_effect=inventory),
+                patch.object(processes, "capture", side_effect=delete),
+            ):
+                self.assertEqual(native_history.cleanup(self.crew)["state"], "complete")
+        finally:
+            for thread in threads:
+                thread.join(3)
+
+    def test_concurrent_cleanups_delete_each_identity_once(self):
+        self.prepare()
+        root = self.observe()
+        entered, release = threading.Event(), threading.Event()
+        results = []
+
+        def delete(*args, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(3))
+            return SimpleNamespace(returncode=0)
+
+        def cleanup():
+            results.append(native_history.cleanup(self.crew))
+
+        with patch.object(processes, "capture", side_effect=delete) as run:
+            first = threading.Thread(target=cleanup, daemon=True)
+            second = threading.Thread(target=cleanup, daemon=True)
+            first.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                second.start()
+            finally:
+                release.set()
+                first.join(3)
+                if second.ident is not None:
+                    second.join(3)
+            self.assertEqual(run.call_count, 1)
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(result["deleted_ids"] == [root] for result in results))
+
+    def test_malformed_guardian_coverage_is_retained_without_deletion(self):
+        self.prepare()
+        self.observe()
+        record = self.record()
+        for coverage in (None, "done", {"state": "done"}, {"state": [], "reason": "bad"}):
+            with self.subTest(coverage=coverage), patch.object(processes, "capture") as run:
+                record["guardian_coverage"] = coverage
+                store.write_json(native_history._path(self.crew), record)
+                self.assertEqual(native_history.cleanup(self.crew)["state"], "partial")
+                self.assertEqual(self.record(), record)
+                self.assertTrue(native_history.pending(self.session.directory))
+                run.assert_not_called()
+
+    def test_incomplete_scan_still_detects_conflicting_observed_root(self):
+        text = self.codex_launch()
+        root = self.observe()
+        self.rollout(root, developer=text)
+        self.rollout(str(uuid.uuid4()), developer=text)
+        self.rollout(str(uuid.uuid4())).write_text("not json\n")
+        with patch.object(processes, "capture") as run:
+            result = native_history.cleanup(self.crew)
+        self.assertEqual(result["reason"], "ambiguous-native-identity")
+        run.assert_not_called()
+
+    def test_retirement_retries_incomplete_coverage_on_a_complete_root(self):
+        self.codex_launch()
+        root = self.observe()
+        child = str(uuid.uuid4())
+        self.rollout(child, parent=root)
+        self.session.meta = {
+            "crew": {"jack": {"incarnation_id": self.incarnation, "status": "dismissed"}}
+        }
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)) as run:
+            with patch.object(codex_history, "inventory", side_effect=CaptainError("limit")):
+                result = retirement.retry_history(self.session, "jack")[0]
+            self.assertEqual(result["state"], "complete")
+            self.assertEqual(result["guardian_coverage"]["state"], "incomplete")
+            result = retirement.retry_history(self.session, "jack")[0]
+        self.assertEqual(result["guardian_coverage"]["state"], "done")
+        self.assertEqual([call.args[1][2] for call in run.call_args_list], [root, child])
+
+    def test_unobserved_identity_cannot_be_recovered_from_an_incomplete_inventory(self):
+        text = self.codex_launch()
+        identity, unrelated = str(uuid.uuid4()), str(uuid.uuid4())
+        self.rollout(identity, developer=text)
+        path = self.rollout(unrelated)
+        path.write_text("not json\n")
+        with patch.object(processes, "capture") as run:
+            result = native_history.cleanup(self.crew)
+            self.assertEqual(result["state"], "pending")
+            self.assertFalse(result["observed"])
+            self.assertEqual(result["session_ids"], [])
+            run.assert_not_called()
+        self.rollout(unrelated)
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(native_history.cleanup(self.crew)["deleted_ids"], [identity])
+
+    def test_failed_inventory_does_not_relax_ambiguous_identity_protection(self):
+        self.prepare()
+        self.observe()
+        self.observe(source="resume")
+        with (
+            patch.object(codex_history, "inventory", side_effect=CaptainError("scan failed")),
+            patch.object(processes, "capture") as run,
+        ):
+            self.assertEqual(
+                native_history.cleanup(self.crew)["reason"], "ambiguous-native-identity"
+            )
+            run.assert_not_called()
+
+    def test_never_launched_revoked_incarnation_needs_no_native_identity(self):
+        self.prepare()
+        self.lifetime_check.return_value = lifetime.Verdict(True, "never-launched")
+        with patch.object(processes, "capture") as run:
+            self.assertEqual(native_history.cleanup(self.crew)["reason"], "native-never-launched")
+            run.assert_not_called()
+
+    def test_captain_and_manifest_identity_mismatch_are_never_deleted(self):
+        self.prepare()
+        self.observe()
+        with patch.object(processes, "capture") as run:
+            self.crew.crew_id = "captain"
+            self.assertEqual(
+                native_history.cleanup(self.crew)["reason"], "captain-history-protected"
+            )
+            self.crew.crew_id = "jack"
+            record = self.record()
+            record["crew_id"] = "captain"
+            store.write_json(native_history._path(self.crew), record)
+            self.assertEqual(
+                native_history.cleanup(self.crew)["reason"], "manifest-identity-mismatch"
+            )
+            run.assert_not_called()
+
+    def test_dismissed_and_superseded_incarnations_retry_but_live_roster_does_not(self):
+        self.codex_launch()
+        identity = self.observe()
+        self.session.meta = {
+            "crew": {"jack": {"incarnation_id": self.incarnation, "status": "working"}}
+        }
+        with patch.object(lifetime, "revoke") as revoke:
+            self.assertEqual(retirement.retry_history(self.session), [])
+            revoke.assert_not_called()
+        self.session.meta["crew"]["jack"]["incarnation_id"] = uuid.uuid4().hex
+        self.lifetime_check.return_value = lifetime.Verdict(False, "managed-group-alive")
+        with patch.object(processes, "capture") as run:
+            self.assertEqual(retirement.retry_history(self.session)[0]["state"], "pending")
+            run.assert_not_called()
+        self.lifetime_check.return_value = lifetime.Verdict(True, "owner-lost-group-absent")
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(retirement.retry_history(self.session)[0]["deleted_ids"], [identity])
 
     def test_retained_incarnation_blocks_pruning_after_name_reuse(self):
         self.prepare()

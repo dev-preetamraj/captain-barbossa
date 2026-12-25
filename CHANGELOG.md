@@ -6,6 +6,23 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex crew history cleanup recovers verified identities when hooks were missed,
+  includes guardian reviews only with recorded crew-parent proof, and accepts a
+  lost owner's absent managed group plus absent incarnation carriers as native
+  shutdown evidence.
+  Repeating dismissal and age-eligible pruning retry retained incarnations,
+  including older successful cleanups that did not cover guardians. Captain
+  history stays protected; unproved or ambiguous root identity remains pending.
+  Incomplete scans and event/protocol evidence failures do not prevent deletion of
+  an already observed, unambiguous root. Guardian coverage is separate from root
+  completion and never blocks pruning or downgrades completed manifests. Malformed
+  events and unusable rollouts are skipped; missing recorded guardians count as
+  gone after a complete scan. Scans and deletes no longer hold the shared hook
+  history lock, concurrent cleanups serialize per incarnation, and guardian
+  deletes have a 30-second total budget. Coverage retries do not repeat deletion.
+
 ## [0.64.2] - 2026-12-16
 
 ### Fixed

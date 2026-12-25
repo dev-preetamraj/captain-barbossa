@@ -43,6 +43,7 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     websocket_transport.py bounded Unix WebSocket framing for Codex app-server
   native/         layer 2
     approval.py     pure assignment-scoped approval verdicts and reason codes
+    codex_history.py bounded Codex rollout evidence for crew roots and parented guardians
     eventlog.py     hook event files: bounded lines, incarnation stamps, offset reads
     history_manifest.py bounded, validated native-history manifest reads
     instructions.py role instructions, native CLI arguments and protocol launch options
@@ -274,10 +275,11 @@ Key facts:
   worktree. Shared writers need disjoint files; isolated results transfer owned paths only.
 - Native-history cleanup is crew-incarnation-only. After authoritative writer shutdown
   it freezes usage, then targets only recorded local session identities; captain and
-  unrelated histories are never candidates. Missing manifests/hooks, ambiguous or
-  unobserved identity, unsupported providers, partial deletion and shared sidecars stay
-  pending/partial/unsupported with no broad deletion; retained non-complete journals
-  keep pruning conservative.
+  unrelated histories are never candidates. Codex can recover missing-hook identity
+  from bound launch evidence; unproved or ambiguous identity stays pending/partial.
+  Guardian coverage is separate: incomplete coverage retries without blocking pruning
+  of a completed root. Missing manifests, unsupported providers, partial root deletion
+  and shared sidecars remain conservative, with no broad deletion.
 - Shared-checkout crew still use the generated editing contract (disjoint files,
   re-read before edit, stage only owned hunks). Nothing locks files or authorizes commits.
 - Generated instructions are token-budgeted. Every added line costs context in every

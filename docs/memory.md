@@ -238,10 +238,22 @@ pin otherwise eligible sessions.
 Native cleanup first requires authoritative writer shutdown and freezes usage, then
 considers only session identities recorded for that crew incarnation, never captain or
 unrelated history. Missing manifests are reported unsupported and cause no deletion;
-missing hooks, unknown writers, ambiguous identity, unsupported/partial providers, and
+unproved identity, unknown writers, ambiguous identity, unsupported/partial providers, and
 shared sidecar uncertainty leave non-complete journals that retain the session instead
 of triggering broad deletion. The current session, the durable project graph, and the
 committed repo graph are never removed.
+
+Before the unresolved-history check, age-eligible pruning retries cleanup for
+retained dismissed or superseded crew incarnations. Each retry still requires
+verified native shutdown and incarnation ownership; it never stops a live writer.
+This includes older successful Codex manifests that did not yet cover explicitly
+parented guardian reviews. Unresolved root ownership retains the session. An already
+observed Codex root can still be deleted when other evidence reads fail. Its manifest
+then stays `complete`, with separate `incomplete` guardian coverage that does not
+block pruning. Coverage retries do not repeat successful deletions or downgrade
+completed manifests. Unusable rollout files are skipped, never inferred as owned. See
+[Native-history cleanup](crew.md#native-history-cleanup) for identity recovery and
+retrying a dismissed crew directly.
 
 ```sh
 captain memory prune
