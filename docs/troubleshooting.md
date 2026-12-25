@@ -173,11 +173,21 @@ Missing context may be expired, invalid, or omitted whole for exceeding the per-
 ## Sessions and memory
 - **Native history says `pending`, `partial`, or `unsupported`:** Captain freezes
   usage and deletes only locally recorded identities owned by that exact crew
-  incarnation after the lifetime check. Missing manifests cause no deletion; missing
-  hooks, unobserved or resumed identity, missing executables, unsupported providers,
-  shared sidecars, and partial failures stay reported. Retained non-complete journals
-  block pruning. Cleanup never broadens to captain or unrelated histories; retain the
-  session and retry only after fixing the stated cause.
+  incarnation after the lifetime check. Missing manifests cause no deletion;
+  unproved or resumed identity, missing executables, unsupported providers, shared
+  sidecars, and partial failures stay reported. Codex can recover some missing-hook
+  identities from recorded launch evidence, but never from a notification ID alone.
+  Retained non-complete journals block pruning. Cleanup never broadens to captain
+  or unrelated histories. After fixing the stated cause, repeat `dismiss NAME` for
+  a dismissed crew; age-eligible memory pruning also retries retained incarnations.
+  Compressed Codex rollout evidence requires `zstd`. Unavailable or slow inventory
+  leaves separate guardian coverage `incomplete`, but an already observed,
+  unambiguous root is still deleted and its manifest is `complete`; a retry does not
+  delete it twice. Event or protocol evidence failures also only limit recovery.
+  Unreadable or malformed unrelated rollouts are skipped, never used as deletion
+  evidence. Unobserved-root recovery still requires complete evidence. Incomplete
+  guardian coverage blocks neither safe dismissal nor pruning, and failed rechecks
+  never downgrade a completed manifest.
 - **"This session belongs to another project or Herdr workspace.":** a
   session ID is tied to the captain checkout/project and workspace it was created in. Start a new captain
   or pass the matching `--session`. The one exception is `captain --session ID dismiss NAME` once

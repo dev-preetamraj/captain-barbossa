@@ -7,11 +7,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa import cli, memory
+from captain_barbossa import cli, lifetime, memory
 from captain_barbossa.commands import agents
 from captain_barbossa.coordination import protocol
 from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import runtime, sessions, store
+from captain_barbossa.lifecycle import retirement
+from captain_barbossa.native import codex_history, native_history, usage
 from captain_barbossa.native import pane as panes
 from captain_barbossa.native.pane import Pane
 from tests.home_isolation import HERDR, SessionCase, pane_transport
@@ -56,6 +58,65 @@ class DismissMailTests(SessionCase):
         ):
             agents.dismiss_crew(args, self.pane, self.project)
         return output.getvalue()
+
+    def test_inventory_timeout_does_not_block_dismiss_and_repeated_dismiss_retries_history(self):
+        self.crew.record["lifetime_id"] = "first"
+        store.write_json(self.current.meta_path, self.current.meta)
+        with protocol.checkpoint(self.directory) as state:
+            protocol.active(state, self.crew)["state"] = "done"
+        identity = "12345678-1234-1234-1234-123456789abc"
+        with (
+            patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex")}),
+            patch.object(native_history.shutil, "which", return_value="/mock/codex"),
+        ):
+            native_history.prepare(self.crew, incarnation="first", project=self.project)
+        native_history.observe(
+            self.crew,
+            {
+                "hook_event_name": "SessionStart",
+                "incarnation_id": "first",
+                "session_id": identity,
+            },
+        )
+        launch = {
+            "crew_id": "jack",
+            "incarnation_id": "first",
+            "root": str(self.project),
+            "worktree_id": None,
+            "revoked": True,
+            "argv": ["/mock/codex"],
+        }
+        with (
+            patch.object(retirement, "stop", return_value=lifetime.Verdict(True, "stopped")),
+            patch.object(lifetime, "check", return_value=lifetime.Verdict(True, "stopped")),
+            patch.object(lifetime, "read", return_value=launch),
+            patch.object(
+                codex_history, "inventory", side_effect=subprocess.TimeoutExpired("zstd", 5)
+            ),
+            patch.object(usage, "freeze", return_value=None),
+            patch.object(
+                native_history.processes, "capture", return_value=SimpleNamespace(returncode=0)
+            ) as run,
+        ):
+            self.assertIn("Dismissed Jack.", self.dismiss())
+            self.assertEqual(run.call_args.args[1], ["/mock/codex", "delete", identity, "--force"])
+        record = store.read_json(self.current.meta_path)["crew"]["jack"]
+        self.assertEqual(record["status"], "dismissed")
+        self.assertEqual(record["cleanup"]["history"]["state"], "complete")
+        self.assertEqual(record["cleanup"]["history"]["guardian_coverage"]["state"], "incomplete")
+        self.assertEqual(record["cleanup"]["history"]["deleted_ids"], [identity])
+        with (
+            patch.object(lifetime, "check", return_value=lifetime.Verdict(True, "stopped")),
+            patch.object(lifetime, "read", return_value=launch),
+            patch.object(usage, "freeze", return_value=None),
+            patch.object(
+                native_history.processes, "capture", return_value=SimpleNamespace(returncode=0)
+            ) as run,
+            patch.object(retirement, "stop") as stop,
+        ):
+            self.assertIn("Native history: complete", self.dismiss())
+            stop.assert_not_called()
+            run.assert_not_called()
 
     def test_dismiss_bounces_mail_the_crew_never_read(self):
         """A sent message the crew never read leaves its mail file queued; dismiss must bounce it."""

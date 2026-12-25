@@ -63,6 +63,22 @@ class OwnerLifetimeTests(SessionCase):
     def ref(self, base):
         return protocol_state.read_launch(base)["lifetime_id"]
 
+    def test_fresh_codex_ready_pins_creation_proof_with_identity_not_a_resume(self):
+        base = fake_protocol.prepare(self.session, self.crew)
+        for resume, expected in ((False, "thread/start"), (True, None)):
+            with self.subTest(resume=resume):
+                launch = protocol_state.update_launch(
+                    base,
+                    provider="codex",
+                    native_id=None,
+                    resume=resume,
+                )
+                owner = protocol_owner.Owner(base, launch)
+                owner._ready({"native_id": "12345678-1234-1234-1234-123456789abc"})
+                saved = protocol_state.read_launch(base)
+                self.assertEqual(saved["native_history_origin"], expected)
+                self.assertEqual(saved["native_id"], "12345678-1234-1234-1234-123456789abc")
+
     def test_concurrent_launch_updates_preserve_stop_and_owner_fields(self):
         base = fake_protocol.prepare(self.session, self.crew)
         owner_read = threading.Event()

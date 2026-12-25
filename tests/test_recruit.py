@@ -17,8 +17,8 @@ from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import config, hosts, runtime, sessions, store
 from captain_barbossa.foundation.herdr_app import HerdrApp
 from captain_barbossa.foundation.host import TerminalIdentity
+from captain_barbossa.native import codex_history, models
 from captain_barbossa.native import instructions as instruction_prompts
-from captain_barbossa.native import models
 from captain_barbossa.native import pane as panes
 from captain_barbossa.native.pane import Pane
 
@@ -601,11 +601,17 @@ class RecruitTests(SessionCase):
                         finally:
                             if process.poll() is None:
                                 process.kill()
+                    expected_instructions = instructions
+                    if provider == "codex":
+                        incarnation = store.read_json(self.directory / "session.json")["crew"][
+                            name
+                        ]["incarnation_id"]
+                        expected_instructions += "\n" + codex_history.marker(incarnation) + "\n"
                     self.assertEqual(
                         json.loads(received.read_text()),
                         instruction_prompts.native_args(
                             provider,
-                            instructions,
+                            expected_instructions,
                             models.tiers_for(provider)["cheap"],
                             events=Crew(
                                 name,

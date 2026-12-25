@@ -124,10 +124,50 @@ transport; background runs are separate from this choice.
 Before targeted native-history deletion, cleanup verifies authoritative writer shutdown and freezes
 usage. The ownership manifest is crew-only and incarnation-scoped: only locally recorded
 session IDs/transcripts are candidates, never the captain's or unrelated histories.
-Missing manifests or hooks, unobserved/resumed/ambiguous identity, unknown writers,
-missing provider executables, unsupported providers, partial deletion, and shared
+Missing manifests, unproved/resumed/ambiguous identity, unknown writers, missing
+provider executables, unsupported providers, partial deletion, and shared
 history/sidecars remain `pending`, `partial`, or `unsupported`. They are reported with
 no broad deletion; retained non-complete history journals block pruning.
+
+Codex cleanup can recover missed hooks from a saved fresh `thread/start` reply, or
+from a rollout's initial crew developer instructions matched to its launch and an
+incarnation-bound notification. New pane launches also carry a unique incarnation
+marker in those instructions, so missing hooks alone need not strand history.
+Notification IDs alone are never deletion targets: they can identify auxiliary
+threads rather than the crew's conversation. Resumes, forks and conflicting matches
+remain unowned.
+
+Guardian reviews are deleted only when their native metadata explicitly identifies
+an owned crew thread as their parent. That parent proof is saved before deletion;
+verified children are deleted before their parent, with each success journaled for
+retries. Both active and archived rollouts are inspected with bounded, no-follow
+reads; compressed `.jsonl.zst` evidence requires the local `zstd` executable.
+Unreadable or malformed rollouts are skipped and cannot supply deletion evidence;
+valid unrelated entries do not become candidates.
+
+Missing `zstd`, incomplete scans, timeouts or unavailable event/protocol evidence
+only limit recovery and coverage, not deletion of an already observed, unambiguous
+crew root. Malformed crew event lines are skipped; oversized journals skip recovery.
+Once the root is deleted, its manifest is `complete`; separate `guardian_coverage`
+records `done` or `incomplete` with a reason and never blocks pruning. A retry can
+finish coverage without deleting the root twice. Failed rechecks never downgrade a
+completed manifest. Recovery of an unobserved root still requires complete evidence.
+A recorded guardian absent from a complete inventory counts as gone.
+
+Scans and native deletes release the shared hook history lock. Cleanups of the same
+incarnation serialize separately, revalidate evidence and journal proof before each
+delete. Guardian deletes have a total 30-second budget per call; remaining coverage
+is retried later. A lost owner can authorize native cleanup only when its recorded
+managed process group is absent and no process carries the incarnation. A failed
+process check or missing group evidence is not enough; this does not authorize
+worktree removal.
+
+Repeat `captain dismiss NAME` for an already dismissed crew to retry its retained
+incarnations without closing terminals again. Age-eligible memory pruning also
+retries dismissed or superseded incarnations. Older successful Codex cleanup
+journals are checked for guardian coverage and retried while it is incomplete.
+Captain sessions and their
+guardians are never candidates.
 
 ## Background crew
 

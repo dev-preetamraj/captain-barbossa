@@ -903,9 +903,8 @@ def _terminal_absent(record):
 def _lost_owner(record, scope):
     """A claim whose owner flock is free: its owner died without a receipt.
 
-    The native runs only in the recorded guard group, so that group's absence proves the
-    native stopped. A recycled group number reads as alive and retains. Nothing
-    observed the native's exit or descendant escapes, so only group scope can pass.
+    Group absence alone cannot exclude a native that escaped before its owner died.
+    Native cleanup also checks incarnation carriers; worktree removal stays blocked.
     """
     if record.get("guard_error"):
         return Verdict(False, "guard-reported-error")
@@ -932,10 +931,14 @@ def _lost_owner(record, scope):
         pass
     except OSError:
         return Verdict(False, "managed-group-alive")
-    if scope == "group":
-        return Verdict(True, "owner-lost-group-absent")
     if scope == "native":
-        return Verdict(False, "native-exit-unreported")
+        try:
+            if _carried(record["incarnation_id"]):
+                return Verdict(False, "incarnation-process-alive")
+        except (OSError, CaptainError, subprocess.SubprocessError):
+            return Verdict(False, "exit-unknown")
+    if scope in {"group", "native"}:
+        return Verdict(True, "owner-lost-group-absent")
     return Verdict(False, "descendant-escape-unexcluded")
 
 

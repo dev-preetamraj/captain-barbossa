@@ -26,7 +26,7 @@ from ..foundation.store import (
 )
 from ..lifecycle import retirement
 from ..memory import add_memory, truncate_label
-from ..native import instructions, native_history
+from ..native import codex_history, instructions, native_history
 from ..native.models import HOOKLESS, claude_label, model_names, resolve_model
 from ..native.pane import MODEL_TIMEOUT, PROMPT_TIMEOUT, shell_ready_for_input
 from ..transport import pi_protocol, protocol_state
@@ -470,7 +470,12 @@ def dismiss_crew(args, pane, project):
         current = current._replace(meta=meta)
         crew = Crew.resolve(current, args.name)
         if crew.is_dismissed:
-            raise CaptainError(f"{crew.display_name} was already dismissed.")
+            histories = retirement.retry_history(current, crew.crew_id)
+            if not histories:
+                raise CaptainError(f"{crew.display_name} was already dismissed.")
+            for history in histories:
+                print(f"Native history: {history['state']} ({history['reason']})")
+            return
         retrying = crew.record.get("status") == "cleanup_pending"
         forced = getattr(args, "force", False)
         gone = False
@@ -1130,6 +1135,8 @@ def create_crew(args, pane, project):
                 **({"protocol": True} if crew.is_protocol else {}),
             )
             instruction_text += plugin_context
+            if managed and provider == "codex":
+                instruction_text += "\n" + codex_history.marker(incarnation) + "\n"
             if profile is not None:
                 instruction_text += "\n\n" + crew.record["skill_profile"]["text"]
             events = crew.events

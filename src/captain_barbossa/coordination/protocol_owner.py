@@ -634,6 +634,13 @@ class Owner:
             state="ready",
             native_id=native,
             model=data.get("model") or self.launch["model"],
+            native_history_origin=(
+                "thread/start"
+                if self.launch["provider"] == "codex"
+                and self.launch.get("resume") is False
+                and self.launch.get("native_id") is None
+                else None
+            ),
         )
         self._record("ready", data=data)
 

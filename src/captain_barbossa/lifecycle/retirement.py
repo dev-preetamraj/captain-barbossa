@@ -9,6 +9,7 @@ from ..coordination.crew import Crew
 from ..foundation import config, crew_server, hosts, store
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
 from ..native import native_history
+from ..native.history_manifest import plain, read_manifest
 
 
 def owner_stop_timeout():
@@ -18,6 +19,41 @@ def owner_stop_timeout():
         + 2 * config.number("lifetime", "shutdown_timeout")
         + 5
     )
+
+
+def retry_history(session, crew_id=None):
+    """Retry retained dismissed/superseded incarnations without touching their terminals."""
+    outcomes = []
+    directory = plain(session.directory / "native-history")
+    for path in sorted(directory.glob("*.json")):
+        try:
+            record = read_manifest(path)
+            name, incarnation = record["crew_id"], record["incarnation_id"]
+            if name.lower() == "captain" or (crew_id is not None and name != crew_id):
+                continue
+            current = session.meta.get("crew", {}).get(name, {})
+            if (
+                current.get("incarnation_id") == incarnation
+                and current.get("status") != "dismissed"
+            ):
+                continue
+            crew = Crew(name, {"incarnation_id": incarnation}, session)
+            if native_history._path(crew) != path:
+                raise CaptainError("Native history manifest filename differs from its identity.")
+            launch = lifetime.read(session, incarnation)
+            if (
+                launch["crew_id"],
+                launch["incarnation_id"],
+                launch["root"],
+                launch["worktree_id"],
+            ) != (name, incarnation, record["execution_root"], record["worktree_id"]):
+                raise CaptainError("Native history lifetime identity differs from its manifest.")
+            if not launch["revoked"]:
+                lifetime.revoke(session, incarnation)
+            outcomes.append(native_history.cleanup(crew))
+        except (CaptainError, OSError) as exc:
+            outcomes.append({"state": "partial", "reason": str(exc)})
+    return outcomes
 
 
 def artifact_command(args, session):

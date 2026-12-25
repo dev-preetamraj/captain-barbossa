@@ -1,5 +1,6 @@
 """The native-history manifest: a bounded, validated record of one crew incarnation's native sessions."""
 
+import uuid
 from pathlib import Path
 
 from ..foundation import store
@@ -37,7 +38,7 @@ def read_manifest(path):
         and strings(record.get("usage_transcripts", []))
         and all(
             record.get(key) is None or isinstance(record[key], str)
-            for key in ("worktree_id", "binary", "history_policy", "grok_context")
+            for key in ("worktree_id", "binary", "history_policy", "grok_context", "launch_marker")
         )
         and isinstance(record.get("grok_environment", {}), dict)
         and all(isinstance(value, str) for value in record.get("grok_environment", {}).values())
@@ -51,4 +52,28 @@ def read_manifest(path):
         )
     ):
         raise CaptainError(f"Native history manifest is malformed: {path}")
+    coverage = record.get("guardian_coverage")
+    if "guardian_coverage" in record and not (
+        isinstance(coverage, dict)
+        and coverage.get("state") in ("done", "incomplete")
+        and isinstance(coverage.get("reason"), str)
+    ):
+        raise CaptainError(f"Native guardian coverage is malformed: {path}")
+    parents = record.get("guardian_parents", {})
+    if not isinstance(parents, dict) or any(
+        not isinstance(child, str)
+        or parent not in record["session_ids"]
+        or child in record["session_ids"]
+        for child, parent in parents.items()
+    ):
+        raise CaptainError(f"Native guardian ownership is malformed: {path}")
+    try:
+        identities = list(parents)
+        if record["provider"] == "codex":
+            identities += record["session_ids"] + record["deleted_ids"]
+        for identity in identities:
+            if str(uuid.UUID(identity)) != identity:
+                raise ValueError
+    except (ValueError, TypeError, AttributeError):
+        raise CaptainError(f"Native deletion identity is malformed: {path}") from None
     return record

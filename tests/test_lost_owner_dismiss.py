@@ -109,8 +109,10 @@ class LostOwnerDismissTests(SessionCase):
         self.assertEqual(verdict, lifetime.Verdict(True, "owner-lost-group-absent"))
         self.assertEqual(herdr.call_args.args, ("pane", "get", "crew-pane"))
         self.assertEqual(lifetime.read(self.session, ref)["close_state"], "closed")
-        # No receipt saw the native exit or excluded escapes.
-        self.assertEqual(self.verdict(ref, "native").reason, "native-exit-unreported")
+        # Native cleanup also excludes incarnation carriers outside the vanished group.
+        self.assertEqual(
+            self.verdict(ref, "native"), lifetime.Verdict(True, "owner-lost-group-absent")
+        )
         self.assertEqual(self.verdict(ref, "worktree").reason, "descendant-escape-unexcluded")
         self.assertTrue(lifetime.pending(self.session.directory))
 
@@ -120,21 +122,53 @@ class LostOwnerDismissTests(SessionCase):
             self.record(group=987654)
             lifetime.revoke(self.session, ref)
             self.assertEqual(self.verdict(ref, "group").reason, "missing-invalid-or-owned")
+            self.assertFalse(self.verdict(ref, "native").ok)
         for alive in (None, PermissionError("recycled")):
             with (
                 self.subTest(alive=alive),
-                patch.object(lifetime.os, "killpg", side_effect=[alive]),
+                patch.object(lifetime.os, "killpg", side_effect=alive if alive else None),
             ):
                 self.assertEqual(self.verdict(ref, "group").reason, "managed-group-alive")
+                self.assertFalse(self.verdict(ref, "native").ok)
         absent = patch.object(lifetime.os, "killpg", side_effect=ProcessLookupError())
         with absent:
             self.assertTrue(self.verdict(ref, "group").ok)
+            self.assertTrue(self.verdict(ref, "native").ok)
         self.record(guard_error=True)
         with absent:
             self.assertEqual(self.verdict(ref, "group").reason, "guard-reported-error")
+            self.assertFalse(self.verdict(ref, "native").ok)
         self.record(guard_error=False, group=None)
         with absent, patch.object(lifetime.runtime, "herdr", return_value={"pane": {}}):
             self.assertEqual(self.verdict(ref, "group").reason, "exit-unknown")
+            self.assertFalse(self.verdict(ref, "native").ok)
+
+    def test_lost_owner_native_cleanup_requires_no_incarnation_carrier(self):
+        ref = self.prepare(["native"])
+        with lifetime.claim(self.session, ref):
+            self.record(group=987654)
+        lifetime.revoke(self.session, ref)
+        with patch.object(lifetime.os, "killpg", side_effect=ProcessLookupError()):
+            for result, reason in (
+                (True, "incarnation-process-alive"),
+                (False, "owner-lost-group-absent"),
+            ):
+                with (
+                    self.subTest(result=result),
+                    patch.object(lifetime, "_carried", return_value=result) as carried,
+                ):
+                    verdict = self.verdict(ref, "native")
+                    self.assertEqual(verdict.reason, reason)
+                    self.assertEqual(verdict.ok, not result)
+                    carried.assert_called_once_with(ref)
+            for error in (OSError("ps"), CaptainError("ps"), subprocess.TimeoutExpired("ps", 1)):
+                with (
+                    self.subTest(error=error),
+                    patch.object(lifetime, "_carried", side_effect=error),
+                ):
+                    self.assertEqual(
+                        self.verdict(ref, "native"), lifetime.Verdict(False, "exit-unknown")
+                    )
 
     def test_missing_group_and_receipt_recover_only_after_terminal_and_process_absence(self):
         self.crew["herdr"] = "crew-server"
