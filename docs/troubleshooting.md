@@ -174,13 +174,23 @@ Missing context may be expired, invalid, or omitted whole for exceeding the per-
 - **Native history says `pending`, `partial`, or `unsupported`:** Captain freezes
   usage and deletes only locally recorded identities owned by that exact crew
   incarnation after the lifetime check. Missing manifests cause no deletion;
-  unproved or resumed identity, missing executables, unsupported providers, shared
-  sidecars, and partial failures stay reported. Codex can recover some missing-hook
+  unproved or resumed identity, missing executables and partial failures stay reported.
+  Claude removes UUID-owned sidecars but retains shared `history.jsonl` lines, explicitly
+  listed as residue on an otherwise complete cleanup. Do not blank or rewrite that
+  shared file while Claude might be using it. Codex can recover some missing-hook
   identities from recorded launch evidence, but never from a notification ID alone.
   Retained non-complete journals block pruning. Cleanup never broadens to captain
   or unrelated histories. After fixing the stated cause, repeat `dismiss NAME` for
   a dismissed crew; manual pruning and each launch's detached cleanup pass also retry
-  retained incarnations in age-eligible sessions, without delaying captain startup.
+  retained incarnations at every age, without delaying captain startup. Unchanged
+  failures retry at most daily after the first attempt; `dismiss NAME` bypasses that
+  delay. Cleanup bookkeeping does not restart the seven-day retention clock. A stale
+  `writer-running`, `exit-unknown` or `native-exit-unreported` can recover after positive
+  group/carrier absence or previous-boot evidence plus a successful no-carrier sweep.
+  Live/unproven writers and replaced roots
+  still block deletion; roster status alone is never proof of death. On macOS, zombie-only
+  groups can return EPERM: shutdown keeps polling, then reports
+  `managed-group-absence-unconfirmed` if absence is not established before its deadline.
   Concurrent pruning or cleanup of the same incarnation reports cleanup already in
   progress instead of waiting. Brief shared history-metadata writes get up to five
   seconds to finish before cleanup reports pending. Check `prune.json` beside the

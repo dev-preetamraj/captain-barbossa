@@ -243,7 +243,7 @@ def _prune_sessions(project, days, current):
                 and not retired.is_symlink()
             ):
                 _delete_retired(project, retired)
-    directories = [path for path in session_directories(project) if path.name != current]
+    directories = list(session_directories(project))
     if not directories:
         return []
     agents, queried = None, False
@@ -251,11 +251,11 @@ def _prune_sessions(project, days, current):
     removed = []
     for directory in directories:
         opened = _opened(directory)
-        if newest_mtime(directory) >= cutoff:
-            continue
+        last_activity = newest_mtime(directory)
+        old = last_activity < cutoff
         try:
             meta = read_json(directory / "session.json")
-            outcomes = retirement.retry_history(Session(directory, meta))
+            outcomes = retirement.retry_history(Session(directory, meta), automatic=True)
             if outcomes:
                 guardians = [
                     row["guardian_coverage"] for row in outcomes if row.get("guardian_coverage")
@@ -271,8 +271,11 @@ def _prune_sessions(project, days, current):
                         Counter((row.get("state"), row.get("reason")) for row in guardians)
                     ),
                 )
-            # Retry writes manifests; only changes after this baseline invalidate its evidence.
-            activity, registry = newest_mtime(directory), _registry_stamp(project)
+            if directory.name == current or not old or newest_mtime(directory) != last_activity:
+                continue
+            # Include bookkeeping here so any concurrent writer invalidates the evidence.
+            activity = newest_mtime(directory, include_cleanup=True)
+            registry = _registry_stamp(project)
             if _opened(directory) != opened:
                 continue
             if unresolved(directory):
@@ -299,7 +302,7 @@ def _prune_sessions(project, days, current):
                     locks.enter_context(lock(registry_dir / "registry.lock", timeout=0))
                 locks.enter_context(lock(directory / "session.lock", timeout=0))
                 if (
-                    newest_mtime(directory) != activity
+                    newest_mtime(directory, include_cleanup=True) != activity
                     or _registry_stamp(project) != registry
                     or _opened(directory) != opened
                 ):

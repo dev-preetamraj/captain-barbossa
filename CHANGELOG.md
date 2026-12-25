@@ -6,6 +6,25 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.64.6] - 2026-12-25
+
+### Fixed
+
+- Detached native-history retries now run at every session age, including stopped
+  writers left in the current roster, without delaying captain startup. Lost exit
+  reports recover only with positive process-absence or previous-boot evidence plus
+  a successful no-carrier sweep. Unchanged failed cleanup retries are limited to once
+  a day after the first attempt; explicit dismissal still retries immediately.
+  Cleanup bookkeeping no longer restarts the seven-day retention clock.
+  macOS zombie-only group permission errors now poll until absence or the shutdown
+  deadline, never treating EPERM as death or signalling after guard reaping.
+- Claude cleanup removes recorded UUID sidecars and newly recorded `/clear`
+  sessions; missing hooks recover only already-owned Claude/pi UUIDs. Shared Claude
+  prompt-history lines remain explicitly reported residue, not a pruning blocker.
+  Missing transcript directories are idempotent; replaced roots remain protected.
+- Grok native deletion settles its recorded local session after verified shutdown,
+  including nonzero exits, instead of remaining permanently partial after success.
+
 ## [0.64.5] - 2026-12-25
 
 ### Fixed

@@ -389,7 +389,7 @@ class NativeHistoryCleanupTests(unittest.TestCase):
             )
             run.assert_not_called()
 
-    def test_claude_only_removes_exact_owned_transcript_and_reports_partial(self):
+    def test_claude_removes_owned_files_and_reports_retained_shared_recall(self):
         self.prepare("claude")
         identity = self.record()["session_ids"][0]
         directory = self.home / ".claude" / "projects" / "project"
@@ -404,14 +404,115 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         sidecar.mkdir()
         self.observe(identity, transcript_path=str(transcript))
         result = native_history.cleanup(self.crew)
-        self.assertEqual(result["state"], "partial")
+        self.assertEqual(result["state"], "complete")
         self.assertFalse(transcript.exists())
         self.assertEqual(unrelated.read_text(), "private")
         self.assertEqual(result["conversation_cleanup"], "removed")
         self.assertEqual(result["remaining_artifacts"]["shared_prompt_recall"], str(recall))
-        self.assertEqual(result["remaining_artifacts"]["session_sidecars"], [str(sidecar)])
+        self.assertEqual(
+            result["remaining_artifacts"]["shared_prompt_recall_status"], "retained-not-rewritten"
+        )
         self.assertEqual(recall.read_text(), "shared prompt recall")
-        self.assertTrue(sidecar.is_dir())
+        self.assertFalse(sidecar.exists())
+        self.assertFalse(native_history.pending(self.session.directory))
+
+    def test_claude_retry_removes_uuid_sidecars_after_transcript_already_gone(self):
+        self.prepare("claude")
+        record = self.record()
+        identity = record["session_ids"][0]
+        root = Path(record["native_root"])
+        owned = [root / name / identity for name in ("file-history", "tasks", "session-env")]
+        owned.append(root / "projects" / "p" / identity)
+        for directory in owned:
+            directory.mkdir(parents=True)
+            (directory / "private.txt").write_text("crew")
+            other = directory.with_name(str(uuid.uuid4()))
+            other.mkdir()
+            (other / "keep").write_text("user")
+        record.update(
+            state="partial", reason="shared-history-or-sidecars-unverified", observed=True
+        )
+        store.write_json(native_history._path(self.crew), record)
+        result = native_history.cleanup(self.crew)
+        self.assertEqual(result["state"], "complete")
+        self.assertTrue(all(not directory.exists() for directory in owned))
+        self.assertEqual(len(list(root.glob("**/keep"))), 4)
+
+    def test_claude_missing_transcript_parent_is_already_removed_not_error(self):
+        self.prepare("claude")
+        identity = self.record()["session_ids"][0]
+        transcript = self.home / ".claude" / "projects" / "gone" / f"{identity}.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text("{}\n")
+        self.observe(identity, transcript_path=str(transcript))
+        transcript.unlink()
+        transcript.parent.rmdir()
+        self.assertEqual(native_history.cleanup(self.crew)["state"], "complete")
+
+    def test_claude_sidecar_symlink_never_removes_target(self):
+        self.prepare("claude")
+        identity = self.record()["session_ids"][0]
+        target = self.root / "user"
+        target.mkdir()
+        (target / "keep").write_text("private")
+        link = self.home / ".claude" / "file-history" / identity
+        link.parent.mkdir(parents=True)
+        link.symlink_to(target, target_is_directory=True)
+        self.assertEqual(native_history.cleanup(self.crew)["state"], "partial")
+        self.assertEqual((target / "keep").read_text(), "private")
+
+    def test_missing_hook_recovers_only_reserved_claude_and_pi_transcripts(self):
+        for provider in ("claude", "pi"):
+            with self.subTest(provider=provider):
+                self.incarnation = uuid.uuid4().hex
+                self.crew.record["incarnation_id"] = self.incarnation
+                self.prepare(provider)
+                record = self.record()
+                identity = record["session_ids"][0]
+                directory = Path(record["native_root"])
+                if provider == "claude":
+                    directory = directory / "projects" / "p"
+                directory.mkdir(parents=True, exist_ok=True)
+                transcript = directory / f"{identity}.jsonl"
+                transcript.write_text("{}\n")
+                self.assertEqual(native_history.cleanup(self.crew)["state"], "complete")
+                self.assertFalse(transcript.exists())
+
+    def test_pi_unrecorded_uuid_is_not_swept_up_by_exclusive_directory(self):
+        self.prepare("pi")
+        path = Path(self.record()["native_root"]) / f"{uuid.uuid4()}.jsonl"
+        path.write_text("private")
+        result = native_history.cleanup(self.crew)
+        self.assertEqual(result["reason"], "unobserved-files")
+        self.assertTrue(path.exists())
+
+    def test_claude_recall_is_unchanged_with_concurrent_appender(self):
+        self.prepare("claude")
+        root = Path(self.record()["native_root"])
+        root.mkdir()
+        recall = root / "history.jsonl"
+        initial = json.dumps({"sessionId": self.record()["session_ids"][0]}) + "\n"
+        recall.write_text(initial)
+        start = threading.Event()
+
+        def append():
+            with recall.open("a") as stream:
+                start.set()
+                for index in range(1000):
+                    stream.write(json.dumps({"sessionId": "user", "index": index}) + "\n")
+                    stream.flush()
+
+        worker = threading.Thread(target=append)
+        worker.start()
+        self.assertTrue(start.wait(2))
+        try:
+            self.assertEqual(native_history.cleanup(self.crew)["state"], "complete")
+        finally:
+            worker.join(5)
+        self.assertFalse(worker.is_alive())
+        lines = recall.read_text().splitlines()
+        self.assertEqual(lines[0], initial.rstrip())
+        self.assertEqual([json.loads(line)["index"] for line in lines[1:]], list(range(1000)))
 
     def test_claude_absent_config_dir_is_not_synthesized(self):
         with patch.dict("os.environ"):
@@ -452,7 +553,7 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         self.assertFalse(self.record()["ambiguous"])
         self.assertEqual(self.record()["transcripts"], [str(transcript)])
 
-    def test_claude_usage_continues_across_clear_without_owning_it(self):
+    def test_claude_clear_records_new_owned_session_and_freezes_usage(self):
         self.prepare("claude")
         identity = self.record()["session_ids"][0]
         directory = self.home / ".claude" / "projects" / "p"
@@ -465,13 +566,12 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         self.observe(identity, source="startup", transcript_path=str(first))
         self.observe(cleared_id, source="clear", transcript_path=str(cleared))
         record = self.record()
-        self.assertEqual(record["session_ids"], [identity])
-        self.assertEqual(record["transcripts"], [str(first)])
-        self.assertEqual(record["usage_transcripts"], [str(cleared)])
+        self.assertEqual(record["session_ids"], [identity, cleared_id])
+        self.assertEqual(record["transcripts"], [str(first), str(cleared)])
         self.assertEqual(usage.usage_for_events(self.crew.events)["tokens"], 12)
         result = native_history.cleanup(self.crew)
-        self.assertEqual(result["state"], "partial")
-        self.assertTrue(cleared.exists())
+        self.assertEqual(result["state"], "complete")
+        self.assertFalse(cleared.exists())
         self.assertEqual(usage.usage_for_events(self.crew.events)["tokens"], 12)
 
     def test_malformed_or_fifo_evidence_fails_closed_without_rewrite(self):
@@ -563,9 +663,9 @@ class NativeHistoryCleanupTests(unittest.TestCase):
                 native_history.cleanup(self.crew)
                 self.assertEqual(run.call_count, 1)
         self.assertEqual(result["deleted_ids"], [identity])
-        self.assertEqual(result["state"], "partial")
+        self.assertEqual(result["state"], "complete")
         self.assertEqual(result["conversation_cleanup"], "native-reported-success")
-        self.assertTrue(native_history.pending(self.session.directory))
+        self.assertFalse(native_history.pending(self.session.directory))
 
     def test_grok_preserves_explicit_original_leader_socket(self):
         identity = self.grok_launch()
@@ -584,7 +684,7 @@ class NativeHistoryCleanupTests(unittest.TestCase):
             ],
         )
         self.assertEqual(run.call_args.args[0], str(self.root))
-        self.assertEqual(result["state"], "partial")
+        self.assertEqual(result["state"], "complete")
 
     def test_grok_ambiguous_leader_socket_refuses_deletion(self):
         self.grok_launch()
@@ -606,12 +706,13 @@ class NativeHistoryCleanupTests(unittest.TestCase):
         self.assertEqual(result["state"], "pending")
         self.assertEqual(result["deleted_ids"], [])
 
-    def test_grok_failed_initial_launch_is_not_proof_of_session_creation(self):
-        self.grok_launch()
+    def test_grok_nonzero_exit_still_cleans_reserved_session_after_proven_shutdown(self):
+        identity = self.grok_launch()
         self.lifetime_read.return_value["native_returncode"] = 1
-        with patch.object(processes, "capture") as run:
-            self.assertEqual(native_history.cleanup(self.crew)["state"], "pending")
-            run.assert_not_called()
+        with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)):
+            result = native_history.cleanup(self.crew)
+        self.assertEqual(result["state"], "complete")
+        self.assertEqual(result["deleted_ids"], [identity])
 
     def test_grok_changed_home_context_does_not_authorize_deletion(self):
         self.grok_launch()
@@ -722,6 +823,7 @@ assert.equal(readFileSync(target, 'utf8'), 'kept');
             text += codex_history.marker(self.incarnation) + "\n"
         self.lifetime_read.return_value = {
             "argv": ["/mock/native", "-c", "developer_instructions=" + json.dumps(text)],
+            "state": "claimed",
             "crew_id": "jack",
             "incarnation_id": self.incarnation,
             "root": str(self.root),
@@ -1449,12 +1551,73 @@ assert.equal(readFileSync(target, 'utf8'), 'kept');
             )
             run.assert_not_called()
 
+    def test_automatic_unresolved_identity_retries_daily_but_dismiss_is_immediate(self):
+        self.codex_launch()
+        self.session.meta = {"crew": {}}
+        with (
+            patch.object(retirement.time, "time", return_value=1000) as clock,
+            patch.object(codex_history, "inventory", return_value=({}, 0)) as scan,
+        ):
+            self.assertEqual(
+                retirement.retry_history(self.session, automatic=True)[0]["state"], "pending"
+            )
+            self.assertEqual(retirement.retry_history(self.session, automatic=True), [])
+            clock.return_value += 86400 - 1
+            self.assertEqual(retirement.retry_history(self.session, automatic=True), [])
+            self.assertEqual(scan.call_count, 1)
+            clock.return_value += 1
+            self.assertEqual(len(retirement.retry_history(self.session, automatic=True)), 1)
+            self.assertEqual(scan.call_count, 2)
+            self.assertEqual(len(retirement.retry_history(self.session, "jack")), 1)
+            self.assertEqual(scan.call_count, 3)
+
+    def test_changed_manifest_or_lifetime_bypasses_automatic_retry_delay(self):
+        self.codex_launch()
+        self.session.meta = {"crew": {}}
+        with (
+            patch.object(retirement.time, "time", return_value=1000),
+            patch.object(codex_history, "inventory", return_value=({}, 0)) as scan,
+        ):
+            retirement.retry_history(self.session, automatic=True)
+            record = self.record()
+            record["reason"] = "new evidence"
+            store.write_json(native_history._path(self.crew), record)
+            self.assertEqual(len(retirement.retry_history(self.session, automatic=True)), 1)
+            self.lifetime_read.return_value["native_returncode"] = 0
+            self.assertEqual(len(retirement.retry_history(self.session, automatic=True)), 1)
+            self.assertEqual(scan.call_count, 3)
+
+    def test_incomplete_guardian_coverage_is_also_throttled_without_redeleting_root(self):
+        self.codex_launch()
+        identity = self.observe()
+        self.session.meta = {"crew": {}}
+        with (
+            patch.object(retirement.time, "time", return_value=1000) as clock,
+            patch.object(
+                codex_history, "inventory", side_effect=CaptainError("unreadable")
+            ) as scan,
+            patch.object(
+                processes, "capture", return_value=SimpleNamespace(returncode=0)
+            ) as delete,
+        ):
+            outcome = retirement.retry_history(self.session, automatic=True)[0]
+            self.assertEqual(outcome["deleted_ids"], [identity])
+            self.assertEqual(outcome["state"], "complete")
+            self.assertEqual(outcome["guardian_coverage"]["state"], "incomplete")
+            self.assertEqual(retirement.retry_history(self.session, automatic=True), [])
+            self.assertEqual(scan.call_count, 1)
+            clock.return_value += 86400
+            self.assertEqual(len(retirement.retry_history(self.session, automatic=True)), 1)
+            self.assertEqual(scan.call_count, 2)
+            self.assertEqual(delete.call_count, 1)
+
     def test_dismissed_and_superseded_incarnations_retry_but_live_roster_does_not(self):
         self.codex_launch()
         identity = self.observe()
         self.session.meta = {
             "crew": {"jack": {"incarnation_id": self.incarnation, "status": "working"}}
         }
+        self.lifetime_check.return_value = lifetime.Verdict(False, "managed-group-alive")
         with patch.object(lifetime, "revoke") as revoke:
             self.assertEqual(retirement.retry_history(self.session), [])
             revoke.assert_not_called()
@@ -1466,6 +1629,25 @@ assert.equal(readFileSync(target, 'utf8'), 'kept');
         self.lifetime_check.return_value = lifetime.Verdict(True, "owner-lost-group-absent")
         with patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)):
             self.assertEqual(retirement.retry_history(self.session)[0]["deleted_ids"], [identity])
+
+    def test_retry_cleans_dead_current_roster_but_never_revokes_prepared_launch(self):
+        self.codex_launch()
+        identity = self.observe()
+        self.session.meta = {
+            "crew": {"jack": {"incarnation_id": self.incarnation, "status": "working"}}
+        }
+        self.lifetime_read.return_value.update(state="prepared", revoked=False)
+        with patch.object(lifetime, "revoke") as revoke:
+            self.assertEqual(retirement.retry_history(self.session), [])
+            revoke.assert_not_called()
+        self.lifetime_read.return_value["state"] = "exited"
+        with (
+            patch.object(lifetime, "revoke") as revoke,
+            patch.object(processes, "capture", return_value=SimpleNamespace(returncode=0)),
+        ):
+            self.assertEqual(retirement.retry_history(self.session)[0]["deleted_ids"], [identity])
+            revoke.assert_called_once_with(self.session, self.incarnation)
+        self.assertEqual(self.session.meta["crew"]["jack"]["status"], "working")
 
     def test_retained_incarnation_blocks_pruning_after_name_reuse(self):
         self.prepare()

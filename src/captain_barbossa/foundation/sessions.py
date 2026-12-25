@@ -425,15 +425,23 @@ def session(project, pane, session_id=None, create=False, *, allow_dead_workspac
     return Session(directory, meta)
 
 
-def newest_mtime(directory):
-    """Last activity under a session. Naming is not activity: a rename writes name.json,
-    may create session.lock and bumps the directory's own mtime, so none of them count."""
+def newest_mtime(directory, *, include_cleanup=False):
+    """Last real activity, or the full prune evidence baseline including bookkeeping."""
     newest = 0
     for path in directory.rglob("*"):
         if path in (directory / "session.lock", directory / "name.json"):
             continue
         try:
-            newest = max(newest, path.lstat().st_mtime)
+            info = path.lstat()
+            relative = path.relative_to(directory)
+            if not include_cleanup and (
+                stat.S_ISDIR(info.st_mode)
+                or relative.parts[0] == "lifetimes"
+                or (relative.parts[0] == "native-history" and path.suffix != ".jsonl")
+                or (relative.parts[0] == "events" and path.name.endswith(".usage.json"))
+            ):
+                continue
+            newest = max(newest, info.st_mtime)
         except OSError:
             continue
     return newest

@@ -36,6 +36,81 @@ class BackgroundPruneTests(SessionCase):
         os.utime(self.directory / "session.json", (old, old))
         self.enterContext(patch.object(retention, "live_agents", return_value=(set(), set())))
 
+    def test_daily_incomplete_guardians_do_not_restart_seven_day_retention(self):
+        started = int(time.time())
+        os.utime(self.directory / "session.json", (started, started))
+        outcome = {
+            "state": "complete",
+            "reason": "native-delete-succeeded",
+            "guardian_coverage": {"state": "incomplete", "reason": "unreadable"},
+        }
+
+        def retry(current, *, automatic):
+            self.assertTrue(automatic)
+            for name in (
+                "native-history/crew.json",
+                "native-history/crew.retry",
+                "lifetimes/crew.json",
+                "events/crew.usage.json",
+            ):
+                path = current.directory / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                store.write_json(path, outcome)
+                os.utime(path, (time.time(), time.time()))
+            return [outcome]
+
+        with (
+            patch.object(retention.retirement, "retry_history", side_effect=retry),
+            patch.object(retention, "unresolved", return_value=False),
+            patch.object(retention.time, "time", return_value=started) as clock,
+        ):
+            for day in range(7):
+                clock.return_value = started + day * 86400
+                self.assertEqual(retention.prune_sessions(self.project), [])
+                self.assertEqual(sessions.newest_mtime(self.directory), started)
+            clock.return_value = started + 7 * 86400 + 1
+            removed = retention.prune_sessions(self.project)
+            self.assertEqual(
+                removed,
+                [self.directory],
+                store.read_json(store.state_storage(self.project) / "prune.json"),
+            )
+
+    def test_real_native_activity_during_retry_prevents_pruning(self):
+        def retry(current, *, automatic):
+            path = current.directory / "native-history" / "pi-id" / "session.jsonl"
+            path.parent.mkdir(parents=True)
+            store.write_text(path, "turn\n")
+            return []
+
+        with patch.object(retention.retirement, "retry_history", side_effect=retry):
+            self.assertEqual(retention.prune_sessions(self.project), [])
+        self.assertTrue(self.directory.exists())
+
+    def test_cleanup_change_after_evidence_baseline_prevents_pruning(self):
+        def liveness():
+            (self.directory / "lifetimes").mkdir()
+            store.write_json(self.directory / "lifetimes" / "changed.json", {"state": "claimed"})
+            return set(), set()
+
+        with patch.object(retention, "live_agents", side_effect=liveness):
+            self.assertEqual(retention.prune_sessions(self.project), [])
+        self.assertTrue(self.directory.exists())
+
+    def test_history_retry_includes_recent_and_current_sessions_without_pruning_them(self):
+        os.utime(self.directory / "session.json", None)
+        for current in (None, self.directory.name):
+            with (
+                self.subTest(current=current),
+                patch.object(retention.retirement, "retry_history", return_value=[]) as retry,
+                patch.object(retention, "unresolved") as unresolved,
+            ):
+                self.assertEqual(retention.prune_sessions(self.project, current=current), [])
+                retry.assert_called_once()
+                self.assertEqual(retry.call_args.args[0].directory, self.directory)
+                unresolved.assert_not_called()
+                self.assertTrue(self.directory.exists())
+
     def test_opening_existing_session_restores_private_directory_permissions(self):
         self.directory.chmod(0o755)
         sessions.session(self.project, None, self.directory.name)
@@ -72,7 +147,7 @@ class BackgroundPruneTests(SessionCase):
         entered, release = threading.Event(), threading.Event()
         errors, threads = [], []
 
-        def retry(current):
+        def retry(current, **kwargs):
             entered.set()
             if not release.wait(10):
                 raise AssertionError("worker was not released")
@@ -132,7 +207,7 @@ class BackgroundPruneTests(SessionCase):
         self.assertTrue(self.directory.exists())
 
     def test_resume_during_retry_keeps_session_and_does_not_wait_for_cleanup(self):
-        def retry(current):
+        def retry(current, **kwargs):
             sessions.session(self.project, None, self.directory.name)
             return []
 
@@ -191,7 +266,7 @@ class BackgroundPruneTests(SessionCase):
         with store.lock(registry / "registry.lock"):
             pass
 
-        def unlocked(*args):
+        def unlocked(*args, **kwargs):
             with (
                 store.lock(registry / "registry.lock", timeout=0),
                 store.lock(self.directory / "session.lock", timeout=0),

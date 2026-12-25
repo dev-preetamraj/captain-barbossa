@@ -46,6 +46,135 @@ class InteractiveLifetimeTests(SessionCase):
             self.session, self.crew, argv or ["native"], env or {}, self.project
         )
 
+    def native_verdict(self, ref):
+        return lifetime.check(
+            self.session,
+            ref,
+            crew_id="will",
+            incarnation_id=ref,
+            root=str(self.project),
+            worktree=None,
+            closure=False,
+            scope="native",
+        )
+
+    def test_lost_writer_requires_absent_group_and_absent_incarnation_carriers(self):
+        ref = self.prepare()
+        record = lifetime.read(self.session, ref)
+        record.update(state="claimed", revoked=True, group=987654)
+        store.write_json(lifetime._path(self.session, ref), record)
+        with (
+            patch.object(lifetime, "_owner_predates_boot", return_value=False),
+            patch.object(lifetime.os, "killpg", side_effect=ProcessLookupError),
+            patch.object(lifetime, "_carried", return_value=[]) as carriers,
+        ):
+            self.assertTrue(self.native_verdict(ref).ok)
+            carriers.return_value = [123]
+            self.assertFalse(self.native_verdict(ref).ok)
+            carriers.side_effect = CaptainError("scan unavailable")
+            self.assertFalse(self.native_verdict(ref).ok)
+        with (
+            patch.object(lifetime, "_owner_predates_boot", return_value=False),
+            patch.object(lifetime.os, "killpg", return_value=None),
+        ):
+            self.assertFalse(self.native_verdict(ref).ok)
+
+    def test_native_unreported_exit_recovers_from_positive_process_absence(self):
+        ref = self.prepare()
+        record = lifetime.read(self.session, ref)
+        record.update(
+            state="exited",
+            revoked=True,
+            group=987654,
+            receipt_version=2,
+            native_returncode=None,
+            shutdown={
+                "scope": "managed-process-group",
+                "state": "complete",
+                "guard_reaped": True,
+                "group_absent": True,
+            },
+        )
+        store.write_json(lifetime._path(self.session, ref), record)
+        with (
+            patch.object(lifetime, "_owner_predates_boot", return_value=False),
+            patch.object(lifetime.os, "killpg", side_effect=ProcessLookupError),
+            patch.object(lifetime, "_carried", return_value=[]),
+        ):
+            self.assertEqual(self.native_verdict(ref).reason, "owner-lost-group-absent")
+
+    def test_legacy_missing_group_requires_previous_boot_and_free_owner(self):
+        ref = self.prepare()
+        record = lifetime.read(self.session, ref)
+        record.update(state="claimed", revoked=True)
+        store.write_json(lifetime._path(self.session, ref), record)
+        with patch.object(lifetime, "_owner_predates_boot", return_value=False):
+            self.assertEqual(self.native_verdict(ref).reason, "exit-unknown")
+        with (
+            patch.object(lifetime, "_owner_predates_boot", return_value=True),
+            patch.object(lifetime, "_carried", return_value=[]),
+        ):
+            self.assertEqual(self.native_verdict(ref).reason, "native-writer-previous-boot")
+            with store.lock(lifetime._path(self.session, ref, ".owner"), timeout=0):
+                self.assertFalse(self.native_verdict(ref).ok)
+
+    def test_revoke_preserves_previous_boot_proof_before_rewriting_receipt(self):
+        ref = self.prepare()
+        record = lifetime.read(self.session, ref)
+        record.update(state="claimed")
+        store.write_json(lifetime._path(self.session, ref), record)
+        with patch.object(lifetime, "_owner_predates_boot", return_value=True):
+            lifetime.revoke(self.session, ref)
+        with (
+            patch.object(lifetime, "_owner_predates_boot", return_value=False),
+            patch.object(lifetime, "_carried", return_value=[]),
+        ):
+            self.assertEqual(self.native_verdict(ref).reason, "native-writer-previous-boot")
+
+    def test_previous_boot_never_overrides_a_live_carrier_or_failed_sweep(self):
+        ref = self.prepare()
+        record = lifetime.read(self.session, ref)
+        record.update(state="claimed", revoked=True, group=987654, native_writer_previous_boot=True)
+        store.write_json(lifetime._path(self.session, ref), record)
+        with (
+            patch.object(lifetime.os, "killpg", return_value=None),
+            patch.object(lifetime, "_owner_predates_boot", return_value=True),
+            patch.object(lifetime, "_carried", return_value=[123]) as carriers,
+        ):
+            self.assertEqual(
+                self.native_verdict(ref), lifetime.Verdict(False, "managed-group-alive")
+            )
+            carriers.assert_called_once_with(ref)
+            for error in (
+                CaptainError("scan failed"),
+                OSError("hidden"),
+                subprocess.TimeoutExpired("ps", 1),
+            ):
+                carriers.side_effect = error
+                self.assertFalse(self.native_verdict(ref).ok)
+            carriers.side_effect = None
+            carriers.return_value = []
+            self.assertEqual(self.native_verdict(ref).reason, "native-writer-previous-boot")
+
+    def test_boot_proof_requires_last_launch_write_as_well_as_owner_file(self):
+        ref = self.prepare()
+        path = lifetime._path(self.session, ref, ".owner")
+        with (
+            patch.object(lifetime.sys, "platform", "darwin"),
+            patch.object(
+                lifetime.subprocess, "run", return_value=Mock(stdout="{ sec = 100, usec = 0 }")
+            ),
+            patch.object(
+                type(path),
+                "stat",
+                side_effect=[
+                    Mock(st_mtime=1, st_ctime=1),
+                    Mock(st_mtime=101, st_ctime=101),
+                ],
+            ),
+        ):
+            self.assertFalse(lifetime._owner_predates_boot(path))
+
     def test_app_close_requires_writer_receipt_and_preserves_uncertain_endpoint(self):
         terminal = TerminalIdentity("herdr-app", "/core.sock", "t2", "workspace", "tab", "pane")
         self.crew.update(
@@ -409,6 +538,53 @@ class InteractiveLifetimeTests(SessionCase):
                 self.assertEqual(stopped.reason, "managed-group-absence-unconfirmed")
                 self.assertFalse(job.finish().ok)
 
+    def permission_shutdown(self, disappears):
+        ref = self.prepare()
+        with lifetime.claim(self.session, ref) as job:
+            job._guard = Mock(pid=987654)
+            job._guard.wait.return_value = -signal.SIGKILL
+            calls = []
+
+            def signal_group(group, signum):
+                self.assertEqual(group, 987654)
+                calls.append(signum)
+                if job._reaped:
+                    self.assertEqual(signum, 0)
+                if signum == 0 and disappears and calls.count(0) == 2:
+                    raise ProcessLookupError()
+                raise PermissionError(1, "zombie-only or inaccessible group")
+
+            with (
+                patch.object(lifetime.os, "killpg", side_effect=signal_group),
+                patch.object(job, "_drain"),
+                patch.object(lifetime, "_LINUX", False),
+                patch.object(
+                    lifetime, "_duration", side_effect=lambda name: int(name == "shutdown_timeout")
+                ),
+                patch.object(lifetime.time, "monotonic", side_effect=[0, 0, 0, 0, 0.1, 2]),
+            ):
+                result = job.shutdown()
+            self.assertEqual(calls, [signal.SIGTERM, signal.SIGCONT, signal.SIGKILL, 0, 0])
+            return result
+
+    def test_shutdown_polls_eperm_until_esrch_without_signalling_after_reap(self):
+        self.assertEqual(self.permission_shutdown(True), lifetime.Verdict(True, "group-absent"))
+
+    def test_shutdown_eperm_until_deadline_is_unconfirmed_not_failed(self):
+        self.assertEqual(
+            self.permission_shutdown(False),
+            lifetime.Verdict(False, "managed-group-absence-unconfirmed"),
+        )
+
+    def test_lost_owner_eperm_is_never_proof_of_death(self):
+        with (
+            patch.object(lifetime.os, "killpg", side_effect=PermissionError(1, "inaccessible")),
+            patch.object(lifetime, "_carried") as carriers,
+        ):
+            result = lifetime._lost_owner({"group": 987654}, "native")
+        self.assertEqual(result, lifetime.Verdict(False, "managed-group-alive"))
+        carriers.assert_not_called()
+
     def test_reused_group_or_permission_error_retains_and_never_signals_after_reap(self):
         ref = self.prepare()
         with lifetime.claim(self.session, ref) as job:
@@ -425,7 +601,7 @@ class InteractiveLifetimeTests(SessionCase):
             with (
                 patch.object(lifetime.os, "killpg", side_effect=occupied),
                 patch.object(job, "_drain"),
-                patch.object(lifetime.time, "monotonic", side_effect=[0, 100, 100, 100]),
+                patch.object(lifetime.time, "monotonic", side_effect=[0, 100, 100, 100, 200]),
             ):
                 self.assertFalse(job.shutdown().ok)
             self.assertFalse(job.finish().ok)

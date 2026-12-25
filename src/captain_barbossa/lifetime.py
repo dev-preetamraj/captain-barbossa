@@ -667,6 +667,9 @@ class ManagedJob:
             os.killpg(self._guard.pid, signum)
         except ProcessLookupError:
             self.invalidate("guard-group-lost-before-reap")
+        except PermissionError:
+            # Darwin can report EPERM for an all-zombie group; absence still needs ESRCH.
+            pass
 
     def _restore_terminal(self):
         if self._terminal is None:
@@ -721,6 +724,9 @@ class ManagedJob:
                     self._shutdown = Verdict(not self._failure, self._failure or "group-absent")
                     self._count_survivors()
                     break
+                except PermissionError:
+                    # A zombie-only or inaccessible group is not yet proven absent.
+                    pass
                 if time.monotonic() >= deadline:
                     self.invalidate("managed-group-absence-unconfirmed")
                     break
@@ -860,6 +866,8 @@ def revoke(session, ref):
     session = _session(session)
     with store.lock(_path(session, ref, ".lock")):
         record = read(session, ref)
+        if not record["revoked"] and _owner_predates_boot(_path(session, ref, ".owner")):
+            record["native_writer_previous_boot"] = True
         record["revoked"] = True
         _write(session, ref, record)
 
@@ -969,11 +977,36 @@ def _shutdown_verdict(record, scope):
     if scope == "native":
         # Only the native process writes its history; the guard reaped it, escapes aside.
         if type(record["native_returncode"]) is not int:
-            return Verdict(False, "native-exit-unreported")
+            verdict = _lost_owner(record, scope)
+            return verdict if verdict.ok else Verdict(False, "native-exit-unreported")
         return Verdict(True, "native-process-reaped")
     if (shutdown.get("escape_evidence"), shutdown.get("escape_state")) not in _NO_ESCAPE:
         return Verdict(False, "descendant-escape-unexcluded")
     return Verdict(True, "managed-group-stopped")
+
+
+def _owner_predates_boot(path):
+    """Both the owner file and its last launch-state write must predate this boot."""
+    try:
+        if sys.platform == "darwin":
+            result = subprocess.run(
+                ["/usr/sbin/sysctl", "-n", "kern.boottime"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=True,
+            )
+            match = re.search(r"\bsec = (\d+),", result.stdout)
+            boot = int(match[1]) if match else 0
+        elif sys.platform.startswith("linux"):
+            match = re.search(r"^btime (\d+)$", Path("/proc/stat").read_text(), re.M)
+            boot = int(match[1]) if match else 0
+        else:
+            return False
+        infos = [item.stat() for item in (path, path.with_suffix(".json"))]
+        return all(0 < stamp < boot for info in infos for stamp in (info.st_mtime, info.st_ctime))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
 
 
 def check(
@@ -1005,7 +1038,30 @@ def check(
                     return Verdict(False, "not-revoked")
                 if closure and record.get("close_state") not in {"not-requested", "closed"}:
                     return Verdict(False, "close-unconfirmed")
-                return _shutdown_verdict(record, scope)
+                verdict = _shutdown_verdict(record, scope)
+                if (
+                    verdict.reason == "managed-shutdown-unconfirmed"
+                    and scope == "native"
+                    and record.get("group")
+                ):
+                    recovered = _lost_owner(record, scope)
+                    if recovered.ok:
+                        return recovered
+                if (
+                    not verdict.ok
+                    and scope == "native"
+                    and (
+                        record.get("native_writer_previous_boot") is True
+                        or _owner_predates_boot(_path(session, ref, ".owner"))
+                    )
+                ):
+                    # Boot wall-clock timestamps can move; exclude current carriers as well.
+                    try:
+                        if not _carried(record["incarnation_id"]):
+                            return Verdict(True, "native-writer-previous-boot")
+                    except (OSError, CaptainError, subprocess.SubprocessError):
+                        pass
+                return verdict
     except (CaptainError, OSError, KeyError, TypeError, ValueError, AttributeError):
         return Verdict(False, "missing-invalid-or-owned")
 
