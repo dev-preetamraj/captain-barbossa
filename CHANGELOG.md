@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.64.7] - 2026-12-26
+
 ### Changed
 
 - User docs now recommend the Herdr desktop app first and describe Herdr TUI as the
