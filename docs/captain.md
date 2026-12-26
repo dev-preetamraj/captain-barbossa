@@ -174,12 +174,22 @@ A successful panel launch replaces the automatic usage dashboard on either host.
 
 The Agents sidebar's Huddle cards discover captains from terminal session labels,
 including captains with no crew or an absent or ended space-registry entry.
-Crew avatars appear immediately from their parent labels and native status;
-finished terminals remain visible. Session snapshots enrich the cards with the
-captain model, questions, background reports and usage. Outside a Git repository,
-Huddle shows the model without a branch label or separator. Unknown totals are omitted.
-Click a card or title to focus its captain, or a crew avatar to select and focus
-that crew; navigation rechecks terminal identity before focusing.
+Each card shows the space, status and time in that status, then the provider
+icon and session title. A lighter border marks the focused terminal's session,
+including when a crew terminal opens inline in the right panel.
+Hover for the captain model and Git branch, when known.
+Click the card or title to focus its captain. Navigation rechecks terminal
+identity before focusing.
+
+An amber **!** line names the first crew that [needs attention](crew.md#recruiting-crew)
+and why: asked a question, needs a grant, failed, or was lost. Hover over it
+for the crew's assignment. If you see **+N**, the tooltip also lists up to
+five more names, why each needs you, and how many more remain.
+
+When no crew needs attention, a third line appears only if crew are working
+or done. Click the counts to focus the captain and show the
+**Captain** tab. If the space isn't bound to that session, the click only
+focuses the captain.
 
 Captain installs and selects a personal `captain` layout without editing Herdr's
 shipped layout or mods. Huddle cards replace the Agents block on the left;
@@ -188,11 +198,12 @@ active, installation switches to the main layout and back to reload the mods,
 then restores the previously focused pane.
 
 The Captain tab on the right shows the active space's captain and crew, with
-status and task rows. Click a row or Huddle avatar to open a background report
-or a verified live terminal. A terminal with an existing pane opens there;
-a pane-less terminal opens inline in the panel. Click the same avatar again to
-restore the previous panel view without stopping the crew. There is no separate
-crew details screen or return binding.
+status and task rows. Click a row or the card's **!** line to open a background
+report or a verified live terminal. A terminal with an existing pane opens there;
+a pane-less terminal opens inline in the panel. Click the same **!** line again
+to restore the previous panel view without stopping the crew. This works only
+while that line still names the crew. There is no separate crew details screen
+or return binding.
 
 The overview includes expandable installed-version release notes. With no crew,
 it shows a bundled engineering concept or Captain tip. Only clicking **Next tip**

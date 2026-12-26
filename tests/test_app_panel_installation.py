@@ -565,21 +565,21 @@ import { Huddle } from './huddle.js';
 export default class Fixture extends View {
   init(_props, cx) { this.huddle = new Huddle(cx); }
   render() {
-    this.huddle.syncActiveSpace(spaces());
-    const active = this.huddle.activeSpace;
-    if (!active) this.huddle.foldOverrides.add('captain');
+    const active = spaces().find(s => s.active)?.id;
     const a = {address: 'captain', space: active ?? 'space', space_name: 'acme-web',
-      status: 'working', program: {name: 'pi'}};
+      status: 'idle', program: {name: 'pi'}, labels: {'captain.session': 's', 'captain.project': '/project'}};
     const row = {name: 'Elizabeth', incarnation_id: 'i', terminal_id: 'crew',
       state: 'asked', text: 'Retry policy for failed webhooks?', age_s: 120, model: 'opus'};
-    this.huddle.contexts.set(a.space, {binding: {session: 's'}, snapshot: {
+    this.huddle.contexts.set(a.space, {binding: {session: 's', project: '/project'}, snapshot: {
       captain_terminal_id: 'captain', title: 'Checkout v2 rollout', branch: 'feat/checkout-v2',
       crew: [row], background: [{...row, name: 'Gibbs', terminal_id: null,
         execution: 'background', state: 'done'}],
       cost_usd: 8.69, tokens: 1400000,
     }});
-    return this.huddle.card({}, a, [{address: 'crew', state: 'live',
-      labels: {'captain.parent': 'captain', 'captain.crew': 'Elizabeth'}}], {}, 2520000);
+    const session = this.huddle.session(a, [{address: 'crew', state: 'live',
+      labels: {...a.labels, 'captain.parent': 'captain', 'captain.crew': 'Elizabeth',
+        'captain.space': a.space, 'captain.incarnation': 'i'}}]);
+    return this.huddle.card({}, session, {}, 2520000);
   }
 }
 """

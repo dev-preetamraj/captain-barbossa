@@ -142,9 +142,9 @@ as a split target for new crew.
 
 ## Herdr app Captain panel
 
-With the [side panel](captain.md#side-panel) enabled, Huddle expands the captain
-cards in the active space and collapses the others. Use a card's chevron to
-expand or collapse it until you switch spaces.
+With the [side panel](captain.md#side-panel) enabled, the **Agents** sidebar
+shows a compact card for each captain. Click a session's working and done
+counts to focus it and show **Captain** if the space is bound to that session.
 
 If the Captain layout is already active, installing the panel reloads the running
 mods by switching to the main layout and back. Captain then restores focus to the
@@ -155,17 +155,19 @@ Switching to a space without one hides the tab and its contents. Switching back
 restores the space’s saved panel choice. When the captain exits to a shell, the
 terminal tab shows the shell name instead of **Captain Barbossa**.
 
-Click a crew avatar in Huddle to open its pane-less terminal or, for background
-crew, its report. The inline terminal takes its frame styling from the main
-terminal. While an inline terminal is open, the panel tab shows the crew name and
-the header shows `Crew name | Captain title`. Reports render as Markdown, with raw HTML shown as
-literal text. **Find in report** highlights a match; **Next** cycles through matches.
-Click the same avatar again to restore the previous panel view without stopping
-the crew. Dismissing the crew while its terminal or report is open returns to the Captain overview.
+Click the amber **!** line on a card to open the named crew's terminal or
+background report. For a report, select its space first. The inline terminal
+takes its frame styling from the main terminal. While it's open, the panel tab
+shows the crew name and the header shows `Crew name | Captain title`. Reports
+render as Markdown, with raw HTML shown as literal text. **Find in report**
+highlights a match; **Next** cycles through matches. Click the same **!** line
+again to restore the previous panel view without stopping the crew. This works
+only while that line still names the crew. Dismissing the crew while its
+terminal or report is open returns to the Captain overview.
 
 With no crew member selected, the **Captain** tab shows the active space, its captain,
-and each crew member's status and task. Click a row to open the same terminal or
-report as its Huddle avatar. The overview refreshes only while visible and marks
+and each crew member's status and task. Click a row to open that crew member's
+terminal or report. The overview refreshes only while visible and marks
 old data as stale. When release information is available, expand **What’s new in
 Captain** to read the installed version's notes at the bottom of the tab. Long
 notes scroll separately from the crew list, keeping the heading in view so you

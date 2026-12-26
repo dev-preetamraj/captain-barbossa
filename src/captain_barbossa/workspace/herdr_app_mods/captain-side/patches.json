@@ -5,5 +5,7 @@
   ],
   ["import { div, image, svg } from \"gpui-kit\";", "import { div, image, svg } from \"gpui-kit\";\nimport { Huddle } from \"./huddle.js\";"],
   ["    this.persist = persist;", "    this.persist = persist;\n    this.huddle = new Huddle(cx);"],
-  ["        const kids = helpers.get(a.address);", "        const card = this.huddle.card(t, a, all, titles.get(a.address), now - this.changed[a.address].at);\n        if (card) return [card];\n        const kids = helpers.get(a.address);"]
+  ["    this.track(list, now);", "    const sessions = this.huddle.sessions(list, all);\n    this.track(list.map(a => sessions.get(a.address) ?? a), now);"],
+  ["agent: a, state: status(a)", "agent: a, state: rail ? status(a) : sessions.get(a.address)?.status ?? status(a)"],
+  ["        const kids = helpers.get(a.address);", "        const session = sessions.get(a.address);\n        if (session) return [this.huddle.card(t, session, titles.get(a.address), now - this.changed[a.address].at)];\n        const kids = helpers.get(a.address);"]
 ]
