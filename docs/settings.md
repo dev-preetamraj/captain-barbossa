@@ -9,15 +9,18 @@ Use optional settings files to share project defaults or set your own preference
 
 ## Herdr desktop app behavior
 
-Host detection needs no new Captain setting. In app sessions, foreground crew use
-tabs regardless of `[crew] placement` or TUI layout shapes. Concrete split requests
-fail. `[panel] enabled` installs and selects the [desktop side panel](captain.md#desktop-side-panel)
-at launch. The manual `panel` command is for Herdr TUI only. If no panel opens,
+Host detection needs no new Captain setting. In app sessions, foreground crew ignore
+`[crew] placement` and TUI layout shapes. Concrete split requests fail. `[panel] enabled`
+installs and selects the [desktop side panel](captain.md#desktop-side-panel)
+at launch. With that panel on, crew are pane-less terminals that open inline in the
+panel. Without it, crew open in unfocused tabs. The manual `panel` command is for
+Herdr TUI only. If no panel opens,
 `[dashboard] enabled` opens an unfocused Dashboard tab instead of splitting the
 captain's pane. The app does not use `[dashboard] ratio`.
 
 All provider, model, permission and checkout settings otherwise keep their normal
-layering. `HERDR_APP_HOME` selects the app control socket; the terminal's
+layering, except `[crew] transport`: in the app only pi crew use protocol transport,
+and Codex crew use the pane transport. `HERDR_APP_HOME` selects the app control socket; the terminal's
 `HC_TERMINAL_SOCKET` independently selects Core, and their placement labels must
 agree. Do not fabricate either terminal identity.
 
@@ -46,7 +49,7 @@ to another checkout.
 New sessions bind their execution checkout once. Project settings, repo memory and
 rulebook inputs come from that checkout, even when a command runs from main. Shared
 crew use it too; isolated crew are refused in a linked captain checkout. Missing or
-replaced bound checkouts are refused, never redirected to main. Sessions predating
+replaced bound checkouts are refused, never redirected to main. Captain compares saved checkout identities by inode and ignores the device number, so a reboot that renumbers the volume does not make a checkout look replaced. Sessions predating
 this binding continue to use their saved project root. Discovery does not make a
 hand-made worktree owned or removable by captain.
 
@@ -114,7 +117,8 @@ and is exactly what `captain init` writes. The tables cover:
   `transport`: `"protocol"` (shipped) runs Codex through a captain-owned app-server
   with a native remote TUI pane, and pi through an authenticated extension socket
   alongside its native TUI. `"pane"` falls back to pane-driven Codex/pi.
-  Claude, grok and background crew ignore it. See [crew](crew.md).
+  Claude, grok and background crew ignore it. In the Herdr desktop app only pi uses
+  protocol transport. See [crew](crew.md).
 - `[memory]`: whether `--scope user` preferences auto-load (`user_enabled`, which a
   project can set false) and their total size cap (`user_limit`, refused at 16000 or
   more so the 32000-character launch digest cut never reaches them). See
@@ -184,7 +188,7 @@ file that simply does not exist is not an error: that is the normal case.
 | `crew.agent` | Empty | Follow the captain's provider |
 | `crew.model` | `cheap` | Default recruitment tier |
 | `crew.placement` | `auto` | Next available declared slot |
-| `crew.transport` | `protocol` | Owned transport for foreground Codex and pi |
+| `crew.transport` | `protocol` | Owned transport for foreground Codex and pi (pi only in the Herdr desktop app) |
 | `crew.isolation_enabled` | `false` | Enable optional isolated checkouts |
 | `crew.checkout` | `auto` | Checkout selection when isolation is enabled |
 | `crew.wait_timeout` | `86400` | Default wait timeout in seconds |

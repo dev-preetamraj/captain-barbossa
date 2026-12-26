@@ -42,7 +42,8 @@ TOTAL includes retired(1): 3.10M tok/$0.56; USD list est; rounded
 A `CAPTAIN` row leads the table, followed by one row per crew in recruitment
 order. Captain usage appears when the dashboard can read native usage data.
 The dashboard reads the roster each frame, so new recruits appear on the next
-refresh. Unavailable values show `-`.
+refresh. An unknown cost shows `$?`; any other unavailable value shows `-`. With no
+crew the frame is the header and `No crew.`
 
 - `AGENT` is `provider/model`, with a trailing `-YYYYMMDD` and the provider's
   own prefix dropped (`claude-opus-5` reads `claude/opus-5`). The model comes from usage evidence when available, otherwise the launch record.
@@ -68,10 +69,11 @@ spent nothing in the last 10 minutes; it is not burning. That is exactly what
 Will's row above shows: `$0.09` cumulative from work it already did, and a zero
 rate because it has been quiet longer than the window. Cumulative usage remains while the rate falls as timestamped turns leave the window. Price updates or model changes can revise cost estimates.
 
-Zero is not a placeholder for unavailable usage: `-` means
-the value is unknown (no readable usage or no timestamped turns),
-and `$?` means the price could not be resolved. So `$0.00` says "nothing", `-`
-says "cannot tell", and the two are never interchanged.
+Zero is not a placeholder for unavailable usage. `$?` means the cost is unknown:
+the price could not be resolved, or the crew has no readable usage. `-` marks any
+other unknown reading, such as context, tokens, a rate with no timestamped turns,
+or an unavailable status. So `$0.00` says "nothing", and `$?` or `-` says "cannot
+tell". A spend above zero but under half a cent shows `<$0.01`.
 
 ## Cumulative usage and live context
 
@@ -98,7 +100,9 @@ opts into one background refresh attempt when the cache is missing or older than
 a day; frames keep using existing data while it runs. Without cached prices,
 money columns read `$?` rather than a confident `$0.00`.
 Point `[dashboard] prices_file` at a JSON file of the same shape to override
-it, for a negotiated rate or a model LiteLLM does not carry.
+it, for a negotiated rate or a model LiteLLM does not carry. While it is set,
+Captain reads only that file and never refreshes the cache, so `--refresh-prices`
+does nothing.
 
 Context windows prefer the same LiteLLM data and fall back to a small bundled
 table of the Claude models Captain launches, so `CTX NOW` still works on a cold
@@ -115,7 +119,7 @@ context_limit = 225000
 
 Claude usage comes from readable native transcripts. Codex pane-mode usage comes from rollout logs; protocol crew use their owner's cumulative snapshots. Pi usage is readable from recorded native sessions or protocol snapshots, so it is not inherently unavailable.
 
-Pi transcript usage supplies cumulative tokens and native-reported cost, but not current context or a trailing rate. Pi protocol snapshots update after each completed turn, even while the run is still active, and can also supply context occupancy. Protocol snapshots currently provide no timestamped spend series, so their rate is unknown. Grok usage is not supported and remains `-`.
+Pi transcript usage supplies cumulative tokens and native-reported cost, but not current context or a trailing rate. Pi protocol snapshots update after each completed turn, even while the run is still active, and can also supply context occupancy. Protocol snapshots currently provide no timestamped spend series, so their rate is unknown. Grok usage is not supported: a Grok row shows `$?` for cost and `-` for context, tokens and rate.
 
 Protocol Codex cost prices cumulative totals at the current model, so a mid-session model change can skew that estimate. Context limits use a configured override first, then the native limit where supplied; Claude can use cached price data or the bundled fallback.
 
@@ -125,7 +129,9 @@ The frame fits the pane rather than wrapping. Short panes keep the column
 labels, `TOTAL` and its annotation, and fold the crew that do not fit into one
 `MORE(N)` row that sums exactly them; make the pane taller to see them
 individually. Narrow panes drop the optional header line first, then shorten
-model names, then the bar, then the `AGENT` column. The numbers go last.
+model names, then the bar, then the `AGENT` column. The numbers go last. A pane
+that is still too narrow prints `dashboard: widen pane`, the `TOTAL` values and
+any retired spend instead of a table.
 
 In Herdr TUI, when a crew pane splits into the captain's own tab, the dashboard is re-nested
 directly under the captain; otherwise splitting the captain sideways leaves
@@ -207,7 +213,7 @@ generated_notes = false
 | --- | --- | --- |
 | `--once` | Off | Print one frame without a refresh loop |
 | `--interval SECONDS` / `interval` | `2.0` | Refresh cadence; restart the dashboard process to reread the setting |
-| `--refresh-prices` | Off | Request a background price-cache refresh in the running dashboard |
+| `--refresh-prices` | Off | Request a background price-cache refresh in the running dashboard; no effect while `prices_file` is set |
 | `enabled` | `false` | Open a dashboard pane (TUI) or tab (desktop app) at captain launch |
 | `--no-dashboard` | Off | Skip the automatic dashboard for this launch |
 | `ratio` | `0.8` | Share of the TUI split kept by the captain |

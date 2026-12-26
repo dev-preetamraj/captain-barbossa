@@ -13,7 +13,7 @@ wheels = [
 
 [[package]]
 name = "captain-barbossa"
-version = "0.64.6"
+version = "0.64.7"
 source = { editable = "." }
 dependencies = [
     { name = "questionary" },

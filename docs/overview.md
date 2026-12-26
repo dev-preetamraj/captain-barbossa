@@ -10,11 +10,11 @@ Captain Barbossa launches a native agent CLI as your captain, which recruits cre
 
 The captain is the agent you talk to. It recruits crew, assigns tasks and paths, answers questions, waits for reports, and retires completed crew. Crew cannot recruit other crew.
 
-Captain and crew use Claude Code, Codex, pi, or Grok with their own authentication. Terminal sessions run in [Herdr](https://herdr.dev); a pi RPC launch plan also supports a pane-free captain host. Foreground crew have native terminal interfaces; supported read-only background crew have no pane.
+Captain and crew use Claude Code, Codex, pi, or Grok with their own authentication. Terminal sessions run in [Herdr](https://herdr.dev), preferably the desktop app, or in the Herdr TUI; a pi RPC launch plan also supports a pane-free captain host. Foreground crew have native terminal interfaces; supported read-only background crew have no pane. See [Start in the Herdr desktop app](captain.md#start-in-the-herdr-desktop-app) for the app's current limits.
 
 The optional [side panel](captain.md#side-panel) lets you open crew terminals
 and background reports, check session usage, and review changes without
-leaving the captain's tab.
+leaving the captain's tab. It is off by default.
 
 Crew share your checkout by default, including dirty, staged, and untracked files. Give simultaneous writers disjoint files. Optional isolated worktrees keep writable results separate until reviewed and applied.
 

@@ -34,6 +34,7 @@ Session and project memory live outside the repository in the durable state root
 
 New session and project facts append to `memory.jsonl`.
 Legacy session and project `graph.json` files stay and are read in place.
+Captain records the captain provider in session memory at launch. If that write fails, it prints `captain: skipped memory PATH: REASON` on stderr and the launch continues.
 
 Sessions created by an older captain live under
 `<OS temp>/captain-barbossa-<uid>/<hash of project path>/sessions/` and are opened
@@ -204,7 +205,7 @@ reports, original tasks, and message delivery records survive captain restarts;
 legacy crew are not silently adopted into the protocol. See
 [assignments and mail](assignments.md) for explicit completion and acknowledgements.
 
-State reads validate existing directories without repairing them. Symlinks, non-directories, directories owned by another user, and group- or world-writable state directories are refused with the affected path.
+State reads validate existing directories without repairing them. Symlinks, non-directories, directories owned by another user, and group- or world-writable state directories are refused with the affected path. State and lock files must be regular files: a symlink, FIFO or other non-regular file is refused with its path, and the read never blocks.
 
 `memory query TEXT` performs case-insensitive literal substring search over stored
 subjects, relations, and objects in session, project, repo, and user memory. It prints

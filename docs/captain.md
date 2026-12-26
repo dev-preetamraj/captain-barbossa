@@ -1,36 +1,21 @@
 ---
 title: The captain
-description: Launch, name, recover, and resume captain sessions in a terminal or a pi RPC host.
+description: Launch, name, recover, and resume captain sessions in the Herdr app, Herdr TUI or a pi RPC host.
 section: Concepts
 order: 4
 ---
 The captain is the native agent you talk to and the only role allowed to recruit crew. This page covers terminal launches, durable session state, and pane-free integration.
 
-## Start a terminal captain
-
-```sh
-captain --agent claude
-captain --agent codex
-captain --agent pi
-captain --agent grok
-captain --prompt "Inspect this project"
-```
-
-Launch from an interactive Herdr terminal in your project. The tab becomes **Captain Barbossa** and the chosen native CLI receives captain instructions. If you omit `--agent`, `[captain] agent` applies; its shipped empty value prompts for a choice. `[captain] model` can select a model, while its empty default leaves the native CLI's model unchanged.
-
-Outside Herdr, the interactive bootstrap can offer to create a workspace. Captain keeps the provider's native input, authentication, history, and permissions.
-
-A new session started in an existing linked Git worktree binds that checkout while
-sharing main's project identity. The panel, shared crew, approvals, verification,
-dismissal checks, exit cleanup, `inspect`, `do`, `quiet`, and pi RPC launch-plan cwd
-all follow the binding. Coordination stays in the canonical project namespace.
-Settings and repo memory also follow the checkout; see [Settings](settings.md).
-
 ## Start in the Herdr desktop app
 
-Run the same `captain --agent pi` command inside an existing local app terminal.
-Captain detects the host from the terminal's own identity, not keyboard focus.
-App crew open in new tabs in the same space without selecting them.
+The Herdr desktop app is the recommended host. Get it from
+[herdr.dev](https://herdr.dev/download/); Herdr for Mac needs Apple silicon.
+Run `captain --agent pi`, or any launch command from
+[Start a terminal captain](#start-a-terminal-captain), inside an existing local
+app terminal. Captain detects the host from the terminal's own identity, not
+keyboard focus. App crew open in new tabs in the same space without selecting
+them. With the [desktop side panel](#desktop-side-panel) on, they open as
+pane-less terminals that the panel shows inline.
 
 To resume a session from a local app terminal, run `captain --resume` to open
 the picker, pass a name or ID to `--resume`, or run `captain --session ID`.
@@ -45,8 +30,8 @@ reattachment if Captain can still verify its terminal. If reattachment fails,
 
 Enable the [desktop side panel](#desktop-side-panel) to monitor crew and review
 changes in Herdr. The app does not support managed captain checkouts, remote
-spaces, splits, relayout, the TUI panel's embedded viewer or recruitment from
-legacy sessions stored in the temp root.
+spaces, splits, relayout, the manual `captain panel` command, the TUI panel's
+embedded viewer or recruitment from legacy sessions stored in the temp root.
 
 Run `captain dashboard` in an app terminal, or enable `[dashboard]` to open an
 unfocused Dashboard tab at launch when no panel opens. See [Dashboard](dashboard.md).
@@ -58,6 +43,26 @@ cannot reattach, [`dismiss`](crew.md#dismissing) completes cleanup only when the
 reachable Core reports that the terminal is gone. App sessions follow the same
 [age and unresolved-work rules](memory.md#prune-old-sessions) as TUI sessions.
 
+## Start a terminal captain
+
+```sh
+captain --agent claude
+captain --agent codex
+captain --agent pi
+captain --agent grok
+captain --prompt "Inspect this project"
+```
+
+Launch from an interactive terminal in your project: a Herdr app terminal, or the alternative, a terminal in a Herdr TUI workspace. The tab becomes **Captain Barbossa** and the chosen native CLI receives captain instructions. If you omit `--agent`, `[captain] agent` applies; its shipped empty value prompts for a choice. `[captain] model` can select a model, while its empty default leaves the native CLI's model unchanged.
+
+Outside Herdr, the interactive bootstrap can offer to create a Herdr TUI workspace. It never runs in an app terminal. Captain keeps the provider's native input, authentication, history, and permissions.
+
+A new session started in an existing linked Git worktree binds that checkout while
+sharing main's project identity. The panel, shared crew, approvals, verification,
+dismissal checks, exit cleanup, `inspect`, `do`, `quiet`, and pi RPC launch-plan cwd
+all follow the binding. Coordination stays in the canonical project namespace.
+Settings and repo memory also follow the checkout; see [Settings](settings.md).
+
 ## Start a captain in a new worktree
 
 ```sh
@@ -66,7 +71,8 @@ captain --worktree fix/parser --base release --agent pi --no-dashboard
 captain --worktree experiment --worktree-path /path/outside/repo/experiment
 ```
 
-Run this from an interactive shell, inside or outside Herdr, not from a running
+This works in Herdr TUI only; an app terminal refuses it. Run this from an
+interactive shell, inside or outside Herdr, not from a running
 captain. Each invocation creates a new branch and a new checkout, then opens and
 focuses its own Herdr workspace. The captain occupies the first root pane with
 that checkout as its cwd, so the workspace sidebar reflects its branch. Normal
@@ -434,7 +440,7 @@ Use the project and workspace belonging to that session for ordinary terminal op
 | --- | --- |
 | `--agent claude\|codex\|pi\|grok` | Override the configured captain CLI |
 | `--prompt TEXT` | Supply the initial task |
-| `--worktree NAME` | Create a new captain branch, checkout and Herdr workspace |
+| `--worktree NAME` | Create a new captain branch, checkout and Herdr workspace (Herdr TUI only) |
 | `--base REF` | Local base for `--worktree`, defaulting to `main` |
 | `--worktree-path PATH` | Explicit new checkout location outside the repository |
 | `--session ID` | Select existing coordination state |

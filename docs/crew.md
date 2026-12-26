@@ -8,11 +8,14 @@ A crew works one assignment in the captain's checkout or an isolated worktree. T
 
 ## Recruiting crew
 
-In the Herdr desktop app, foreground crew use unfocused tabs in the captain's
-local space. With automatic split direction and target, the app treats
+In the Herdr desktop app, where a foreground crew appears depends on the
+[desktop side panel](captain.md#desktop-side-panel). With the panel on, each crew
+is a pane-less terminal that opens inline in the panel. With it off, each crew
+opens in an unfocused tab in the captain's local space, and with automatic split
+direction and target the app treats
 [`--placement pane`](placement.md#herdr-desktop-app) as a tab request. The app
 rejects concrete split requests and ignores TUI layouts. `captain focus NAME`
-selects the crew tab.
+selects the crew tab, or opens a pane-less crew inline in the panel.
 These are native terminal crew, not the read-only `--background` mode. Mail,
 permissions, completion and managed dismissal still use Captain's protocols.
 
@@ -27,7 +30,8 @@ questions. The command resolves omitted flags, using:
 
 In Herdr TUI, explicit flags win and split flags imply pane placement. The command
 prints the source of agent, model and placement. The TUI placement default reports
-`defaults.toml`; the app reports `Herdr app tabs`.
+`defaults.toml`; the app reports `Herdr app panel` with the panel on and
+`Herdr app tabs` otherwise.
 Only an empty crew agent with no captain metadata needs a picker or explicit
 `--agent` in a non-TTY.
 
@@ -117,7 +121,8 @@ uses a managed app-server and native remote TUI; pi uses its native TUI with a
 private extension bridge. These owners handle mail, approvals, interruption,
 and model changes without relying on terminal scraping for protocol delivery.
 `transport = "pane"` selects pane-driven delivery. Claude and Grok retain pane
-transport; background runs are separate from this choice.
+transport; background runs are separate from this choice. In the Herdr desktop
+app only pi uses protocol transport, and Codex crew use pane transport.
 
 ## Native-history cleanup
 
@@ -141,7 +146,8 @@ with this residue explicitly listed; those shared lines do not block pruning.
 pi removes recorded UUID transcripts from its private session directory; unknown files
 stay pending rather than being swept up. Grok uses `sessions delete UUID` in the saved
 launch context, and Codex uses `delete UUID --force`. Successful native deletion settles
-the recorded local IDs, not arbitrary unrecorded or cloud sessions. Background Codex
+the recorded local IDs, not arbitrary unrecorded or cloud sessions. Grok deletion runs
+once shutdown is verified, even when the native CLI exited nonzero. Background Codex
 `--ephemeral` and pi `--no-session` are verified against the actual launch arguments
 before recording `native-no-history`.
 
@@ -246,8 +252,11 @@ Lifecycle:
 4. A complete result document becomes `done` with the report (at most 4000
    characters in the delivery; the whole report is kept beside the run record).
    Anything else closes the assignment with an `error` delivery:
-   `[background-failed]`, `[background-timeout]`, `[background-output-limit]` or
-   `[background-cancelled]`. `status` shows those as `state:failed`, never done.
+   `[background-failed]`, `[background-timeout]`, `[background-output-limit]`,
+   `[background-cancelled]`, `[background-lifetime]` (an unmanaged legacy launch is
+   retained), `[background-output]` (the output readers failed or stayed active) or
+   `[background-shutdown]` (shutdown could not be verified). `status` shows those as
+   `state:failed`, never done.
 5. A free lock with no recorded outcome means the owner was lost. The guard holds a
    pipe only the owner writes to, so the owner's death, however and whenever it
    happens (before the CLI starts, after it exits, or between TERM and KILL), closes
@@ -291,7 +300,9 @@ New recruits receive separate crew-incarnation, assignment, and message IDs.
 `crew --owns PATH --allow ACTION` records ownership and grants; repeat either
 flag as needed. `read` and `search` are always granted. Other actions are `edit`,
 `test`, `build`, `format`, `commit`, `version`, and `delete`. Overlapping active
-ownership in the same checkout is refused. `check edit` also permits claiming
+ownership in the same checkout is refused. `--allow edit` needs at least one owned
+path, from `--owns` or inherited through `--handoff`; without one the command fails
+with `[missing-owned-paths]`. With an owned path, `check edit` also permits claiming
 unowned, unprotected checkout paths through the native edit tool; other mutation
 actions require owned paths.
 An owned path may be absolute, outside the checkout: it is recorded resolved, runs
@@ -519,6 +530,8 @@ name reports the available choices.
 - **Other foreground crew:** `focus` switches to the crew's tab if needed and
   focuses its registered agent when available. For a protocol crew it selects
   the tab and prints the viewer pane ID.
+- **Pane-less app crew:** `focus` selects the app space and asks the
+  [desktop side panel](captain.md#desktop-side-panel) to open the crew inline.
 - **Background crew:** `focus` is unavailable. Select the crew in the
   [panel's Background list](captain.md#open-a-crew-terminal-or-report) to read its report.
 
@@ -653,7 +666,7 @@ native sandbox enabled; these commands are not broad native allow rules.
 | `[crew] model` | `cheap` |
 | `[crew] placement` | `auto` |
 | `[crew] isolation_enabled` | `false` |
-| `[crew] transport` | `protocol` for supported foreground providers |
+| `[crew] transport` | `protocol` for supported foreground providers (pi only in the Herdr desktop app) |
 | `[crew] background_timeout` | `1800` seconds |
 
 ## See also

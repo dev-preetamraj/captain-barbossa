@@ -6,6 +6,14 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.64.7] - 2026-12-26
+
+### Changed
+
+- User docs now recommend the Herdr desktop app first and describe Herdr TUI as the
+  alternative. They mark TUI-only commands, correct the Codex aliases, app crew
+  placement and linked-worktree reads, and describe 0.64.6 crew cleanup.
+
 ## [0.64.6] - 2026-12-25
 
 ### Fixed

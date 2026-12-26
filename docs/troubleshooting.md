@@ -13,7 +13,7 @@ Read the affected pane and `captain status` before retrying a blocked action. Th
 | --- | --- |
 | `captain: command not found` | Run the [installer](install.md#install-the-tool) and open a new terminal if it configures your PATH. If needed, add the directory printed by the installer to your PATH. |
 | An old Git installation does not update from PyPI | Follow the [manual migration instructions](install.md#install-manually-with-uv), then use `captain update`. |
-| Launch requires an interactive terminal | Run `captain` directly in a terminal, not through a pipe or noninteractive script. Outside Herdr, interactive launch can bootstrap a workspace. |
+| Launch requires an interactive terminal | Run `captain` directly in a terminal, not through a pipe or noninteractive script. Outside Herdr, interactive launch can offer to open a Herdr TUI workspace. It never opens the desktop app, so run `captain` from an app terminal there. |
 
 ## Herdr desktop app
 
@@ -53,7 +53,8 @@ and the installed files' hashes.
 | Symptom | Next step |
 | --- | --- |
 | `User-edited or unowned Captain asset preserved` | Back up and move the conflicting personal file out of the app home if you want Captain to regenerate it. Relaunch and check for any other paths named in the warning. Captain does not overwrite edited or unowned assets. |
-| `Herdr main layout changed`, `Herdr Agents slot changed` or `Herdr sheet-tabs changed` | Captain cannot match the shipped layout or tab mod. Update Captain to a version that supports your Herdr app, or leave the panel disabled. Do not edit the shipped assets to force a match. |
+| `Herdr main layout changed`, `Herdr main pane frame changed`, `Herdr Agents slot changed`, `Herdr panel stack changed`, `Herdr sheet-tabs changed` or `Herdr sheet-side changed` | Captain cannot match the shipped layout or mods. Update Captain to a version that supports your Herdr app, or leave the panel disabled. Do not edit the shipped assets to force a match. |
+| `Herdr sheet-tabs now owns inline.js` or `Herdr sheet-side now owns NAME` (`huddle.js` or `inline.js`) | Your Herdr version ships a file that Captain installs under that name. Update Captain to a version that supports your Herdr app, or leave the panel disabled. |
 | `Current layout unchanged` | The installer did not switch layouts. Read the preceding reason. If `[dashboard]` is enabled, Captain can still open the Dashboard tab. |
 | Captain cannot start with the panel enabled | Check the endpoint and read the launch error. Set `enabled = false` under `[panel]` to launch without installing or selecting the desktop panel. |
 | You want the old layout back | Run `herdr-app do layout.switch --name main` to select the shipped layout, or substitute the name of your previous layout. Set `[panel] enabled = false` to prevent the next Captain launch from selecting `captain` again. Disabling the setting does not switch layouts or remove the installed files. |
@@ -66,7 +67,7 @@ and the installed files' hashes.
 | Captain refuses to launch with the panel enabled | Read the Herdr error. For a crew server readiness error, check the socket path length; for a missing terminal identity, check Herdr's pane setup. Set `enabled = false` under `[panel]` to launch without a new panel. See [server relaunch behavior](placement.md#resume-a-session-with-the-panel). |
 | A native crew will not open, or the return binding is missing or outdated | Reopen the panel and confirm the [return binding](captain.md#set-up-the-return-binding), or apply the displayed stanza and reload Herdr's config. If `prefix+backspace` is already in use, move the conflicting binding before trying again; Captain does not replace it. |
 | Keys still go to the captain, or the attached CLI is cramped | Click the panel or focus it with Herdr's pane navigation. Widen the panel if the native CLI needs more columns. |
-| Git shows an error or no expandable changes row | Read the displayed failure reason (for example, timeout or repository safety refusal). The panel lists changes against `HEAD` in the captain's project: staged, unstaged and untracked, with ignored files hidden. No changes means no expandable row. See [what the diff includes](captain.md#review-changed-files). |
+| Git shows an error or no expandable changes row | Read the displayed failure reason (for example, timeout or repository safety refusal). The panel lists changes against `HEAD` in the captain's project: staged, unstaged and untracked, with ignored files hidden, including patterns in `.git/info/exclude`. No changes means no expandable row. See [what the diff includes](captain.md#review-changed-files). |
 | Crew status is `unknown` | Native/owner evidence is missing or unreachable, not proof of idleness. `seen Ns` shows how old the last good observation is; check the crew's native terminal or owner. |
 | An open diff looks stale | Press `r` to reread it; the header shows the read time. |
 | The panel remains open after captain exit | Check the exit message for retained crew before dismissing them. The panel may be how you reach them; see [exit cleanup](placement.md#what-the-captains-exit-frees). |
