@@ -19,6 +19,15 @@ selects the crew tab, or opens a pane-less crew inline in the panel.
 These are native terminal crew, not the read-only `--background` mode. Mail,
 permissions, completion and managed dismissal still use Captain's protocols.
 
+In the **Agents** sidebar's priority view, each session has one card.
+**Needs you** means the captain is blocked, or a crew failed, was lost, or has
+a pending question or grant request, even while the captain is working.
+Otherwise a working captain or crew puts the session in **Working**. A
+finished captain with no crew needing you or working shows **Done**, which
+Herdr lists apart from **Idle**.
+Click the amber **!** line to open the named crew. A **+2**, for example,
+means two more crew need attention. The **Captain** tab lists the full crew.
+
 Ask the captain to spin up a crew in plain language; its startup instructions
 carry a recruiting ruleset. When you state no preference it recruits with no
 questions. The command resolves omitted flags, using:

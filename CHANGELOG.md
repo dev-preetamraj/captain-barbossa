@@ -6,6 +6,16 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The Herdr desktop **Agents** sidebar now shows compact session cards instead
+  of crew tiles. Crew activity affects priority, and a finished captain shows
+  **Done**. Click an amber alert to open
+  that crew or the working and done counts to jump to the session's Captain
+  panel. A lighter border marks the current session, even with crew open
+  inline. Hover over a card for the model and branch or over a **+N** alert
+  to see who else needs you and why.
+
 ## [0.64.7] - 2026-12-26
 
 ### Changed
