@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.65.0] - 2026-12-27
+
 ### Changed
 
 - The Herdr desktop **Agents** sidebar now shows compact session cards instead
