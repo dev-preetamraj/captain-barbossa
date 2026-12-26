@@ -63,7 +63,7 @@ Personal profiles are listed and selectable like built-in ones. Captain reads th
 | `use_when` | One nonempty line of printable text, at most 256 UTF-8 bytes. The captain reads it to choose a profile. |
 | `body` | Nonempty string. The rules the worker receives. |
 
-Unknown fields are an error.
+Unknown fields are an error. That includes the `sources` field, which was removed in 0.63.0: delete it from any personal profile that still sets it.
 
 ### Size cap
 

@@ -13,7 +13,7 @@ captain crew Jack --task "Fix the parser" --owns src/parser.py \
   --allow edit --allow test --verify test
 ```
 
-Each recruit receives separate incarnation, assignment, and message IDs. Active overlapping ownership in the same checkout is refused. With isolation enabled, automatic checkout selection can put overlapping writers in separate worktrees.
+`--allow edit` needs at least one `--owns` path, or ownership inherited through `--handoff`; otherwise recruitment fails with `[missing-owned-paths]`. Each recruit receives separate incarnation, assignment, and message IDs. Active overlapping ownership in the same checkout is refused. With isolation enabled, automatic checkout selection can put overlapping writers in separate worktrees.
 
 ## Questions and completion
 

@@ -4,29 +4,39 @@
 [![PyPI](https://img.shields.io/pypi/v/captain-barbossa)](https://pypi.org/project/captain-barbossa/)
 
 Captain Barbossa launches a native agent CLI (Claude Code, Codex, pi, Grok) as a
-**captain** inside a [Herdr](https://herdr.dev) workspace. The captain recruits
-further native agents as **crew** in new Herdr panes or tabs, so a team of
-native agent sessions can work on the same project at once. The optional
-[side panel](docs/captain.md#side-panel) puts crew, background reports, and
-tracked diffs beside the captain without replacing the native CLIs. Captain uses
-Herdr rather than a separate coordination daemon or tmux layer, plus a small
-graph memory stored outside the repo and a curated repo scope committed with it.
+**captain** inside [Herdr](https://herdr.dev), in the Herdr desktop app
+(recommended) or the Herdr TUI. The captain recruits further native agents as
+**crew** in new Herdr terminals, so a team of native agent sessions can work on
+the same project at once. The optional [side panel](docs/captain.md#side-panel)
+puts crew, background reports, and tracked diffs beside the captain without
+replacing the native CLIs. Captain uses Herdr rather than a separate coordination
+daemon or tmux layer, plus a small graph memory stored outside the repo and a
+curated repo scope committed with it.
 
 In the local Herdr desktop app, `[panel] enabled = true` installs a personal
 Captain layout with Huddle cards, a Captain overview tab, inline pane-less crew
 terminals, background reports and Changes. The overview includes release notes
 and empty-state tips. Only **Next tip** requests a generated note; set
 `[panel] generated_notes = false` to avoid model calls. Installing over the active
-Captain layout reloads its mods and restores pane focus. See the
-[desktop panel guide](docs/dashboard.md#herdr-app-captain-panel).
+Captain layout reloads its mods and restores pane focus. The panel is off by
+default. See the [desktop panel guide](docs/dashboard.md#herdr-app-captain-panel).
 
-![Captain coordinating crew in separate Herdr panes](docs/assets/captain-barbossa-demo.png)
+The app has current limits: no managed captain checkouts, remote spaces, splits,
+relayout, manual `captain panel` command or recruitment from legacy temp-root
+sessions. See [Start in the Herdr desktop app](docs/captain.md#start-in-the-herdr-desktop-app).
+
+![Captain in the Herdr desktop app with four crew and the Changes panel open](docs/assets/captain-barbossa-demo.png)
+
+*The interactive demo on [captainbarbossa.com](https://captainbarbossa.com), a
+scripted replica of Captain in the Herdr desktop app. Try it on the site.*
 
 ## Requirements
 
 - macOS or Linux, Python 3.11+
 - `curl` for the installer
-- [Herdr](https://herdr.dev/docs/cli-reference/), as your terminal workspace
+- The [Herdr desktop app](https://herdr.dev/download/), recommended. Herdr for Mac
+  needs Apple silicon.
+- Or the [Herdr TUI](https://herdr.dev/docs/cli-reference/), as your terminal workspace
 - Claude Code, Codex, pi and/or Grok, installed and already signed in
 
 ## Install
@@ -51,17 +61,32 @@ dismiss them first.
 
 ## Quickstart
 
-Run these in an interactive Herdr workspace:
+1. Get the [Herdr desktop app](https://herdr.dev/download/).
+2. Install Captain, as above.
+3. Turn on the panel. Add this to `.captain/settings.toml` in your project, or to
+   `~/.captain/settings.toml` for every project:
 
-```sh
-captain --agent codex
-# Ask the captain: "Review the current changes." (read-only: runs as a background crew)
-# Then ask: "Wait for Jack."
-```
+   ```toml
+   [panel]
+   enabled = true
+   ```
 
-The captain stays in the current pane and recruits crew into the declared tab
-layout. You can ask it for every crew operation in plain language or run the
-commands below from a shell attached to the same session.
+4. Run captain in a Herdr app terminal at your project, not an ordinary shell:
+
+   ```sh
+   captain --agent codex
+   # Ask the captain: "Review the current changes." (read-only: runs as a background crew)
+   # Then ask: "Wait for Jack."
+   ```
+
+The captain stays in the current terminal and recruits crew as pane-less
+terminals that the panel opens inline. Without the panel, crew open in unfocused
+app tabs. You can ask it for every crew operation in plain language or run the commands
+below from a shell attached to the same session.
+
+To use the Herdr TUI instead, skip steps 1 and 3 and run `captain` in a terminal
+inside a Herdr TUI workspace. Crew then fill the declared tab layout. The panel is
+optional there too, with the same setting.
 
 ## Restarting a captain
 
@@ -111,7 +136,8 @@ captain checkouts; use `captain --resume` for those sessions.
 
 ## Starting a captain
 
-Launch `captain` from an interactive terminal inside a Herdr workspace:
+Launch `captain` from an interactive Herdr terminal in your project: a Herdr app
+terminal, or a terminal in a Herdr TUI workspace.
 
 ```sh
 captain                         # asks: Claude Code, Codex, pi, Grok?
@@ -131,12 +157,13 @@ It renames the current tab to **Captain Barbossa** and replaces itself with
 the chosen native CLI, so native input, history, permissions, and login all
 stay with that agent.
 
-Outside a Herdr workspace, `captain` offers to bootstrap one instead of
-failing. If Herdr is missing it asks before running Herdr's installer
-(`curl -fsSL https://herdr.dev/install.sh | sh`); then it opens a Herdr
+Outside Herdr, `captain` offers to bootstrap a Herdr TUI workspace instead of
+failing. If the Herdr CLI is missing it asks before running Herdr's installer
+(`curl -fsSL https://herdr.dev/install.sh | sh`); then it opens a Herdr TUI
 workspace at the project, starts captain there with the same `--agent`,
 `--session`, and `--prompt`, and attaches your terminal to it. Declining, or
-running non-interactively, leaves the old error untouched.
+running non-interactively, leaves the old error untouched. In a Herdr app
+terminal it never bootstraps, so to use the app, run `captain` in an app terminal.
 
 See [settings.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/settings.md)
 for launch defaults and
@@ -145,7 +172,8 @@ for launch failures.
 
 ## Starting a captain in a worktree
 
-From an interactive shell, not from a running captain:
+This works in Herdr TUI only, because the desktop app does not support managed
+captain checkouts. Run it from an interactive shell, not from a running captain:
 
 ```sh
 captain --worktree feature/search --agent codex
@@ -172,7 +200,10 @@ resume, and removal safeguards.
 
 `captain crew` opens a native agent in the same workspace and project, then
 submits its task without stealing focus. `NAME` is optional; flags select the
-agent, model, pane or tab, split target, and direction.
+agent, model, pane or tab, split target, and direction. In the Herdr app, crew
+open in unfocused tabs, or as pane-less terminals that the panel opens inline
+when the panel is on. The app has no splits: a concrete `--direction` or
+`--split-pane` is refused, and `--placement pane` is treated as a tab request.
 
 ```sh
 captain crew --task "Review the current changes"
@@ -200,7 +231,8 @@ same approval gate and one-shot grants as the hooks. Pi protocol crew retain the
 native TUI and managed pane writer; a private authenticated extension socket carries
 mail and controls, alongside the existing approval/history extension. Grok and
 `--background` crew are unchanged. `[crew] transport = "pane"` falls back to the
-pane-driven Codex/pi paths; see
+pane-driven Codex/pi paths. In the Herdr app, Codex crew always use the pane
+transport and only pi keeps the protocol path; see
 [protocol-crew.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/_internal/protocol-crew.md).
 
 Crew use the captain working tree by default, including its dirty, staged, and
@@ -227,9 +259,9 @@ They draw on MIT-licensed material from pstack, Matt Pocock's skills and ponytai
 
 ## Placing crew
 
-Automatic recruits fill `[placement] captain_tab`, then existing crew tabs,
-then a new `[placement] crew_tab`. The declared arrays are columns whose
-numbers are pane counts; crew fill breadth first.
+In Herdr TUI, automatic recruits fill `[placement] captain_tab`, then existing
+crew tabs, then a new `[placement] crew_tab`. The declared arrays are columns
+whose numbers are pane counts; crew fill breadth first.
 
 ```sh
 captain crew Gibbs --task "Review UI" --placement pane \
@@ -264,10 +296,11 @@ mechanical follow-up on a strong crew.
 
 Free text also works and is matched to the closest model the chosen CLI
 offers (exact IDs and aliases first, then prefixes, substrings, and close
-spellings): Claude Code additionally offers `claude-fable-5-1` (fable);
-Codex additionally offers `gpt-5.6-terra` (terra), `gpt-6-luna` (luna),
-`gpt-6-sol`, and `gpt-6.1-sol` (sol); Grok additionally
-offers `grok-4.5`. Ambiguous or unknown text reports the options and creates nothing.
+spellings): Claude Code also offers `claude-fable-5-1` (fable); Codex also
+offers `gpt-5.6-terra`, `gpt-6-luna` (luna), `gpt-6-sol`, `gpt-6.1-terra`
+(terra), `gpt-6.1-sol`, `gpt-6.2-sol` (sol) and `gpt-6.2-astra` (astra); Grok
+also offers `grok-4.5`. [models.md](docs/models.md) lists every ID and alias.
+Ambiguous or unknown text reports the options and creates nothing.
 
 ```sh
 captain crew --task "Debug the failure" --model strong
@@ -387,9 +420,11 @@ Usage reads use cached prices; only `--refresh-prices` opts into a background
 network refresh when the cache is missing or stale.
 
 A captain can also open it for you: set `[dashboard] enabled = true` in
-`.captain/settings.toml` and launching `captain` splits a second pane below
-itself, titled **Dashboard**, running the same table. It is off by default;
-`captain --no-dashboard` skips it for one launch even when it is enabled.
+`.captain/settings.toml`. Launching `captain` in Herdr TUI then splits a second
+pane below itself, titled **Dashboard**, running the same table. The Herdr app
+opens a separate tab without selecting it. A launch that opens the side panel
+skips it. It is off by default; `captain --no-dashboard` skips it for one launch
+even when it is enabled.
 
 ```text
 NAME    AGENT               STATUS   CTX NOW    CUM TOK  CUM $ $/h 10m
@@ -444,8 +479,8 @@ captain dismiss Jack
 `dismiss` permanently closes the pane, records the dismissal, and frees the name
 for reuse. An explicit handoff is needed only to carry the old assignment forward.
 Once a crew's done report is acknowledged, the captain dismisses it without asking; dirty owned files do not block it, but Git verification failures and unreachable reported commits do.
-After any dismissal, auto-placed foreground crew are repacked into the configured tab shapes, filling gaps from the last occupied slots and closing emptied trailing tabs.
-Use `captain relayout` to repack manually; tabs containing hand-placed or non-crew panes stay untouched.
+In Herdr TUI, after any dismissal auto-placed foreground crew are repacked into the configured tab shapes, filling gaps from the last occupied slots and closing emptied trailing tabs.
+Use `captain relayout` to repack manually; tabs containing hand-placed or non-crew panes stay untouched. The app has no relayout.
 `--confirm-unlanded` accepts Git-reported unlanded work only for forced, retry or dead-workspace dismissals.
 `--force` is for when the user explicitly says to dismiss without a report; unread mail is still bounced and worktree results are still retired through the normal safety checks.
 Unread mail is bounced, not delivered, and the command reports which messages
@@ -478,11 +513,14 @@ No shell, arbitrary flags, or external helpers are accepted. Results are JSON,
 bounded to 64 KiB, 200 results, 10,000 entries, 8 MiB searched, and five seconds;
 limits produce truncation markers or explicit errors. Filesystem deadlines are
 cooperative. Git requires a trusted system installation and an ordinary stable
-local checkout; linked worktrees, partial clones, alternates, and unsupported
-config are refused. Git must be root-owned at `/usr/bin/git` on Linux or the
-Command Line Tools installation on macOS; the macOS `/usr/bin/git` launcher is
-not used. Reads accept regular UTF-8 text files; enumeration skips symlinks and
-`.git`, and direct symlink reads fail. Native sandbox permissions still apply. See
+local checkout or a registered linked worktree; unregistered or non-reciprocal
+linked worktrees, partial clones, alternates, and unsupported config are refused.
+Git must be root-owned at `/usr/bin/git` on Linux or the Command Line Tools
+installation on macOS; the macOS `/usr/bin/git` launcher is not used. Reads accept
+regular UTF-8 text files; `files` and `search` skip symlinks and the directories
+`.git`, `.venv`, `venv`, `build`, `dist`, `__pycache__`, `.ruff_cache`,
+`.mypy_cache`, `.pytest_cache`, `.tox`, `target`, `.next` and `node_modules`, and
+direct symlink reads fail. Native sandbox permissions still apply. See
 [ownership.md](docs/ownership.md) for protocol and safety limits.
 
 ## Running work without a crew pane
@@ -525,11 +563,21 @@ without a pane can be reviewed afterward. They are captain-only commands.
 
 Cleanup freezes usage and considers only native session identities recorded for
 that crew incarnation. It never targets the captain's history or unrelated native
-sessions. Missing hooks/manifests, unobserved or ambiguous identities, partial provider
-coverage, unknown writers, and shared-history/sidecar uncertainty remain reported as
-pending, partial, or unsupported, with no broad deletion. Retained non-complete
-native-history journals block session pruning. Authoritative lifetime checks and the
-usage freeze happen before any targeted native deletion.
+sessions. Claude cleanup removes the crew's recorded transcripts, their UUID sidecar
+files and sessions recorded after `/clear`. Claude's shared prompt history is kept,
+not rewritten; a complete record lists it as residue, and it does not block pruning.
+Missing hooks/manifests, unobserved or ambiguous identities, partial provider
+coverage and unknown writers remain reported as pending, partial, or unsupported,
+with no broad deletion. Retained non-complete native-history journals block session
+pruning. Authoritative lifetime checks and the usage freeze happen before any
+targeted native deletion.
+
+Each captain launch starts one detached cleanup worker, so startup does not wait
+for it. The worker retries retained cleanups at every session age, including
+stopped crew still in the current roster, and prunes sessions older than seven days
+that have no live agent or unresolved work. A cleanup that fails the same way
+retries at most once a day after its first attempt; `dismiss` retries at once.
+Retry bookkeeping does not restart the seven-day clock.
 
 ### Background crew
 
@@ -674,8 +722,8 @@ Read the affected pane before retrying or approving anything.
 
 | Command | Purpose |
 |---|---|
-| `captain [--agent claude\|codex\|pi\|grok] [--prompt TEXT] [--no-dashboard]` | Start a captain in this pane |
-| `captain crew [NAME] --task TEXT [--profile NAME] [--checkout auto\|shared\|worktree] [--owns PATH] [--allow ACTION] [--handoff ID] [--verify TARGET] [--agent ...] [--placement pane\|tab] [--direction ...] [--split-pane ...] [--model ...]` | Recruit crew |
+| `captain [--agent claude\|codex\|pi\|grok] [--prompt TEXT] [--no-dashboard] [--no-plugins]` | Start a captain in this pane |
+| `captain crew [NAME] --task TEXT [--label TEXT] [--profile NAME] [--checkout auto\|shared\|worktree] [--owns PATH] [--allow ACTION] [--handoff ID] [--verify TARGET] [--agent ...] [--placement pane\|tab] [--direction ...] [--split-pane ...] [--model ...]` | Recruit crew |
 | `captain crew [NAME] --background --agent codex\|pi --task TEXT [--model ...]` | One read-only headless turn as a paneless crew |
 | `captain interrupt NAME [--reason TEXT]` | Stop a crew's current turn; cancels a background run |
 | `captain wait NAME [--timeout SECONDS] [--json] [--ack DELIVERY_ID]` | Read and acknowledge a crew notification |
@@ -685,30 +733,34 @@ Read the affected pane before retrying or approving anything.
 | `captain models [--agent claude\|codex\|pi\|grok]` | List model IDs, aliases, and tier resolutions |
 | `captain tell NAME MESSAGE [--assignment ID]` | Append a follow-up to an active assignment |
 | `captain inbox NAME` | Print a crew's queued mail oldest first and write the read receipt |
-| `captain assign NAME --task TEXT --handoff ID [--owns PATH] [--allow ACTION] [--verify TARGET]` | Start the next assignment after acknowledged completion |
+| `captain assign NAME --task TEXT --handoff ID [--label TEXT] [--owns PATH] [--allow ACTION] [--verify TARGET]` | Start the next assignment after acknowledged completion |
 | `captain ask NAME QUESTION [--assignment ID]` | Record one pending question; ID may default for newly launched crew |
 | `captain answer NAME QUESTION_ID MESSAGE --assignment ID` | Answer that question |
 | `captain done NAME [--assignment ID] --report TEXT` | Record explicit completion; ID may default for newly launched crew |
 | `captain check NAME ACTION [PATH ...] [--assignment ID]` | Check grants; ID may default for newly launched crew; executes nothing |
+| `captain grant NAME --command TEXT --assignment ID` | Let a crew assignment run one exact flagged command once |
 | `captain profile list\|show NAME` | List skill profiles with their `use_when` text, or print one |
 | `captain inspect files\|read\|search\|state\|git ...` | Bounded local inspection |
 | `captain do commit\|push\|branch\|switch\|fetch\|pull\|run ...` | Run deterministic work without crew |
 | `captain quiet --task TEXT [--profile NAME] [--diff worktree\|staged] [--write PATH] [--read DIR] [--model MODEL] [--timeout SECONDS]` | One headless model turn; repeat `--write` for multiple files |
 | `captain status [--all]` | Print a table of this session's crew |
 | `captain dashboard [--interval SECONDS] [--refresh-prices] [--once]` | Refresh a crew token-usage table, or print one frame |
-| `captain panel` | Open a side panel in this pane |
+| `captain panel` | Open a side panel in this pane (Herdr TUI only) |
+| `captain panel-data snapshot\|captain\|changes\|note\|report\|terminal\|diff` | Read versioned JSON for the desktop panel |
 | `captain focus NAME` | Focus a foreground crew's tab or request its side panel view |
 | `captain session` | Print the current session id |
 | `captain --rename NAME [--if-unnamed]` | Name the current session (the captain titles unnamed ones) |
 | `captain --resume [NAME\|ID]` | Pick or list project sessions, or resume one in its saved checkout |
 | `captain update` | Upgrade the installed tool |
 | `captain init [--global]` | Write a commented `.captain/settings.toml` template |
-| `captain relayout` | Repack auto-placed crew into the configured tab shapes |
+| `captain relayout` | Repack auto-placed crew into the configured tab shapes (Herdr TUI only) |
+| `captain launch-plan --agent pi [--model MODEL] [--effort LEVEL] [--session ID]` | Print a pane-free pi RPC launch plan as JSON |
+| `captain plugin add\|remove\|list\|sync\|status` | Register and inspect plugins that supply launch context and crew denials |
 | `captain dismiss NAME [--confirm-unlanded] [--force]` | Retire acknowledged crew; confirmation accepts unlanded work only for forced, retry or dead-workspace dismissals; `--force` (only when the user says to dismiss without a report) skips the report, acknowledgement and unlanded checks |
 | `captain result collect WORKTREE_ID` | Snapshot an isolated crew's owned paths |
 | `captain result show\|apply RESULT_ID` | Review or apply an isolated result unstaged |
 | `captain result discard RESULT_ID --reason TEXT` | Explicitly discard an isolated result |
-| `captain --worktree NAME [--base REF] [--worktree-path PATH]` | Create a new captain branch, checkout, and workspace |
+| `captain --worktree NAME [--base REF] [--worktree-path PATH]` | Create a new captain branch, checkout, and workspace (Herdr TUI only) |
 | `captain worktree list` | List project captain and selected-session crew checkouts in separate JSON arrays |
 | `captain worktree cleanup WORKTREE_ID` | Clean up a retained isolated crew checkout |
 | `captain worktree remove NAME [--confirm-ignored]` | Remove a registered captain checkout or queue self-removal at exit; keep the branch |

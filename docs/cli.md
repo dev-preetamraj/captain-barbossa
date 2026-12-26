@@ -25,7 +25,7 @@ Global flags precede the subcommand. Captain-only operations remain unavailable 
 | Command or option | Purpose |
 | --- | --- |
 | `captain [--agent claude\|codex\|pi\|grok] [--prompt TEXT] [--session ID] [--no-dashboard] [--no-plugins]` | Start a terminal captain |
-| `--worktree NAME` | Create a new branch and checkout and start a captain in its own Herdr workspace |
+| `--worktree NAME` | Herdr TUI only. Create a new branch and checkout and start a captain in its own Herdr workspace |
 | `--base REF` | Local base for `--worktree`; defaults to local `main` |
 | `--worktree-path PATH` | New folder for `--worktree`, outside the main checkout |
 | `--session ID` | Select session state for a launch or command |
@@ -34,7 +34,7 @@ Global flags precede the subcommand. Captain-only operations remain unavailable 
 | `--version` | Print installed version |
 | `session` | Print current session ID |
 | `recover` | Read the stored JSON digest, including checkout and removal status, without polling or acknowledging |
-| `launch-plan --agent pi [--model MODEL] [--effort LEVEL] [--session ID]` | Print a pane-free pi RPC launch plan; new sessions need a model choice. For managed captain checkouts, use `--resume` instead |
+| `launch-plan --agent pi [--model MODEL] [--effort LEVEL] [--session ID]` | Print a pane-free pi RPC launch plan; new sessions need a model choice. For managed captain checkouts, use `--resume` instead. Failures are [JSON errors](#launch-plan-errors) |
 | `init [--global]` | Create a project or home settings template without overwriting |
 | `update` | Upgrade the uv tool; refuses while protocol owners run |
 
@@ -47,7 +47,23 @@ with a subcommand, `--session`, `--resume`, or `--rename`. See the
 From a [local Herdr app terminal](captain.md#start-in-the-herdr-desktop-app),
 use the `--resume` picker, `--resume NAME_OR_ID`, or `--session ID`. A session
 saved in Herdr TUI or another app space can move to the current terminal if no
-crew are live. The app refuses managed captain checkouts.
+crew are live. The app refuses managed captain checkouts. `--worktree`, `panel`
+and `relayout` are Herdr TUI only.
+
+### Launch plan errors
+
+On failure `launch-plan` prints `{"version": 1, "error": {"code": CODE, "message": TEXT}}` and exits 1.
+
+| `error.code` | Cause |
+| --- | --- |
+| `invalid-arguments` | A flag or flag combination the parser rejects |
+| `missing-choice` | No `--agent`, or a new session with no `--model` |
+| `unsupported-transport` | An agent other than `pi` |
+| `invalid-session` | `--session` names no readable session |
+| `managed-checkout` | The project or session is a managed captain checkout |
+| `session-provider-mismatch` | The session's captain is not pi |
+| `resume-unavailable` | The session's `pi-session.json` is unreadable, or records no existing absolute session file |
+| `launch-failed` | Any other launch error |
 
 ### Deterministic work
 
@@ -67,6 +83,8 @@ crew are live. The app refuses managed captain checkouts.
 | `inspect git status\|log\|current-branch\|root\|diff\|branches\|ls-files\|grep [--staged] [--text TEXT]` | Fixed, hardened Git queries |
 
 `--staged` selects index diff; `--text` supplies the literal grep pattern. File inspection accepts absolute external paths but does not let crew inspect captain state. Git writes require the user's authorization for the stated scope; declaring a Makefile target grants no permission by itself.
+
+`inspect files` and `inspect search` skip symlinks and any entry named `.git`, `.venv`, `venv`, `build`, `dist`, `__pycache__`, `.ruff_cache`, `.mypy_cache`, `.pytest_cache`, `.tox`, `target`, `.next` or `node_modules`, at every depth below the PATH you give. An empty result can come from a skipped folder. Name one of these folders as PATH to walk it. `inspect read` takes an explicit path and is not affected. `inspect git ls-files` and `inspect git grep` read tracked files and skip no folders.
 
 ### Quiet turns
 
@@ -92,25 +110,32 @@ Quiet has no assignment or wait delivery. Delegated read-only work defaults to b
 | `--profile NAME` | Add a [skill profile](profiles.md) to the worker's instructions; also on `quiet` |
 | `--checkout auto\|shared\|worktree` | Choose checkout mode; isolation ships disabled |
 | `--owns PATH` | Repeatable ownership declaration |
-| `--allow ACTION` | Repeatable work grant |
+| `--allow ACTION` | Repeatable work grant; `edit` needs at least one `--owns` path, or one inherited by `--handoff` |
 | `--handoff ASSIGNMENT_ID` | Carry a completed assignment forward |
 | `--verify TARGET` | Gate-checked Makefile completion receipt; requires test permission |
-| `--background` | One read-only turn without a pane; Codex or pi |
+| `--background` | One read-only turn without a pane; Codex or pi. Refuses `--placement`, `--direction`, `--split-pane`, `--owns`, `--handoff`, `--verify` and any `--allow` beyond `read` and `search` |
 | `--placement pane\|tab\|auto`, `--p pane\|tab\|auto` | Override automatic placement |
-| `--direction vertical\|horizontal\|auto` | Split direction |
-| `--split-pane ID_OR_AUTO` | Select the split target |
+| `--direction vertical\|horizontal\|auto` | Split direction; Herdr TUI only |
+| `--split-pane ID_OR_AUTO` | Select the split target; Herdr TUI only |
+| `profile list` | List built-in and personal [skill profiles](profiles.md) with their `use_when` text |
+| `profile show NAME` | Print the exact section a worker receives; fails for an unknown or invalid profile |
+
+In the Herdr desktop app, a concrete `--direction` or `--split-pane` fails. With the
+[desktop side panel](captain.md#desktop-side-panel) on, each foreground crew is a
+pane-less terminal that opens inline in the panel. Otherwise it opens in an unfocused
+tab. See [placement](placement.md#herdr-desktop-app).
 
 ### Crew controls and results
 
 | Command | Purpose |
 | --- | --- |
 | `status [--all]` | Show evidence-based crew state; include dismissed crew with `--all` |
-| `focus NAME` | Focus a foreground crew's tab or [request a side panel view](crew.md#focusing-crew) |
+| `focus NAME` | Focus a foreground crew's tab, or [request a side panel view](crew.md#focusing-crew); an app crew without a pane opens inline in the desktop panel |
 | `interrupt NAME [--reason TEXT]` | Stop a foreground turn or cancel a background run |
 | `model NAME MODEL` | Switch a running foreground crew's model with confirmation |
 | `models [--agent claude\|codex\|pi\|grok]` | List model IDs, aliases, and tier resolutions |
 | `dismiss NAME [--confirm-unlanded] [--force]` | Retire crew subject to shutdown and result safety |
-| `relayout` | Repack auto-placed crew |
+| `relayout` | Herdr TUI only. Repack auto-placed crew; the app fails with `relayout is not available for this terminal host.` |
 | `result collect WORKTREE_ID` | Collect an isolated result |
 | `result show RESULT_ID` | Review an isolated result |
 | `result apply RESULT_ID` | Apply owned-path results unstaged |
@@ -134,7 +159,7 @@ Core reports the terminal gone.
 
 | Command | Purpose |
 | --- | --- |
-| `wait [NAME] [--json] [--ack DELIVERY_ID] [--timeout SECONDS]` | Read or acknowledge a crew notification |
+| `wait NAME [--json] [--ack DELIVERY_ID] [--timeout SECONDS]` | Read or acknowledge a crew notification; without `--all`, a name is required |
 | `wait --all [--json] [--timeout SECONDS]` | Read fleet deliveries without acknowledging |
 | `tell NAME MESSAGE --assignment ID` | Append a follow-up |
 | `inbox NAME` | Re-read queued mail and write receipts |
@@ -151,8 +176,8 @@ Actions are `read`, `search`, `edit`, `test`, `build`, `format`, `commit`, `vers
 
 | Command or option | Purpose |
 | --- | --- |
-| `panel` | Open the [Herdr TUI side panel](captain.md#tui-side-panel) in this pane |
-| `panel return PANE` | Return an active TUI panel view to its list; used by the [Herdr binding](captain.md#set-up-the-return-binding) |
+| `panel` | Herdr TUI only. Open the [Herdr TUI side panel](captain.md#tui-side-panel) in this pane |
+| `panel return PANE` | Herdr TUI only. Return an active TUI panel view to its list; used by the [Herdr binding](captain.md#set-up-the-return-binding) |
 | `panel-data snapshot` | Read versioned JSON: session title, crew/background groups, assignments, status, usage totals and changed files |
 | `panel-data changes` | Read checkout changed files and Git counts; session optional |
 | `panel-data note` | Consume one generated tip or return a bundled-note fallback; may start a detached model refill |
@@ -180,7 +205,7 @@ A linked worktree reads its own changes, not the primary checkout's. No request
 discovers sessions or starts Herdr. Snapshot `title` is null for an unnamed session.
 `captain` rechecks the saved launch and live app terminal before returning a target.
 Each response has `schema_version: 1`, `kind`, `generated_at`, `session_id`,
-`project_path`, `ok`, `data`, and `error`. Unknown measurements remain `null`;
+`project_path`, `checkout_path` (the checkout the request read), `ok`, `data`, and `error`. Unknown measurements remain `null`;
 `cost_unknown` and `tokens_unknown` flag incomplete totals. App crew status uses
 saved app terminal bindings, not the TUI agent list. Reports and terminals require
 the exact crew incarnation from the snapshot; a stale selection is refused.
@@ -211,7 +236,7 @@ versions and visibly mark retained data stale after a failed refresh.
 | `memory path [--scope session\|project\|repo\|user]` | Print scope directory; default session |
 | `memory prune [--older-than DAYS]` | Prune eligible inactive sessions; default seven days |
 
-Repo writes require `--because` and a relation from `convention`, `decided`, or `method`. `--supersede` replaces an existing repo fact or user preference. Crew memory reads are restricted to repo scope; crew may add session memory, not user preferences.
+Repo writes require `--because` and a relation from `convention`, `decided`, or `method`. `--supersede` replaces an existing repo fact or user preference. Crew may run only `memory show`, pinned to repo scope, and `memory add` at session scope. They cannot run any other memory command, including `query`, `path`, `init`, `prune` and `forget`.
 
 ## See also
 
