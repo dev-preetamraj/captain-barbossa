@@ -43,8 +43,10 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     websocket_transport.py bounded Unix WebSocket framing for Codex app-server
   native/         layer 2
     approval.py     pure assignment-scoped approval verdicts and reason codes
+    capabilities.py data-only provider decisions for mail, model switching, gates and signals
     codex_history.py bounded Codex rollout evidence for crew roots and parented guardians
     eventlog.py     hook event files: bounded lines, incarnation stamps, offset reads
+    headless.py     provider strategies for headless argv and successful result decoding
     history_manifest.py bounded, validated native-history manifest reads
     instructions.py role instructions, native CLI arguments and protocol launch options
     models.py       provider-neutral model tiers and free-text matching
@@ -247,8 +249,8 @@ Key facts:
   on the assignment. `done` runs it outside the protocol lock only when the crew gate
   allows that target (today `make test`), else the receipt says NOT RUN with the reason;
   it records a receipt shown by `wait` and verification never refuses `done`.
-- A provider in `models.HOOK_DELIVERED` (claude) is handed its mail by its own hook on
-  `SessionStart`/`UserPromptSubmit`/`Stop` as `additionalContext`, stamped only after
+- A provider with `hook_mail` in `capabilities.REGISTRY` (claude) gets mail from its own
+  `SessionStart`/`UserPromptSubmit`/`Stop` hook as `additionalContext`, stamped only after
   the body is flushed. Its doorbell is payload-free (`pane.WAKE_LINE`) and it is never
   told to fetch mail. Everyone else gets the rendered body on the first ring; landing
   counts as delivery before `inbox`, which remains a manual re-read and receipt writer.
@@ -268,7 +270,7 @@ Key facts:
 - `crew --background` is read-only and the generated-instructions default for
   all delegated read-only work, even one bounded turn (`quiet` or foreground only on explicit request; writable work and
   unsupported requested providers never switch): a crew record with `execution:
-  "background"` and no pane, running `models.headless_argv(isolated=True)` (codex
+  "background"` and no pane, running `headless.headless_argv(isolated=True)` (codex
   and pi only; claude and grok refused; quiet never passes `isolated`) under a
   detached `coordination/background.py` owner. The roster entry precedes `protocol.begin`, which runs
   under the recruiter's launch flock; claim and withdrawal are renames of one intent

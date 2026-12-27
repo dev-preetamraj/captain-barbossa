@@ -8,8 +8,9 @@ from pathlib import Path
 
 from ..foundation.sessions import session_name
 from . import skill_profiles
+from .capabilities import REGISTRY, UNKNOWN
 from .eventlog import DELIVERY_HOOKS
-from .models import HOOK_DELIVERED, codex_stop_hooks, native_model_args
+from .models import codex_stop_hooks, native_model_args
 
 QUIET_PROMPT = (
     "You are a one-shot agent for Captain Barbossa: do the task and finish. Nobody is "
@@ -70,8 +71,14 @@ def captain_command(session_id):
 
 
 def agent_instructions(
-    directory, role, provider=None, protocol=False, *, captain_checkout=False, host="herdr-tui"
-):
+    directory: Path,
+    role: str,
+    provider: str | None = None,
+    protocol: bool = False,
+    *,
+    captain_checkout: bool = False,
+    host: str = "herdr-tui",
+) -> str:
     """protocol: a crew whose owner hands it mail as user messages, so it never fetches any."""
     is_crew = role.startswith("crew member ")
     terminal_help = (
@@ -122,7 +129,7 @@ Never run blocking CAPTAIN wait or wait --all from Bash in pi."""
     # Its own hook already delivered; the fetch line would describe a step that happened.
     mail_line = (
         ""
-        if provider in HOOK_DELIVERED or protocol
+        if REGISTRY.get(provider, UNKNOWN).hook_mail or protocol
         else f"Read your mail at the start of every turn: {command} inbox {name}\n"
     )
     # The captain's own model titles the session in a turn it already runs; once named, this

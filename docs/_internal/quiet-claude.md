@@ -4,7 +4,7 @@ A quiet turn for Claude runs with a headless mode flag, a permission gate per sa
 
 ## Command-line interface
 
-The literal argv for a read-only or writable Claude turn, built by `models.headless_argv` and read by `models.headless_report`:
+The literal argv for a read-only or writable Claude turn, built by `headless.headless_argv` and read by `headless.headless_report`:
 
 | Layer | Setting |
 | --- | --- |

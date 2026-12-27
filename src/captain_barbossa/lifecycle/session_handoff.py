@@ -20,7 +20,7 @@ from ..foundation import checkout_identity
 from ..foundation.runtime import CaptainError
 from ..foundation.sessions import Session
 from ..foundation.store import lock, read_json, write_json
-from ..native.models import headless_report
+from ..native.headless import headless_report
 from . import checkpoint
 from .handoff_provider import REGISTRY, Strategy
 

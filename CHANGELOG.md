@@ -19,6 +19,12 @@ All notable changes to Captain Barbossa. The format follows
   without a duplicate brief. Only clear/new includes the previous transcript path,
   even when no new checkpoint was saved.
 
+### Fixed
+
+- `captain wait` no longer reports live Herdr app crew as gone; an unreported Core provider stays unknown.
+- `captain quiet` and background crew show pi output tokens, not total tokens, in the cost note.
+- A malformed headless result, or a Codex failure after completion, is reported as a failed turn.
+
 ## [0.65.0] - 2026-12-27
 
 ### Changed

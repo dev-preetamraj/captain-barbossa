@@ -193,7 +193,7 @@ from protocol-crew `coordination/events.py` paths, and their native-history usag
 protocol-crew usage selection. Delete provider-specific tests that only assert old
 keystrokes after replacement tests pass. Do not delete entire shared modules:
 pi/grok still need pane transport; captain/legacy records may still need history
-usage readers; headless/background commands still need `models.headless_argv`.
+usage readers; headless/background commands still need `headless.headless_argv`.
 Keep native history identity capture/cleanup even though live usage no longer scrapes
 history. Audit remaining callers before removing each helper. Existing pane crews
 finish under their launch execution kind; no mid-incarnation transport migration.

@@ -750,6 +750,49 @@ class ProviderPayloadTests(SessionCase):
         self.send({"hook_event_name": "Stop", "session_id": "s"})
         self.assertEqual(created(), (str(self.project / "src" / "lazy.py"),))
 
+    def test_provider_gating_and_creation_settlement_stay_independent(self) -> None:
+        for provider, gated, settles_next in (
+            ("claude", True, False),
+            ("codex", True, True),
+            ("pi", True, True),
+            ("grok", False, False),
+            ("unknown", False, False),
+            (None, False, False),
+            ("missing", True, False),
+        ):
+            with self.subTest(provider=provider):
+                self.provider(provider)
+                if provider == "missing":
+                    self.crew.record.pop("provider")
+                    store.write_json(self.current.meta_path, self.current.meta)
+                path = self.project / f"{provider}.py"
+                assignment = protocol.active_assignment(self.crew)
+                events.note_creating(
+                    self.current.directory, assignment["id"], str(path), [str(path)]
+                )
+                path.write_text("created\n")
+                _, logged = self.send(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "bash" if provider == "pi" else "Bash",
+                        "tool_input": {"command": "git push"},
+                        "tool_use_id": "next",
+                        "cwd": str(self.project),
+                    }
+                )
+                self.assertEqual("approval" in logged, gated)
+                if gated:
+                    self.assertEqual(logged["approval"]["code"], "flagged-outward")
+                self.assertEqual(
+                    str(path) in events.trusted_created(protocol.active_assignment(self.crew)),
+                    settles_next,
+                )
+                self.send({"hook_event_name": "PostToolUse", "tool_use_id": str(path)})
+                self.assertEqual(
+                    str(path) in events.trusted_created(protocol.active_assignment(self.crew)),
+                    gated,
+                )
+
     def test_an_edit_only_writer_builds_and_tests_with_no_prompt(self):
         captain = shlex.join([sys.executable, "-P", "-m", "captain_barbossa", "memory", "add"])
         (self.project / "Makefile").write_text("test:\n\t@echo ok\n")

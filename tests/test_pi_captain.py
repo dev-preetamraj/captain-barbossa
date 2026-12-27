@@ -1080,7 +1080,7 @@ class PiCaptainLaunchTests(SessionCase):
         self.assertNotIn("Run every\nwait in the background", text)
         self.assertEqual(list(self.project.iterdir()), [])
 
-    def test_pi_delivery_instructions_do_not_change_other_roles(self):
+    def test_pi_delivery_instructions_do_not_change_other_roles(self) -> None:
         legacy = instruction_prompts.agent_instructions(self.directory, "Captain Barbossa")
         for provider in ("codex", "grok"):
             self.assertEqual(
@@ -1099,11 +1099,11 @@ class PiCaptainLaunchTests(SessionCase):
         )
         default_crew = instruction_prompts.agent_instructions(self.directory, "crew member Jack")
         fetch = "Read your mail at the start of every turn"
-        for provider in models.PROVIDERS:
+        for provider in (*models.PROVIDERS, "unknown", None):
             crew = instruction_prompts.agent_instructions(
                 self.directory, "crew member Jack", provider
             )
-            if provider in models.HOOK_DELIVERED:
+            if provider == "claude":
                 # Its own hook already delivered; dropping that line is the only
                 # permitted difference.
                 self.assertNotIn(fetch, crew)

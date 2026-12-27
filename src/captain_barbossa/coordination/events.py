@@ -35,14 +35,12 @@ from ..native.approval import (
     denied,
     protected,
 )
+from ..native.capabilities import REGISTRY, UNKNOWN
 from ..native.eventlog import DELIVERY_HOOKS, event_incarnation, event_line, match_crew
 
 # The gate hooks every gated provider sends in Claude's wire shape. Codex's SessionStart
 # and Stop keep their own handling: Codex mail rides the ring, never a hook.
 GATE_HOOKS = ("PreToolUse", "PermissionRequest")
-GATED_PROVIDERS = ("claude", "codex", "pi")
-# Providers whose hooks report each call's outcome; the rest settle a creation lazily.
-POST_TOOL_PROVIDERS = ("claude",)
 POST_TOOL_HOOKS = ("PostToolUse", "PostToolUseFailure")
 # pi's managed extension forwards its lowercase built-in tool names (pi docs, extensions.md
 # "tool_call"; dist/core/tools/*.d.ts schemas: bash{command}, read/edit/write{path}; the
@@ -401,14 +399,14 @@ def note_creating(directory, assignment_id, call, paths):
                     pending.append({"path": path, "call": call})
 
 
-def settle_created(events_path, event, provider):
+def settle_created(events_path: Path, event: dict[str, object], provider: str | None) -> None:
     """Record pending creations once their call ran: at its PostToolUse where the provider
     has one, else at the crew's next hook event, when a sequential call has finished. A
     failed call or a missing file records nothing."""
     from .protocol import checkpoint
 
     kind = event.get("hook_event_name")
-    if provider in POST_TOOL_PROVIDERS:
+    if REGISTRY.get(provider, UNKNOWN).post_tool:
         call = event.get("tool_use_id")
         if kind not in POST_TOOL_HOOKS or not call:
             return
@@ -640,7 +638,9 @@ def append_event(args: list[str] | None = None) -> dict[str, object] | None:
         sys.stdout.flush()
 
 
-def record_event(events_path, event, reply=True):
+def record_event(
+    events_path: str | Path, event: dict[str, object], reply: bool = True
+) -> Decision | None:
     """Append one hook event and answer it; Unverified when its crew identity is not bound.
 
     reply=False is a protocol owner judging a native approval request: the verdict is
@@ -698,10 +698,14 @@ def record_event(events_path, event, reply=True):
             event["seq"] = event.get("seq", seq + 1)
         kind = event.get("hook_event_name")
         # Only a managed crew incarnation is gated; the captain keeps its native prompts.
-        gated = bool(incarnation) and provider in GATED_PROVIDERS and kind in GATE_HOOKS
+        gated = (
+            bool(incarnation)
+            and REGISTRY.get(provider, UNKNOWN).managed_gate
+            and kind in GATE_HOOKS
+        )
         if (provider != "claude" or kind in GATE_HOOKS) and not gated:
             kind = None
-        if incarnation and provider in GATED_PROVIDERS:
+        if incarnation and REGISTRY.get(provider, UNKNOWN).managed_gate:
             try:
                 settle_created(Path(events_path), event, provider)
             except (CaptainError, OSError, ValueError, KeyError, TypeError):
