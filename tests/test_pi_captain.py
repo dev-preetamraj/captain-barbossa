@@ -35,11 +35,16 @@ const calls = [], messages = [], notices = [];
 const history = [];
 let recordMessages = true;
 let tool, shutdown, start, toolResult;
+const checkpointHandlers = new Map();
 const pi = {
   on(event, handler) {
     if (event === "session_start") start = handler;
     else if (event === "tool_result") toolResult = handler;
-    else { assert.equal(event, "session_shutdown"); shutdown = handler; }
+    else if (event === "session_shutdown") shutdown = handler;
+    else {
+      assert.ok(["session_compact", "before_agent_start", "context", "agent_before_settle", "agent_settled"].includes(event));
+      checkpointHandlers.set(event, handler);
+    }
   },
   registerTool(value) { tool = value; },
   exec(command, args, options) {
@@ -114,6 +119,133 @@ for (const sessionFile of ["/tmp/first.jsonl", "/tmp/resumed.jsonl", undefined])
   assert.equal(statSync(identity).mode & 0o777, 0o600);
   shutdown();
 }
+""")
+
+    def test_checkpoint_compaction_reaches_next_context_without_starting_a_turn(self) -> None:
+        self.run_js(r"""
+const ctx = { hasUI: false, sessionManager: {
+  getSessionId: () => "native", getSessionFile: () => "/tmp/native.jsonl",
+  getLeafId: () => "leaf", getBranch: () => history,
+  buildSessionProjection: () => ({ messages: history.map(entry => ({ ...entry, role: "custom" })) }),
+} };
+recordMessages = false;
+const compact = checkpointHandlers.get("session_compact");
+assert.equal(typeof compact, "function");
+const delivery = compact({ type: "session_compact", reason: "threshold", secret: "never forward" }, ctx);
+assert.equal(calls.length, 1);
+const event = JSON.parse(calls[0].args.at(-1));
+assert.deepEqual(event, { type: "session_compact", reason: "threshold", session_id: "native",
+  transcript_path: "/tmp/native.jsonl", leaf_id: "leaf" });
+assert.equal(calls[0].options.timeout, 2000);
+calls[0].resolve({ code: 0, stdout: JSON.stringify({ body: "Bounded brief", receipt: "r1" }) });
+await delivery;
+assert.equal(calls.length, 1); // Queued is not accepted.
+assert.equal(messages.length, 1);
+assert.deepEqual(messages[0].options, { triggerTurn: false });
+assert.equal(messages[0].message.customType, "captain-checkpoint");
+const immediate = await checkpointHandlers.get("context")({ messages: [] }, ctx);
+assert.equal(immediate.messages[0].content, "Bounded brief");
+assert.equal(calls.length, 1); // Transient context is not a persisted receipt either.
+const accepted = { role: "custom", ...messages[0].message };
+history.push({ type: "custom_message", ...messages[0].message });
+const context = checkpointHandlers.get("context")({ messages: [accepted] }, ctx);
+assert.equal(calls.length, 2);
+assert.equal(JSON.parse(calls[1].args.at(-1)).receipt, "r1");
+calls[1].resolve({ code: 0, stdout: '{"accepted":true}' });
+await context;
+await checkpointHandlers.get("context")({ messages: [accepted] }, ctx);
+assert.equal(calls.length, 2);
+""")
+
+    def test_pre_prompt_compaction_does_not_offer_a_second_unaccepted_brief(self) -> None:
+        self.run_js(r"""
+const ctx = { sessionManager: {
+  getSessionId: () => "native", getSessionFile: () => "/tmp/native.jsonl",
+  getLeafId: () => "leaf",
+  buildSessionProjection: () => ({ messages: history.map(entry => ({ ...entry, role: "custom" })) }),
+} };
+let busy = false, pending = true;
+const queued = [], events = [];
+pi.sendMessage = (message, options) => {
+  messages.push({ message, options });
+  const entry = { type: "custom_message", ...message };
+  (busy ? queued : history).push(entry);
+};
+pi.exec = async (_command, args) => {
+  const event = JSON.parse(args.at(-1));
+  events.push(event.type);
+  const reply = event.type === "session_compact"
+    ? { body: "Refined brief", receipt: "brief" }
+    : event.type === "before_agent_start" && pending
+      ? { body: "Duplicate late summary", receipt: "late" }
+      : event.type === "checkpoint_ack" ? { accepted: true } : {};
+  if (event.type === "checkpoint_ack") pending = false;
+  return { code: 0, stdout: JSON.stringify(reply) };
+};
+async function runPrompt(compact) {
+  // Pi _startRun marks busy before _prepareRun compacts and emits before_agent_start.
+  busy = true;
+  if (compact) await checkpointHandlers.get("session_compact")(
+    { type: "session_compact", reason: "threshold" }, ctx);
+  const prepared = await checkpointHandlers.get("before_agent_start")(
+    { type: "before_agent_start" }, ctx);
+  // _startRun flushes queued custom messages only after _prepareRun has returned.
+  history.push(...queued.splice(0));
+  const starting = prepared?.message ? [{ role: "custom", ...prepared.message }] : [];
+  const request = [...ctx.sessionManager.buildSessionProjection().messages, ...starting];
+  const result = await checkpointHandlers.get("context")({ messages: request }, ctx);
+  busy = false;
+  return result?.messages ?? request;
+}
+const request = await runPrompt(true);
+assert.deepEqual(request.map(message => message.content), ["Refined brief"]);
+assert.deepEqual(events, ["session_compact", "checkpoint_ack"]);
+assert.equal(messages.length, 1);
+assert.deepEqual(messages[0].options, { triggerTurn: false });
+await runPrompt(false);
+assert.deepEqual(events, ["session_compact", "checkpoint_ack", "before_agent_start"]);
+assert.equal(pending, false);
+""")
+
+    def test_checkpoint_brief_limit_counts_unicode_code_points(self) -> None:
+        self.run_js(r"""
+const ctx = { sessionManager: {
+  getSessionId: () => "native", getSessionFile: () => "/tmp/native.jsonl",
+  buildSessionProjection: () => ({ messages: history.map(entry => ({ ...entry, role: "custom" })) }),
+} };
+for (const length of [9000, 9001]) {
+  const body = "🐙".repeat(length);
+  pi.exec = async (_command, args) => ({ code: 0, stdout: JSON.stringify(
+    JSON.parse(args.at(-1)).type === "checkpoint_ack"
+      ? { accepted: true } : { body, receipt: String(length) }) });
+  await checkpointHandlers.get("session_compact")({ type: "session_compact" }, ctx);
+  assert.equal(messages.length, 1);
+}
+assert.equal(Array.from(messages[0].message.content).length, 9000);
+""")
+
+    def test_checkpoint_request_continues_once_and_hook_failure_leaves_pi_running(self) -> None:
+        self.run_js(r"""
+const ctx = { sessionManager: { getSessionId: () => "native",
+  getSessionFile: () => "/tmp/native.jsonl", getLeafId: () => "leaf" } };
+const settle = checkpointHandlers.get("agent_before_settle");
+assert.equal(typeof settle, "function");
+const prior = { type: "custom", customType: "other", data: {} };
+const first = settle({ type: "agent_before_settle", entries: [prior] }, ctx);
+calls[0].resolve({ code: 0, stdout: '{"reason":"Save now"}' });
+const response = await first;
+assert.equal(response.continue, true);
+assert.deepEqual(response.entries[0], prior);
+assert.equal(response.entries[1].content, "Save now");
+const second = settle({ type: "agent_before_settle", entries: [] }, ctx);
+calls[1].resolve({ code: 0, stdout: '{"reason":"Must not loop"}' });
+assert.equal(await second, undefined);
+assert.equal(JSON.parse(calls[1].args.at(-1)).stop_hook_active, true);
+checkpointHandlers.get("agent_settled")();
+const failed = settle({ type: "agent_before_settle", entries: [] }, ctx);
+calls[2].reject(new Error("hook unavailable"));
+assert.equal(await failed, undefined);
+assert.equal(messages.length, 0);
 """)
 
     def test_wait_returns_immediately_deduplicates_and_delivers_to_pi(self):

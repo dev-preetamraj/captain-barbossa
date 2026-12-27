@@ -91,13 +91,14 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     worktree_launch.py verified captain-checkout workspace dispatch and generation re-entry
     worktree_resume.py saved checkout resume and abandoned launch generation replacement
   lifecycle/      layer 4
-    captain_hook.py shared Claude captain hook replies for both CLI entry points
+    captain_hook.py shared captain checkpoint hook replies for both CLI entry points
     captain_removal.py inactive and queued captain-checkout removal, idle workspace shutdown
-    checkpoint.py   private captain checkpoint and Claude context-growth baseline
-    recovery.py     stored recovery digest and bounded Claude recovery brief
+    checkpoint.py   private captain checkpoint and native context-growth baseline
+    handoff_provider.py Claude/pi transcript, context, summary and event strategies
+    recovery.py     stored recovery digest and bounded captain recovery brief
     retention.py    pruning old sessions with no live agent or unresolved work
     retirement.py   crew retirement (including owner shutdown), worktree disposal and artifact commands
-    session_handoff.py Claude checkpoint saves and summaries on clear and exit
+    session_handoff.py shared checkpoint saves and detached boundary summaries
   memory.py       layer 4: graph memory in four scopes, repo rulebook, literal search
   commands/       layer 5
     agents.py       crew recruitment, pane/protocol launch, controls, status and dismissal
@@ -191,9 +192,13 @@ Key facts:
   nor `launch.RECOVERY_CHARS` truncation hides it; `[memory] user_enabled = false`
   opts a project out. Crew can neither read nor write it.
 - New sessions start without a checkpoint. `--resume` and `--session ID` reload the saved note.
-  Claude reloads the checkpoint and current user preferences on clear, compact and resume.
-  SessionEnd does not wait for Git or a model. Hook failures do not block the captain.
-  Hooks bind or acknowledge shown context only after flushing it.
+  Claude reloads the checkpoint and current user preferences on clear, compact and resume;
+  pi does so on /new and compaction. Both bind launch recovery from the system prompt;
+  startup does not send a duplicate brief. Native pi /resume, /fork and /reload retain
+  context, so do not save or reload checkpoints. Provider strategies own transcript,
+  usage, cheap-summary and event formats; selection, limits and persistence are shared.
+  Clear/new and exit save a fallback without waiting for Git or a model. Hook failures
+  do not block the captain. Claude binds after flushing; pi binds only accepted context.
   See [working-state checkpoints](docs/captain.md#working-state-checkpoints).
 - Recruitment resolves flags/settings/session defaults through `Placement.resolve` under
   the crew metadata lock. Shipped crew agent follows the captain;

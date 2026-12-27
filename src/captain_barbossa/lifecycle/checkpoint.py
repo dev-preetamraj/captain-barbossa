@@ -1,4 +1,4 @@
-"""One private captain checkpoint and its Claude context-growth baseline per session."""
+"""One private captain checkpoint and its context-growth baseline per session."""
 
 import json
 import os
@@ -7,6 +7,7 @@ import stat
 import subprocess
 import unicodedata
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from pathlib import Path
 from types import EllipsisType
 from typing import NotRequired, TypedDict
@@ -20,6 +21,7 @@ from ..foundation.sessions import Session
 from ..foundation.store import lock, read_json, write_json
 from ..native.instructions import captain_command
 from ..workspace import panel_changes
+from .handoff_provider import REGISTRY
 
 TEXT_LIMIT = 1000
 CONTEXT_GROWTH = 40000
@@ -200,24 +202,8 @@ def _context(event: dict[str, object]) -> int | None:
         records, _ = tail(Path(path), TAIL_BYTES)
     except OSError:
         return None
-    for record in reversed(records):
-        if (
-            record.get("type") != "assistant"
-            or record.get("isSidechain")
-            or record.get("sessionId", native_id) != native_id
-        ):
-            continue
-        message = record.get("message")
-        usage = message.get("usage") if isinstance(message, dict) else None
-        if not isinstance(usage, dict) or "input_tokens" not in usage:
-            continue
-        counts = [
-            usage.get(key, 0)
-            for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-        ]
-        if all(type(value) is int and value >= 0 for value in counts):
-            return sum(counts)
-    return None
+    strategy = REGISTRY.get(str(event.get("provider", "claude")))
+    return strategy.context(records, event) if strategy else None
 
 
 def stop(directory: Path, event: dict[str, object]) -> str | None:
@@ -294,7 +280,7 @@ def save(
         write_json(current.directory / "checkpoint.json", result)
         if pending_until is None:
             clear_handoffs(current.directory)
-        context = _context(event)
+        context = _context({**event, "checkpoint_save": boundary is None})
         tracker = ContextState(
             native_session_id=result["native_session_id"], generation=result["generation"]
         )
@@ -348,6 +334,70 @@ def reader(directory: Path) -> Reader | None:
         native_session_id=data["native_session_id"],
         revision=data["revision"],
     )
+
+
+class Offer(TypedDict):
+    receipt: str
+    generation: str
+    native_session_id: str
+    bound: Reader | None
+    late: bool
+
+
+def offer(
+    directory: Path, event: dict[str, object], body: str, saved: Checkpoint | None, *, late: bool
+) -> str:
+    """Prepare a binding, not an acknowledgement; caller holds the checkpoint lock."""
+    native_id = event.get("session_id")
+    if not isinstance(native_id, str) or not native_id:
+        raise ValueError("Missing native checkpoint reader")
+    generation = _generation(directory)
+    bound = (
+        reader(directory)
+        if late
+        else (
+            Reader(generation=generation, native_session_id=native_id, revision=saved["revision"])
+            if saved and saved.get("revision") and "pending_until" in saved
+            else None
+        )
+    )
+    token = sha256(json.dumps([generation, native_id, bound, late, body]).encode()).hexdigest()
+    write_json(
+        directory / "checkpoint-offer.json",
+        Offer(
+            receipt=token,
+            generation=generation,
+            native_session_id=native_id,
+            bound=bound,
+            late=late,
+        ),
+    )
+    return token
+
+
+def accept(directory: Path, event: dict[str, object]) -> bool:
+    """Commit only the offer the native runtime reports in accepted context, while locked."""
+    path = directory / "checkpoint-offer.json"
+    if not path.is_file():
+        return False
+    offered = read_json(path, max_bytes=8192)
+    if (
+        not isinstance(offered, dict)
+        or offered.get("receipt") != event.get("receipt")
+        or offered.get("native_session_id") != event.get("session_id")
+        or offered.get("generation") != _generation(directory)
+    ):
+        return False
+    bound = offered["bound"]
+    if offered["late"]:
+        if reader(directory) == bound:
+            (directory / "checkpoint-reader.json").unlink(missing_ok=True)
+    elif bound is None:
+        (directory / "checkpoint-reader.json").unlink(missing_ok=True)
+    else:
+        write_json(directory / "checkpoint-reader.json", bound)
+    path.unlink(missing_ok=True)
+    return True
 
 
 def late(directory: Path, event: dict[str, object]) -> str:

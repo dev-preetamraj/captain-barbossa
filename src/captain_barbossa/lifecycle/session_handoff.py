@@ -17,11 +17,12 @@ from types import FrameType
 from typing import Literal, TypedDict
 
 from ..foundation import checkout_identity
-from ..foundation.runtime import CaptainError, executable
+from ..foundation.runtime import CaptainError
 from ..foundation.sessions import Session
 from ..foundation.store import lock, read_json, write_json
-from ..native.models import headless_report, resolve_model
+from ..native.models import headless_report
 from . import checkpoint
+from .handoff_provider import REGISTRY, Strategy
 
 TRANSCRIPT_BYTES = 4 * 1024 * 1024
 TEXT_CHARS = 12000
@@ -58,7 +59,9 @@ def _flat(text: str) -> str:
     )
 
 
-def read_claude(event: dict[str, object], since: datetime) -> tuple[list[Turn], bool]:
+def read_turns(
+    strategy: Strategy, event: dict[str, object], since: datetime
+) -> tuple[list[Turn], bool]:
     """Read new conversation; a clipped tail cannot rule out earlier real messages."""
     path, native_id = event.get("transcript_path"), event.get("session_id")
     if not isinstance(path, str) or not isinstance(native_id, str) or not native_id:
@@ -67,22 +70,9 @@ def read_claude(event: dict[str, object], since: datetime) -> tuple[list[Turn], 
     turns: list[Turn] = []
     reached_checkpoint = False
     has_conversation = clipped
-    for row in records:
+    for row in strategy.turns(records, event):
         try:
-            role = row.get("type")
-            if (
-                role not in ("user", "assistant")
-                or row.get("sessionId") != native_id
-                or row.get("isSidechain")
-                or row.get("isMeta")
-                or row.get("isCompactSummary")
-                or row.get("parent_tool_use_id")
-            ):
-                continue
-            stamp = row.get("timestamp")
-            if not isinstance(stamp, str):
-                continue
-            at = datetime.fromisoformat(stamp)
+            at = datetime.fromisoformat(row["timestamp"])
             if at.tzinfo is None:
                 continue
             is_new = at > since
@@ -90,21 +80,7 @@ def read_claude(event: dict[str, object], since: datetime) -> tuple[list[Turn], 
                 reached_checkpoint = True
                 if has_conversation:
                     continue
-            message = row.get("message")
-            if not isinstance(message, dict) or message.get("role") != role:
-                continue
-            content = message.get("content")
-            if isinstance(content, list):
-                content = "\n".join(
-                    block["text"]
-                    for block in content
-                    if isinstance(block, dict)
-                    and block.get("type") == "text"
-                    and isinstance(block.get("text"), str)
-                )
-            if not isinstance(content, str):
-                continue
-            text = _flat(INJECTED.sub("", content))
+            text = _flat(INJECTED.sub("", row["text"]))
             if text and text not in (
                 "[Request interrupted by user]",
                 "[Request interrupted by user for tool use]",
@@ -113,7 +89,7 @@ def read_claude(event: dict[str, object], since: datetime) -> tuple[list[Turn], 
                 if is_new:
                     if checkpoint.SECRET.search(text):
                         return [], has_conversation
-                    turns.append(Turn(role="user" if role == "user" else "assistant", text=text))
+                    turns.append(Turn(role=row["role"], text=text))
         except (ValueError, TypeError, RecursionError):
             continue
     user = next(
@@ -188,49 +164,18 @@ def _fallback(previous: checkpoint.Checkpoint | None, turns: list[Turn]) -> Fiel
     return state, next_step, open_items, keep
 
 
-def _model(prompt: str, deadline: float) -> Fields:
-    model = resolve_model("claude", "cheap")
-    # The general headless helper permits reads and puts the task in argv.
-    command = [
-        executable("claude"),
-        "-p",
-        "--output-format",
-        "json",
-        "--model",
-        model,
-        "--tools",
-        "",
-        "--permission-mode",
-        "dontAsk",
-        "--max-turns",
-        "1",
-        "--no-session-persistence",
-        "--setting-sources",
-        "",
-        "--settings",
-        '{"disableAllHooks":true}',
-        "--strict-mcp-config",
-        "--mcp-config",
-        '{"mcpServers":{}}',
-        "--disable-slash-commands",
-        "--no-chrome",
-    ]
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith(("CAPTAIN_", "CLAUDE_CODE_DEBUG"))
-        and key not in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "DEBUG", "ANTHROPIC_LOG")
-    }
+def _model(strategy: Strategy, prompt: str, deadline: float, *, provider: str) -> Fields:
+    command = strategy.summary()
     with tempfile.TemporaryDirectory(prefix="captain-handoff-") as scratch:
         if time.monotonic() >= deadline:
             raise TimeoutError("No model time remains")
         process = Popen(
-            command,
+            command.argv,
             cwd=scratch,
             stdin=PIPE,
             stdout=PIPE,
             stderr=DEVNULL,
-            env=env,
+            env=command.env,
             start_new_session=False,
         )
         try:
@@ -239,7 +184,7 @@ def _model(prompt: str, deadline: float) -> Fields:
             )
             if process.returncode or len(output) > OUTPUT_BYTES:
                 raise ValueError("Model failed or exceeded its output limit")
-            text, _ = headless_report("claude", output.decode("utf-8"), model)
+            text, _ = headless_report(provider, output.decode("utf-8"), command.model)
             return _fields(text)
         finally:
             try:
@@ -261,7 +206,10 @@ def update(directory: Path, event: dict[str, object], deadline_seconds: float) -
         if not math.isfinite(deadline_seconds) or deadline_seconds <= 0:
             return False
         meta = read_json(directory / "session.json", max_bytes=1024 * 1024)
-        if not isinstance(meta, dict) or meta.get("captain_provider") != "claude":
+        if not isinstance(meta, dict):
+            return False
+        strategy = REGISTRY.get(meta.get("captain_provider"))
+        if strategy is None:
             return False
         previous = checkpoint.load(directory)
         since = (
@@ -269,7 +217,7 @@ def update(directory: Path, event: dict[str, object], deadline_seconds: float) -
             if previous
             else datetime.min.replace(tzinfo=timezone.utc)
         )
-        turns, has_conversation = read_claude(event, since)
+        turns, has_conversation = read_turns(strategy, event, since)
         path = event.get("transcript_path")
         if (
             has_conversation
@@ -416,7 +364,10 @@ def _refine(
             }
         )
     )
-    fields = _model(prompt, deadline - SAVE_SECONDS)
+    strategy = REGISTRY.get(meta.get("captain_provider"))
+    if strategy is None:
+        return False
+    fields = _model(strategy, prompt, deadline - SAVE_SECONDS, provider=meta["captain_provider"])
     text = checkpoint._text(*fields)
     if not (directory / "session.json").is_file():
         return False

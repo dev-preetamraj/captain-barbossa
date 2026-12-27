@@ -15,9 +15,10 @@ from ..coordination import protocol
 from ..coordination.crew import Crew
 from ..foundation import checkout_identity, config, crew_server, hosts, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, executable
-from ..foundation.sessions import check_session_pane, crew_meta, read_session, session
+from ..foundation.sessions import Session, check_session_pane, crew_meta, read_session, session
 from ..foundation.store import lock, private_dir, read_json, state_root, temp_root, write_json
 from ..lifecycle import captain_removal, checkpoint, recovery, retirement
+from ..lifecycle.handoff_provider import REGISTRY
 from ..lifecycle.retention import live_agents, start_prune
 from ..memory import add_memory
 from ..native import instructions
@@ -297,15 +298,15 @@ def close_panes_on_exit(session_id, project, generation=None, *, lease_fd=None):
 
 
 def prepare_launch(
-    current,
-    project,
-    provider,
-    binary,
-    model,
-    plugins=True,
+    current: Session,
+    project: Path,
+    provider: str,
+    binary: str,
+    model: str | None,
+    plugins: bool = True,
     *,
     generation: str | None = None,
-):
+) -> tuple[list[str], dict[str, str]]:
     """Build the native captain command and environment overlay for either transport."""
     model = resolve_model(provider, model) if model else None
     with crew_meta(current.directory) as meta:
@@ -326,7 +327,7 @@ def prepare_launch(
     )
     saved = None
     bind_checkpoint = False
-    if provider == "claude":
+    if provider in REGISTRY:
         try:
             with lock(current.directory / "checkpoint.lock", timeout=0.5):
                 state = recovery.digest(current, project)
@@ -361,7 +362,9 @@ def prepare_launch(
     private_dir(events.parent)
     command = [binary, *instructions.native_args(provider, instruction_text, model, events=events)]
     if provider == "pi":
-        command.extend(["--extension", str(captain_extension(current.directory))])
+        command.extend(
+            ["--extension", str(captain_extension(current.directory, generation=generation))]
+        )
     env = {
         "CAPTAIN_SESSION": meta["id"],
         "CAPTAIN_PROJECT": str(project.resolve()),

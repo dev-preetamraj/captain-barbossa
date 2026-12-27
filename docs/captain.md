@@ -374,22 +374,32 @@ checkpoint. New sessions start without one, even in the same checkout. A missing
 or broken checkpoint does not block launch. Run `captain recover` to see the saved
 note and its age. The note is separate from graph memory and grants no permissions.
 
-Claude also handles checkpoints during a chat:
+Claude and pi also handle checkpoints during a chat:
 
-- Claude asks the captain to save after the context grows by 40,000 input tokens.
-- On `/clear` or exit, Captain saves a fallback note if there is meaningful new
-  conversation. If Claude cannot summarize the chat, the fallback or previous
+- Captain asks for a save after the context grows by 40,000 input tokens. An ignored
+  request does not loop.
+- On Claude `/clear`, pi `/new`, or exit, Captain saves a fallback note immediately
+  if there is meaningful new conversation. A detached worker uses that provider's
+  cheap tier to summarize it. If the summary fails, the fallback or previous
   note stays in place. A summary that finishes after the next chat starts reaches
   that chat once, with a later prompt, and never replaces a newer checkpoint. Hook
   failures do not block the captain.
 - Captain scans up to 4 MiB of transcript. If the scan finds a recognizable secret
   anywhere in the new chat text, Captain skips the save and summary. For a summary,
-  Captain sends the previous note and up to 12,000 characters of chat text to Claude,
-  without tool output. Captain does not keep a separate copy of the transcript.
+  Captain sends the previous note and up to 12,000 characters of chat text to the
+  summary model, without tool output or reasoning. Captain does not keep a separate
+  copy of the transcript.
 - Claude reloads the checkpoint and current user preferences on clear, compaction
-  and resume. The recovery brief holds up to 9,000 characters and lists omissions.
-  After `/clear`, Claude also gets the previous chat's transcript path if the file
-  still exists, even when the chat was too long to scan or no new checkpoint was saved.
+  and resume. Pi reloads them on `/new` and compaction, including before a prompt
+  and between tool turns. Captain startup supplies recovery in the system prompt,
+  without a duplicate brief. Reloading a brief never starts an extra pi model turn.
+  The recovery brief holds up to 9,000 characters and lists omissions.
+  Only after Claude `/clear` or pi `/new`, the brief includes the previous chat's
+  transcript path if the file still exists, even when no new checkpoint was saved.
+
+Pi's native `/resume` restores the chosen chat, `/fork` keeps the selected branch,
+and `/reload` keeps the conversation. These do not save or reload a Captain
+checkpoint. Codex, grok and crew have no automatic checkpoint flow.
 
 ## Naming and resuming sessions
 

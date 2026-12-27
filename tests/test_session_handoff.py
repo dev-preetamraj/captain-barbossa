@@ -64,7 +64,8 @@ class SessionHandoffTests(SessionCase):
         )
         self.enterContext(
             patch(
-                "captain_barbossa.lifecycle.session_handoff.executable", return_value="/fake/claude"
+                "captain_barbossa.lifecycle.handoff_provider.executable",
+                return_value="/fake/claude",
             )
         )
 
@@ -807,6 +808,95 @@ class SessionHandoffTests(SessionCase):
                 self.assertFalse(self.prompt.exists())
                 self.assertIsNone(checkpoint.load(self.directory))
                 self.assertTrue(self.current.events(crew_id).exists())
+
+    def test_pi_boundary_summarizes_only_active_text_with_the_private_cheap_command(self) -> None:
+        self.current.meta["captain_provider"] = "pi"
+        write_json(self.current.meta_path, self.current.meta)
+        self.event.update(provider="pi", leaf_id="reply")
+        rows = [
+            {
+                "type": "message",
+                "id": "user",
+                "parentId": None,
+                "message": {"role": "user", "content": "Review the pi changes"},
+            },
+            {
+                "type": "message",
+                "id": "abandoned",
+                "parentId": "user",
+                "message": {"role": "user", "content": "password=abandoned"},
+            },
+            {
+                "type": "custom_message",
+                "id": "injected",
+                "parentId": "user",
+                "content": "password=injected",
+            },
+            {
+                "type": "message",
+                "id": "tool",
+                "parentId": "injected",
+                "message": {"role": "toolResult", "content": "password=tool"},
+            },
+            {
+                "type": "message",
+                "id": "reply",
+                "parentId": "tool",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "private reasoning"},
+                        {"type": "toolCall", "arguments": {"private": "tool input"}},
+                        {"type": "text", "text": "The diff is reviewed"},
+                    ],
+                },
+            },
+        ]
+        self.transcript.write_text(
+            "".join(
+                json.dumps({**row, "timestamp": datetime.now(timezone.utc).isoformat()}) + "\n"
+                for row in rows
+            )
+        )
+        output = json.dumps(
+            {
+                "type": "turn_end",
+                "message": {
+                    "stopReason": "stop",
+                    "content": [{"type": "text", "text": self.answer}],
+                },
+            }
+        )
+        self.child_code = f"print({output!r})"
+        with patch(
+            "captain_barbossa.lifecycle.handoff_provider.resolve_model", return_value="cheap-pi"
+        ):
+            self.assertTrue(session_handoff.update(self.directory, self.event, 5))
+        self.assertEqual(checkpoint.load(self.directory)["text"], self.answer)
+        payload = json.loads(self.prompt.read_text().split("DATA:\n", 1)[1])
+        self.assertEqual(
+            payload["conversation"],
+            [
+                {"role": "user", "text": "Review the pi changes"},
+                {"role": "assistant", "text": "The diff is reviewed"},
+            ],
+        )
+        args, kwargs = self.model.call_args
+        command = args[0]
+        for flag in (
+            "--no-session",
+            "--no-context-files",
+            "--no-extensions",
+            "--no-mcp",
+            "--no-skills",
+            "--no-prompt-templates",
+        ):
+            self.assertIn(flag, command)
+        self.assertEqual(command[command.index("--model") + 1], "cheap-pi")
+        self.assertEqual(command[command.index("--thinking") + 1], "off")
+        self.assertEqual(command[command.index("--tools") + 1], "")
+        self.assertFalse(any(key.startswith("CAPTAIN_") for key in kwargs["env"]))
+        self.assertNotIn("Review the pi changes", " ".join(command))
 
     def test_no_new_conversation_never_calls_model(self) -> None:
         with patch("captain_barbossa.lifecycle.session_handoff.Popen") as model:

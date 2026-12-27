@@ -82,7 +82,7 @@ class LaunchTests(SessionCase):
         self.assertIn(saved["text"].replace("\n", "\\n"), " ".join(command))
         self.assertEqual(checkpoint.load(self.directory), saved)
 
-    def test_claude_launch_binds_the_exact_rendered_checkpoint_to_its_generation(self):
+    def test_claude_launch_binds_the_exact_rendered_checkpoint_to_its_generation(self) -> None:
         current = sessions.Session(self.directory, self.meta)
         pending_until = (datetime.now(timezone.utc) + timedelta(seconds=20)).isoformat()
         saved = checkpoint.save(
@@ -110,7 +110,7 @@ class LaunchTests(SessionCase):
             self.assertNotIn(private, " ".join(command))
         self.assertEqual(env["CAPTAIN_LAUNCH_GENERATION"], "new-launch")
         self.assertNotIn(saved["text"], str(env))
-        for provider in ("codex", "pi", "grok"):
+        for provider in ("codex", "grok"):
             with self.subTest(provider=provider):
                 _, env = launch.prepare_launch(
                     current,
@@ -122,6 +122,29 @@ class LaunchTests(SessionCase):
                 )
                 self.assertNotIn("CAPTAIN_LAUNCH_GENERATION", env)
                 self.assertEqual(read_json(self.directory / "checkpoint-reader.json"), bound)
+
+    def test_pi_launch_binds_the_checkpoint_in_its_system_prompt(self) -> None:
+        current = sessions.Session(self.directory, self.meta)
+        saved = checkpoint.save(
+            current,
+            "Pi fallback",
+            "Review",
+            boundary={},
+            pending_until=(datetime.now(timezone.utc) + timedelta(seconds=20)).isoformat(),
+        )
+        command, env = launch.prepare_launch(
+            current, self.project, "pi", "/bin/pi", None, generation="pi-launch"
+        )
+        self.assertEqual(
+            checkpoint.reader(self.directory),
+            {
+                "revision": saved["revision"],
+                "generation": "pi-launch",
+                "native_session_id": "",
+            },
+        )
+        self.assertIn(saved["text"].replace("\n", "\\n"), " ".join(command))
+        self.assertNotIn(saved["text"], str(env))
 
     def test_claude_launch_shows_the_stored_checkpoint_without_binding_when_locked(self) -> None:
         current = sessions.Session(self.directory, self.meta)

@@ -22,8 +22,9 @@ Session and project memory live outside the repository in the durable state root
   sessions/<session-id>/
     session.json                  # workspace and crew references
     checkpoint.json               # private working-state note and metadata
-    checkpoint-context.json       # Claude context-growth baseline
+    checkpoint-context.json       # native context-growth baseline
     checkpoint-reader.json        # chat waiting for a summary
+    checkpoint-offer.json         # pi brief awaiting native acceptance, no chat text
     checkpoint-transcript.json    # previous chat's transcript path, not its text
     checkpoint-handoff-<revision>.json  # summary for a pending save
     memory.jsonl                  # this session's memory only, appended
@@ -164,8 +165,9 @@ The secret check looks for long `sk-` and `ghp_` tokens, `AKIA` access key IDs,
 PEM headers and `password=` assignments. The check does not catch all credentials.
 
 Captain scans at most 4 MiB of transcript and passes up to 12,000 characters of
-chat text to Claude on standard input. Captain keeps the chat text out of command
-arguments, environment variables and logs, and does not retain a transcript copy.
+chat text to the captain provider's cheap model on standard input. Captain keeps
+chat text out of command arguments, environment variables and logs, and does not
+retain a transcript copy.
 Manual saves and completed summaries remove leftover handoff files. Session pruning
 removes all checkpoint files.
 
@@ -188,7 +190,7 @@ captain memory path --scope project
 ```
 
 Captain launches, `--resume` and `--session` inject this recovery digest into the
-captain's system prompt automatically. Claude captains also
+captain's system prompt automatically. Claude and pi captains also
 [reload it](captain.md#working-state-checkpoints) after compaction; others run `captain recover`. The
 captain saves user requests, scope and decisions to session memory unasked, so a
 resumed captain knows them. The JSON digest starts with user preferences, then

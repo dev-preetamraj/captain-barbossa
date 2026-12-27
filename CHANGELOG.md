@@ -14,6 +14,10 @@ All notable changes to Captain Barbossa. The format follows
   or exit when there is meaningful new conversation. Clear, compact and resume
   reload the note and current user preferences. `/clear` gives Claude the previous
   transcript path even when no new checkpoint was saved.
+- Pi captains now share automatic checkpoints: growth reminders, instant fallback
+  saves on `/new` and quit, cheap summaries, and brief reloads after compaction.
+  Captain resume reuses launch recovery without a duplicate brief. Late summaries
+  arrive once, without a separate delivery turn.
 
 ## [0.65.0] - 2026-12-27
 

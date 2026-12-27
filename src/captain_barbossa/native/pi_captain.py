@@ -5,7 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Pi 0.85.1 docs/extensions.md: registerTool, exec, sendMessage, session_shutdown.
+# Pi 1.11.0 docs/extensions.md: session boundaries, accepted context and settle continuation.
 EXTENSION = r"""
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -33,7 +33,89 @@ export default function (pi) {
   let sweeper, reconcile;
   // Set only while a session with a UI runs; json and print modes have none.
   let ui;
-  pi.on("session_shutdown", () => {
+  let checkpointReceipt, checkpointContext, checkpointRequested = false;
+
+  async function checkpointHook(event, ctx, extra = {}) {
+    try {
+      const session = ctx?.sessionManager?.getSessionId?.();
+      if (!session) return;
+      const payload = { type: event.type, reason: event.reason, session_id: session,
+        transcript_path: ctx.sessionManager.getSessionFile?.(),
+        leaf_id: ctx.sessionManager.getLeafId?.(),
+        ...(generation ? { launch_generation: generation } : {}), ...extra };
+      const result = await pi.exec(command[0], [...command.slice(1, 4), "hook",
+        join(directory, "events", "captain.jsonl"), JSON.stringify(payload)],
+        { timeout: 2000, maxBuffer: 65536 });
+      if (result.code !== 0 || result.killed || result.truncated) return;
+      return result.stdout.trim() ? JSON.parse(result.stdout) : {};
+    } catch {}
+  }
+
+  async function acknowledgeCheckpoint(ctx, messages) {
+    try {
+      const accepted = ctx.sessionManager.buildSessionProjection?.().messages ?? [];
+      messages ??= accepted;
+      const matches = message => message.role === "custom" &&
+        message.customType === "captain-checkpoint" && message.details?.receipt === checkpointReceipt;
+      if (!checkpointReceipt || !messages.some(matches) || !accepted.some(matches)) return;
+      const result = await checkpointHook({ type: "checkpoint_ack" }, ctx,
+        { receipt: checkpointReceipt });
+      if (typeof result?.accepted === "boolean") {
+        checkpointReceipt = undefined;
+        checkpointContext = undefined;
+      }
+    } catch {}
+  }
+
+  function checkpointMessage(reply) {
+    if (typeof reply?.body !== "string" || !reply.body || Array.from(reply.body).length > 9000 ||
+        typeof reply.receipt !== "string") return;
+    checkpointReceipt = reply.receipt;
+    return checkpointContext = { customType: "captain-checkpoint", content: reply.body, display: true,
+      details: { receipt: reply.receipt } };
+  }
+
+  async function reloadCheckpoint(event, ctx) {
+    try {
+      if (checkpointReceipt) await acknowledgeCheckpoint(ctx);
+      const message = checkpointMessage(await checkpointHook(event, ctx));
+      if (message) {
+        pi.sendMessage(message, { triggerTurn: false });
+        await acknowledgeCheckpoint(ctx);
+      }
+    } catch {}
+  }
+
+  pi.on("session_compact", reloadCheckpoint);
+  pi.on("before_agent_start", async (event, ctx) => {
+    await acknowledgeCheckpoint(ctx);
+    if (checkpointReceipt) return;
+    const message = checkpointMessage(await checkpointHook(event, ctx));
+    if (message) return { message };
+  });
+  pi.on("context", async (event, ctx) => {
+    await acknowledgeCheckpoint(ctx, event.messages);
+    if (checkpointContext && !event.messages.some(message =>
+        message.role === "custom" && message.customType === "captain-checkpoint" &&
+        message.details?.receipt === checkpointReceipt)) {
+      // Pi defers persistence until turn end. Supply a mid-run compaction brief to
+      // this request too, without steering a new turn after a final response.
+      return { messages: [...event.messages,
+        { role: "custom", ...checkpointContext, timestamp: Date.now() }] };
+    }
+  });
+  pi.on("agent_before_settle", async (event, ctx) => {
+    const reply = await checkpointHook(event, ctx,
+      checkpointRequested ? { stop_hook_active: true } : {});
+    if (!checkpointRequested && typeof reply?.reason === "string" && reply.reason) {
+      checkpointRequested = true;
+      return { entries: [...event.entries, { type: "custom_message",
+        customType: "captain-checkpoint-request", content: reply.reason, display: true }],
+        continue: true };
+    }
+  });
+  pi.on("agent_settled", () => { checkpointRequested = false; });
+  pi.on("session_shutdown", (event, ctx) => {
     clearInterval(sweeper);
     reconcile = undefined;
     for (const controller of pending.values()) controller.abort();
@@ -42,10 +124,11 @@ export default function (pi) {
       ui?.setStatus?.("captain-supervision", undefined);
     } catch {}
     ui = undefined;
+    return checkpointHook(event, ctx);
   });
   // Runtime-owned coverage, independent of the captain remembering to call a tool.
   pi.on("tool_result", () => { reconcile?.(); });
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     const identity = join(directory, "pi-session.json");
     const temporary = `${identity}.${process.pid}.tmp`;
     writeFileSync(temporary, JSON.stringify({ sessionFile: ctx.sessionManager.getSessionFile?.() ?? null }),
@@ -78,6 +161,9 @@ export default function (pi) {
     sweep();
     sweeper = setInterval(sweep, SWEEP);
     sweeper.unref?.();
+    checkpointReceipt = ctx.sessionManager.buildSessionProjection?.().messages.findLast(message =>
+      message.role === "custom" && message.customType === "captain-checkpoint")?.details?.receipt;
+    return reloadCheckpoint(event, ctx);
   });
   pi.registerTool({
     name: "captain_wait",
@@ -313,7 +399,7 @@ export default function (pi) {
 """
 
 
-def captain_extension(directory):
+def captain_extension(directory: Path, *, generation: str | None = None) -> Path:
     """Create a private, unique extension for this captain launch outside the checkout."""
     command = [sys.executable, "-P", "-m", "captain_barbossa", "--session", directory.name]
     with tempfile.NamedTemporaryFile(
@@ -321,5 +407,6 @@ def captain_extension(directory):
     ) as extension:
         extension.write(f"const command = {json.dumps(command)};\n")
         extension.write(f"const directory = {json.dumps(str(directory))};\n")
+        extension.write(f"const generation = {json.dumps(generation)};\n")
         extension.write(EXTENSION)
     return Path(extension.name)
