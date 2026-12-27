@@ -172,7 +172,9 @@ those here.
 - **T-1 Annotate every function you add or change.** Type all parameters and the return
   value, `-> None` included, using `X | None` (py311). Prefer a dataclass, `TypedDict` or
   `Literal` over `Any`, bare dicts and casts. Older code is still partly unannotated: type
-  what you touch, not the rest of the file. No type checker runs, so keep hints accurate.
+  what you touch, not the rest of the file. Ruff rejects missing hints in `src`, except in
+  the files `pyproject.toml` still exempts: remove a file there once it is fully typed and
+  never add one. No type checker runs, so keep hints accurate.
 
 ## Tests
 
