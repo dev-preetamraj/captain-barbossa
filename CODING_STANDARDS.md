@@ -169,9 +169,10 @@ those here.
 
 ## Typing
 
-- **T-1 No annotations on functions.** The package is unannotated and has no type
-  checker; do not add partial hints in a diff. Dataclass fields are annotated because
-  `@dataclass` requires it, using `X | None` (py311).
+- **T-1 Annotate every function you add or change.** Type all parameters and the return
+  value, `-> None` included, using `X | None` (py311). Prefer a dataclass, `TypedDict` or
+  `Literal` over `Any`, bare dicts and casts. Older code is still partly unannotated: type
+  what you touch, not the rest of the file. No type checker runs, so keep hints accurate.
 
 ## Tests
 
