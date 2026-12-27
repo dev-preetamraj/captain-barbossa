@@ -338,7 +338,7 @@ captain session
 captain --session <session-id>
 ```
 
-Terminal restart restores coordination state into a fresh native conversation, not the provider transcript. Launch and recovery include a bounded digest of preferences, session title, completed reports, memory, assignments, questions, deliveries, and queued mail. Active plugin context follows the digest.
+Terminal restart restores coordination state into a fresh native conversation, not the provider transcript. Launch and recovery include a bounded digest of preferences, session title, the checkpoint, completed reports, memory, assignments, questions, deliveries, and queued mail. Active plugin context follows the digest.
 
 ```sh
 captain recover
@@ -355,6 +355,56 @@ use `worktree list` to inspect the registration. The nonblocking fleet wait chec
 fresh notifications. Commands that act on live crew must match the session's
 project and Herdr workspace. Dismissal has a separate recovery path when the
 workspace is gone.
+
+### Working-state checkpoints
+
+Use `captain checkpoint` to replace the private note for the current session:
+
+```sh
+captain checkpoint --state "Implementation tested" --next "Review the diff" \
+  --open "Confirm compatibility" --keep "Leave changes uncommitted"
+```
+
+`--state` and `--next` must not be blank. `--open` and `--keep` are optional.
+The note can hold 1,000 characters including labels. The command rejects control
+characters and recognizable secrets. Crew cannot save checkpoints.
+
+Restarting with `captain --resume` or `captain --session ID` reloads the saved
+checkpoint. New sessions start without one, even in the same checkout. A missing
+or broken checkpoint does not block launch. Run `captain recover` to see the saved
+note and its age. The note is separate from graph memory and grants no permissions.
+
+Claude and pi also handle checkpoints during a chat:
+
+- On Claude `/clear`, pi `/new`, exit, and just before manual or automatic
+  compaction, Captain quietly saves a fallback note if there is meaningful new
+  conversation. A detached worker uses that provider's cheap tier to summarize it.
+  Saving does not ask the captain for a turn or wait for Git or the summary.
+  Compaction continues without extra summary instructions or cancellation.
+  If the summary fails, the fallback or previous note stays in place.
+- The summary reaches the chat once: in the reloaded brief if ready, otherwise
+  with a later prompt. It never replaces a newer checkpoint. Hook failures do not
+  block the captain. `captain checkpoint` remains available for manual saves.
+- Captain scans up to 4 MiB of transcript. With no earlier checkpoint, only chat
+  after this captain launch is saved. If the scan finds a recognizable secret
+  anywhere in the new chat text, Captain skips the save and summary. For a summary,
+  Captain sends the previous note, up to 12,000 characters of chat text, the branch
+  name and the changed-file count to the summary model, without tool output or
+  reasoning. Captain does not keep a separate copy of the transcript. A fallback
+  note quotes your last message and the last reply.
+- Claude reloads a recovery brief on clear, compaction and resume: the checkpoint,
+  user preferences, open questions, deliveries, assignments, mail, owned paths,
+  memory and reports. Pi reloads the brief on `/new` and after any compaction,
+  including automatic compaction before a prompt or between tool calls. Captain
+  startup supplies recovery in the system prompt, without a duplicate brief.
+  Reloading a brief never starts an extra pi model turn.
+  The recovery brief holds up to 9,000 characters and lists omissions.
+  Only after Claude `/clear` or pi `/new`, the brief includes the previous chat's
+  transcript path if the file still exists, even when no new checkpoint was saved.
+
+Pi's native `/resume` restores the chosen chat, `/fork` keeps the selected branch,
+and `/reload` keeps the conversation. These do not save or reload a Captain
+checkpoint. Codex, grok and crew have no automatic checkpoint flow.
 
 ## Naming and resuming sessions
 

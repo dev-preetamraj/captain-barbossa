@@ -19,7 +19,7 @@ from captain_barbossa import cli
 from captain_barbossa.commands import do
 from captain_barbossa.foundation import processes
 from captain_barbossa.foundation.runtime import CaptainError
-from captain_barbossa.native import models
+from captain_barbossa.native import headless, models
 from tests import home_isolation  # noqa: F401
 
 SUCCESS = {
@@ -943,14 +943,14 @@ class HeadlessProviderTests(unittest.TestCase):
         }
     )
 
-    def test_a_failed_pi_turn_names_the_model_and_pis_own_error(self):
+    def test_a_failed_pi_turn_names_the_model_and_pis_own_error(self) -> None:
         with self.assertRaisesRegex(
             CaptainError,
             "The pi turn on ollama/llama3.2:3b did not complete: Connection error.",
         ):
-            models.headless_report("pi", self.PI_CONNECTION_FAILED, "ollama/llama3.2:3b")
+            headless.headless_report("pi", self.PI_CONNECTION_FAILED, "ollama/llama3.2:3b")
 
-    def test_every_provider_reads_its_own_success_document(self):
+    def test_every_provider_reads_its_own_success_document(self) -> None:
         for provider, stdout in (
             ("claude", self.CLAUDE),
             ("codex", self.CODEX),
@@ -958,12 +958,69 @@ class HeadlessProviderTests(unittest.TestCase):
             ("pi", self.PI),
         ):
             with self.subTest(provider=provider):
-                report, note = models.headless_report(provider, stdout)
+                report, note = headless.headless_report(provider, stdout)
                 # Codex narrates before it answers; the answer is the last message.
                 self.assertEqual(report, "pomegranate")
                 self.assertTrue(note.startswith("(") and note.endswith(")"), note)
 
-    def test_an_incomplete_turn_raises_instead_of_reading_as_an_answer(self):
+    def test_codex_later_failure_invalidates_completion_but_can_recover(self) -> None:
+        for event in (
+            {"type": "turn.failed", "error": {"message": "later failure"}},
+            {"type": "error", "message": "later failure"},
+        ):
+            failure = json.dumps(event)
+            with self.subTest(event=event):
+                with self.assertRaisesRegex(CaptainError, "later failure"):
+                    headless.headless_report("codex", self.CODEX + "\n" + failure)
+                self.assertEqual(
+                    headless.headless_report("codex", failure + "\n" + self.CODEX),
+                    ("pomegranate", "(35 output tokens)"),
+                )
+
+    def test_pi_spend_note_uses_output_tokens_not_total_tokens(self) -> None:
+        for output, note in ((35, "($0.0028, 35 output tokens)"), (None, "($0.0028)")):
+            event = json.loads(self.PI.splitlines()[-1])
+            if output is not None:
+                event["message"]["usage"]["output"] = output
+            with self.subTest(output=output):
+                self.assertEqual(
+                    headless.headless_report("pi", json.dumps(event)), ("pomegranate", note)
+                )
+
+    def test_malformed_nested_results_raise_captain_error(self) -> None:
+        pi_message = {
+            "stopReason": "stop",
+            "content": [{"type": "text", "text": "answer"}],
+        }
+        for provider, event in (
+            ("claude", {**SUCCESS, "result": ["not text"]}),
+            ("grok", {"stopReason": "end_turn", "text": ["not text"]}),
+            ("codex", {"type": "item.completed", "item": ["not an object"]}),
+            (
+                "codex",
+                {"type": "item.completed", "item": {"type": "agent_message", "text": [1]}},
+            ),
+            ("codex", {"type": "turn.completed", "usage": [1]}),
+            ("codex", {"type": "turn.failed", "error": [1]}),
+            ("pi", {"type": "turn_end", "message": [1]}),
+            ("pi", {"type": "turn_end", "message": {"diagnostics": [1]}}),
+            ("pi", {"type": "turn_end", "message": {"diagnostics": {"bad": 1}}}),
+            ("pi", {"type": "turn_end", "message": {"diagnostics": [{"error": [1]}]}}),
+            ("pi", {"type": "turn_end", "message": {**pi_message, "content": 1}}),
+            ("pi", {"type": "turn_end", "message": {**pi_message, "content": [{"text": [1]}]}}),
+            ("pi", {"type": "turn_end", "message": {**pi_message, "usage": [1]}}),
+            ("pi", {"type": "turn_end", "message": {**pi_message, "usage": {"cost": [1]}}}),
+        ):
+            stdout = json.dumps(event)
+            if provider == "codex":
+                stdout = self.CODEX + "\n" + stdout
+            with (
+                self.subTest(provider=provider, event=event),
+                self.assertRaisesRegex(CaptainError, "did not complete"),
+            ):
+                headless.headless_report(provider, stdout)
+
+    def test_an_incomplete_turn_raises_instead_of_reading_as_an_answer(self) -> None:
         for provider, stdout in (
             ("claude", json.dumps({"type": "result", "subtype": "error_during_execution"})),
             ("claude", "not a document"),
@@ -979,9 +1036,9 @@ class HeadlessProviderTests(unittest.TestCase):
                 self.subTest(provider=provider, stdout=stdout[:40]),
                 self.assertRaisesRegex(CaptainError, "did not complete"),
             ):
-                models.headless_report(provider, stdout)
+                headless.headless_report(provider, stdout)
 
-    def test_a_turn_that_cannot_write_is_never_handed_a_way_to(self):
+    def test_a_turn_that_cannot_write_is_never_handed_a_way_to(self) -> None:
         # The write gates, each verified against the live CLI by asking it to create a file:
         # claude BLOCKED, codex BLOCKED (only with --ignore-user-config), grok BLOCKED.
         gates = {
@@ -992,49 +1049,51 @@ class HeadlessProviderTests(unittest.TestCase):
         }
         for provider, expected in gates.items():
             with self.subTest(provider=provider):
-                argv = models.headless_argv(provider, provider, "task", writable=False)
+                argv = headless.headless_argv(provider, provider, "task", writable=False)
                 for word in expected:
                     self.assertIn(word, argv)
-                written = models.headless_argv(provider, provider, "task", writable=True)
+                written = headless.headless_argv(provider, provider, "task", writable=True)
                 self.assertNotEqual(argv, written)
         # A trusted project or approvals_reviewer in the user's own config.toml silently
         # defeats --sandbox, which a live run proved by writing the file anyway.
-        self.assertIn("--ignore-user-config", models.headless_argv("codex", "codex", "task"))
+        self.assertIn("--ignore-user-config", headless.headless_argv("codex", "codex", "task"))
 
-    def test_the_task_is_the_only_thing_a_caller_puts_in_the_argv(self):
+    def test_the_task_is_the_only_thing_a_caller_puts_in_the_argv(self) -> None:
         for provider in models.PROVIDERS:
             with self.subTest(provider=provider):
-                argv = models.headless_argv(provider, "/bin/agent", "--not-a-flag", writable=True)
+                argv = headless.headless_argv(provider, "/bin/agent", "--not-a-flag", writable=True)
                 self.assertEqual(argv[0], "/bin/agent")
                 # The task travels as one element, never split into options.
                 self.assertEqual(argv.count("--not-a-flag"), 1)
                 self.assertNotIn("--dangerously-skip-permissions", argv)
                 self.assertNotIn("--always-approve", argv)
 
-    def test_only_claude_is_told_about_the_session_directory(self):
+    def test_only_claude_is_told_about_the_session_directory(self) -> None:
         # The others read the filesystem already; for codex --add-dir grants writes, so it
         # must never appear on a read-only turn.
         for provider in models.PROVIDERS:
             with self.subTest(provider=provider):
-                argv = models.headless_argv(provider, provider, "task", add_dirs=["/tmp/session"])
+                argv = headless.headless_argv(provider, provider, "task", add_dirs=["/tmp/session"])
                 self.assertEqual("/tmp/session" in argv, provider == "claude")
 
-    def test_a_writable_turn_gets_its_outside_directories_where_the_cli_confines_writes(self):
+    def test_a_writable_turn_gets_its_outside_directories_where_the_cli_confines_writes(
+        self,
+    ) -> None:
         for provider in models.PROVIDERS:
             with self.subTest(provider=provider):
-                argv = models.headless_argv(
+                argv = headless.headless_argv(
                     provider, provider, "task", writable=True, add_dirs=["/elsewhere"]
                 )
                 self.assertEqual("/elsewhere" in argv, provider in ("claude", "codex"))
 
-    def test_background_pi_drops_user_extensions_while_quiet_is_unchanged(self):
-        pi = models.headless_argv("pi", "pi", "task", isolated=True)
+    def test_background_pi_drops_user_extensions_while_quiet_is_unchanged(self) -> None:
+        pi = headless.headless_argv("pi", "pi", "task", isolated=True)
         for flag in ("--no-extensions", "--no-mcp", "--no-skills", "--no-approve"):
             self.assertIn(flag, pi)
         for provider in ("claude", "codex", "pi", "grok"):
-            quiet = models.headless_argv(provider, provider, "task")
+            quiet = headless.headless_argv(provider, provider, "task")
             self.assertEqual(
-                quiet, models.headless_argv(provider, provider, "task", isolated=False)
+                quiet, headless.headless_argv(provider, provider, "task", isolated=False)
             )
             self.assertNotIn("--no-extensions", quiet)
 

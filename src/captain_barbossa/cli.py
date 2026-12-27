@@ -40,7 +40,7 @@ from .foundation.sessions import (
     session_card,
 )
 from .foundation.store import project_root
-from .lifecycle import captain_removal, recovery
+from .lifecycle import captain_removal, checkpoint, recovery
 from .lifecycle.retention import PRUNE_DAYS
 from .lifecycle.retirement import artifact_command
 from .memory import REPO_RELATIONS, RULEBOOK_FILES, memory
@@ -284,6 +284,13 @@ def parser(*, plan=False):
     stop.add_argument("--reason", help="why, recorded in session memory")
     commands.add_parser("session", help="print the current session id")
     commands.add_parser("recover", help="JSON digest of memory, assignments and pending deliveries")
+    checkpoint_cmd = commands.add_parser(
+        "checkpoint", help="replace the captain's session checkpoint"
+    )
+    checkpoint_cmd.add_argument("--state", required=True, help="current working state")
+    checkpoint_cmd.add_argument("--next", required=True, help="next action")
+    checkpoint_cmd.add_argument("--open", default="", help="open questions or blockers")
+    checkpoint_cmd.add_argument("--keep", default="", help="constraints to preserve")
     commands.add_parser("update", help="upgrade the installed captain-barbossa tool")
     start = commands.add_parser(
         "init", help="create .captain/settings.toml without changing an existing file"
@@ -617,7 +624,12 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["hook"]:
         # Native hooks fire per event: skip the parser, update check and Herdr pane lookup.
-        events.append_event(argv[1:])
+        if len(argv) > 1 and Path(argv[1]).name == "captain.jsonl":
+            from .lifecycle.captain_hook import run
+
+            run(argv[1:])
+        else:
+            events.append_event(argv[1:])
         return 0
     is_plan = is_launch_plan(argv)
     try:
@@ -748,6 +760,11 @@ def main(argv=None):
             return 0
         if args.command in ("result", "worktree"):
             print(json.dumps(artifact_command(args, read_session(active_project(), args.session))))
+            return 0
+        if args.command == "checkpoint":
+            current = read_session(active_project(), args.session)
+            checkpoint.save(current, args.state, args.next, args.open, args.keep)
+            print("Checkpoint saved.")
             return 0
         if args.command == "recover":
             project = project_root()

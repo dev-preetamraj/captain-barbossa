@@ -12,7 +12,8 @@ from ..foundation import checkout_identity, config
 from ..foundation.processes import capture
 from ..foundation.runtime import CaptainError, executable
 from ..foundation.store import lock, read_json, state_storage, write_json
-from ..native.models import PROVIDERS, headless_argv, headless_report, resolve_model
+from ..native.headless import headless_argv, headless_report
+from ..native.models import PROVIDERS, resolve_model
 
 BATCH = 12
 LOW = 3

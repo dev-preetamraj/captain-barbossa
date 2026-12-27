@@ -163,14 +163,22 @@ class DashboardWiringTests(LaunchHarness):
         self.assertIn("no dashboard pane", stderr)
         self.assertEqual(len(self.execs), 1)
 
-    def test_captain_hooks_append_to_its_own_event_file(self):
+    def test_captain_hooks_append_to_its_own_event_file(self) -> None:
         self.launch(["--agent", "claude"])
         _, argv, _ = self.execs[0]
         settings = json.loads(argv[argv.index("--settings") + 1])
         events = self.session_dir() / "events" / "captain.jsonl"
         self.assertEqual(
             set(settings["hooks"]),
-            {"SessionStart", "UserPromptSubmit", "Stop", "Notification", "PermissionRequest"},
+            {
+                "SessionStart",
+                "SessionEnd",
+                "PreCompact",
+                "UserPromptSubmit",
+                "Stop",
+                "Notification",
+                "PermissionRequest",
+            },
         )
         self.assertIn(str(events), json.dumps(settings["hooks"]))
         # append_event creates the file itself, but never its parent directory.

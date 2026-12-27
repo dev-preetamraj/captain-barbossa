@@ -20,8 +20,9 @@ from ..foundation import checkout_identity, config
 from ..foundation.processes import TARGET, TIMEOUT, capture, makefile_targets
 from ..foundation.runtime import CaptainError, check_text, executable, inside_project
 from ..foundation.store import lock, read_json, state_storage
+from ..native.headless import headless_argv, headless_report
 from ..native.instructions import QUIET_PROMPT
-from ..native.models import PROVIDERS, headless_argv, headless_report, resolve_model
+from ..native.models import PROVIDERS, resolve_model
 from . import inspection, profiles
 
 # Enough tail to diagnose a failure without putting a build log in the record.

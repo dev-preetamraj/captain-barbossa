@@ -3,12 +3,14 @@
 import json
 import shlex
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from ..foundation.sessions import session_name
 from . import skill_profiles
+from .capabilities import REGISTRY, UNKNOWN
 from .eventlog import DELIVERY_HOOKS
-from .models import HOOK_DELIVERED, codex_stop_hooks, native_model_args
+from .models import codex_stop_hooks, native_model_args
 
 QUIET_PROMPT = (
     "You are a one-shot agent for Captain Barbossa: do the task and finish. Nobody is "
@@ -69,8 +71,14 @@ def captain_command(session_id):
 
 
 def agent_instructions(
-    directory, role, provider=None, protocol=False, *, captain_checkout=False, host="herdr-tui"
-):
+    directory: Path,
+    role: str,
+    provider: str | None = None,
+    protocol: bool = False,
+    *,
+    captain_checkout: bool = False,
+    host: str = "herdr-tui",
+) -> str:
     """protocol: a crew whose owner hands it mail as user messages, so it never fetches any."""
     is_crew = role.startswith("crew member ")
     terminal_help = (
@@ -81,6 +89,11 @@ def agent_instructions(
     command = captain_command(directory.name)
     name = shlex.quote(role.removeprefix("crew member "))
     memory_block = CREW_MEMORY.format(command=command) if is_crew else CAPTAIN_MEMORY
+    if not is_crew and provider == "claude":
+        memory_block = memory_block.replace(
+            "After compaction, recover memory, reports,\nassignments, paths, questions and deliveries:",
+            "Clear, compaction and resume reload current state automatically; for more:",
+        )
     wait_commands = """  CAPTAIN wait 'NAME' [--timeout <seconds>]
 Arm a background wait right after recruiting to receive crew results.
 Use wait NAME --json [--ack DELIVERY_ID]; acknowledge only received notifications.
@@ -116,7 +129,7 @@ Never run blocking CAPTAIN wait or wait --all from Bash in pi."""
     # Its own hook already delivered; the fetch line would describe a step that happened.
     mail_line = (
         ""
-        if provider in HOOK_DELIVERED or protocol
+        if REGISTRY.get(provider, UNKNOWN).hook_mail or protocol
         else f"Read your mail at the start of every turn: {command} inbox {name}\n"
     )
     # The captain's own model titles the session in a turn it already runs; once named, this
@@ -304,7 +317,9 @@ the work in the working tree and report the diff.
 CLAUDE_NO_ATTRIBUTION = json.dumps({"attribution": {"commit": "", "pr": "", "sessionUrl": False}})
 
 
-def claude_settings(hook, crew, add_dirs=()):
+def claude_settings(
+    hook: Sequence[str] | None, crew: bool, add_dirs: Sequence[str] = ()
+) -> dict[str, object]:
     settings = json.loads(CLAUDE_NO_ATTRIBUTION)
     if hook:
         settings["hooks"] = {
@@ -319,6 +334,11 @@ def claude_settings(hook, crew, add_dirs=()):
             settings["hooks"]["PreToolUse"] = settings["hooks"]["Stop"]
             settings["hooks"]["PostToolUse"] = settings["hooks"]["Stop"]
             settings["hooks"]["PostToolUseFailure"] = settings["hooks"]["Stop"]
+        else:
+            for event in ("SessionEnd", "PreCompact"):
+                settings["hooks"][event] = [
+                    {"hooks": [{"type": "command", "command": shlex.join(hook), "timeout": 3}]}
+                ]
     if add_dirs:
         # PreToolUse still gates every call; this only lifts the working-directory check.
         settings["permissions"] = {"additionalDirectories": list(add_dirs)}

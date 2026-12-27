@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 from captain_barbossa.coordination import events, protocol
 from captain_barbossa.coordination.crew import Crew
-from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation import hosts, runtime, sessions, store
+from captain_barbossa.foundation.herdr_app import HerdrApp
+from captain_barbossa.foundation.host import TerminalIdentity, TerminalState
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.native.pane import Pane
 from tests.home_isolation import SessionCase
@@ -70,6 +72,34 @@ class GoneCrewTests(SessionCase):
         self.poll({}, ack=gone["delivery_id"])
         self.assertIsNone(self.poll({})["delivery_id"])
         self.assertIsNone(self.poll(error=CLOSED)["delivery_id"])
+
+    def test_app_wait_distinguishes_live_unknown_and_finished_terminal(self) -> None:
+        terminal = TerminalIdentity("herdr-app", "/core.sock", "t2", "s", "tab", "w1:p2")
+        self.crew.record["host"] = hosts.binding(HerdrApp(app_socket="/app.sock"), terminal)
+        store.write_json(self.current.meta_path, self.current.meta)
+        self.hook("UserPromptSubmit")
+        states = (
+            (TerminalState(True, "working", "claude"), "alive", "working"),
+            (TerminalState(True, "idle", "claude"), "alive", "idle"),
+            (TerminalState(True, "done", "claude"), "alive", "done"),
+            (TerminalState(True, "working"), "unknown", None),
+            (TerminalState(True, "working", "claude"), "alive", "working"),
+            (TerminalState(False, "done", "claude"), "gone", None),
+        )
+        with patch.object(runtime, "herdr") as tui:
+            for state, liveness, status in states:
+                with patch.object(HerdrApp, "terminal_state", return_value=state):
+                    response = protocol.wait(self.crew, timeout=0)
+                    self.assertEqual(
+                        response["status"], "error" if liveness == "gone" else "timeout", state
+                    )
+                    self.assertEqual(protocol.herdr_status(self.crew)[:2], (liveness, status))
+                    if liveness == "gone":
+                        self.assertIn("[crew-gone]", response["summary"])
+                    else:
+                        self.assertIsNone(response["delivery_id"])
+                        self.assertNotIn("gone", protocol.active_assignment(self.crew))
+            tui.assert_not_called()
 
     def test_a_closed_pane_is_gone_but_a_failed_read_is_not(self):
         self.hook("UserPromptSubmit")

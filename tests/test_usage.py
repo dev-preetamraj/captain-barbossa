@@ -823,6 +823,188 @@ class PriceSourceTests(unittest.TestCase):
             self.assertEqual(usage._prices()["claude-opus-5"], {"output_cost_per_token": 2e-09})
 
 
+class ManifestUsageTests(LimitTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.events = self.root / "events" / "jack-b.jsonl"
+        self.events.parent.mkdir()
+        self.native = self.root / "native"
+        self.native.mkdir()
+        self.transcript = self.native / "first.jsonl"
+
+    def manifest(self, provider: str, transcripts: list[Path], **extra: object) -> Path:
+        path = self.root / "native-history" / "jack-b.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    **dict.fromkeys(
+                        ("crew_id", "project", "execution_root", "native_alias", "events"), "x"
+                    ),
+                    **dict.fromkeys(("state", "reason"), "pending"),
+                    **dict.fromkeys(("background", "ambiguous", "observed"), False),
+                    "incarnation_id": "b",
+                    "provider": provider,
+                    "native_root": str(self.native),
+                    "transcripts": list(map(str, transcripts)),
+                    "session_ids": [],
+                    "deleted_ids": [],
+                    "anchors": [],
+                    **extra,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    def test_claude_includes_usage_transcripts_without_recounting_responses(self) -> None:
+        previous = self.native / "previous.jsonl"
+        _jsonl(previous, [_turn(input=4, call="first"), _turn(input=3, call="previous")])
+        _jsonl(self.transcript, [_turn(input=4, call="first"), _turn(output=2, call="second")])
+        manifest = self.manifest("claude", [self.transcript], usage_transcripts=[str(previous)])
+        before = manifest.read_bytes()
+        frame = usage_for_events(self.events)
+        self.assertEqual((frame["input"], frame["output"], frame["context"]), (7, 2, 3))
+        self.assertAlmostEqual(frame["cost"], 0.000085)
+        self.assertEqual(manifest.read_bytes(), before)
+
+    def test_pi_sources_filter_journal_paths_and_sum_native_cost(self) -> None:
+        second = self.native / "second.jsonl"
+        _jsonl(
+            self.transcript,
+            [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "model": "pi-model",
+                        "usage": {
+                            "input": 4,
+                            "output": 2,
+                            "cacheRead": 8,
+                            "cacheWrite": 3,
+                            "cost": {"total": 0.125},
+                        },
+                    }
+                }
+            ],
+        )
+        _jsonl(
+            second,
+            [
+                {
+                    "type": "usage",
+                    "model": "pi-model",
+                    "usage": {"input": 5, "output": 1, "cost": {"total": 0.25}},
+                }
+            ],
+        )
+        outside = self.root / "outside.jsonl"
+        wrong_suffix = self.native / "ignored.txt"
+        wrong_incarnation = self.native / "other.jsonl"
+        for path in (outside, wrong_suffix, wrong_incarnation):
+            _jsonl(path, [{"usage": {"input": 1000, "cost": {"total": 10}}}])
+        link = self.native / "link.jsonl"
+        link.symlink_to(outside)
+        manifest = self.manifest("pi", [self.transcript])
+        _jsonl(
+            manifest.with_suffix(".pi.jsonl"),
+            [
+                *(
+                    {"incarnation_id": "b", "transcript_path": str(path)}
+                    for path in (self.transcript, second, second, outside, wrong_suffix, link)
+                ),
+                {"incarnation_id": "other", "transcript_path": str(wrong_incarnation)},
+                {"incarnation_id": "b", "transcript_path": None},
+            ],
+        )
+        before = manifest.read_bytes()
+        with patch.object(usage, "_prices", side_effect=AssertionError("native pi cost")):
+            self.assertEqual(
+                usage_for_events(self.events),
+                {
+                    "input": 9,
+                    "output": 3,
+                    "cache_read": 8,
+                    "cache_write": 3,
+                    "tokens": 23,
+                    "cost": 0.375,
+                    "model": "pi-model",
+                    "context": None,
+                    "limit": None,
+                    "rate": None,
+                },
+            )
+        self.assertEqual(manifest.read_bytes(), before)
+
+    def test_codex_combines_owned_rollouts_but_not_missing_usage(self) -> None:
+        second = self.native / "second.jsonl"
+        _jsonl(self.transcript, [_turn_context("gpt-5.6-terra"), _token_count(9, 3, 1)])
+        _jsonl(second, [_turn_context("gpt-5.6-terra"), _token_count(4, 2, 2)])
+        self.manifest("codex", [self.transcript, second])
+        frame = usage_for_events(self.events)
+        self.assertEqual(
+            {key: value for key, value in frame.items() if key != "cost"},
+            {
+                "input": 8,
+                "output": 3,
+                "cache_read": 5,
+                "cache_write": 0,
+                "tokens": 16,
+                "context": 4,
+                "limit": 258_400,
+                "model": "gpt-5.6-terra",
+                "rate": None,
+            },
+        )
+        self.assertAlmostEqual(frame["cost"], 0.000053)
+        second.unlink()
+        frame = usage_for_events(self.events)
+        self.assertIsNone(frame["tokens"])
+        self.assertIsNone(frame["cost"])
+        self.assertEqual(frame["context"], 9)
+
+    def test_live_unknown_and_zero_remain_distinct_for_each_provider(self) -> None:
+        for provider, model, empty, zero, unpriced in (
+            ("claude", "claude-opus-5-5", [], [_turn()], [_turn(input=1)]),
+            (
+                "codex",
+                "gpt-5.6-terra",
+                [_turn_context("gpt-5.6-terra")],
+                [_turn_context("gpt-5.6-terra"), _token_count(0)],
+                [_turn_context("gpt-5.6-terra"), _token_count(1)],
+            ),
+            (
+                "pi",
+                "pi-model",
+                [],
+                [{"model": "pi-model", "usage": {"cost": {"total": 0}}}],
+                [{"model": "pi-model", "usage": {"input": 1}}],
+            ),
+            ("grok", None, [], [_turn(input=10)], [_turn(input=1)]),
+        ):
+            with self.subTest(provider=provider):
+                self.manifest(provider, [self.transcript])
+                _jsonl(self.transcript, empty)
+                self.assertIsNone(usage_for_events(self.events))
+                _jsonl(self.transcript, zero)
+                frame = usage_for_events(self.events)
+                if provider in ("claude", "grok"):
+                    self.assertIsNone(frame)
+                else:
+                    self.assertEqual(
+                        (frame["tokens"], frame["cost"], frame["model"]), (0, 0, model)
+                    )
+                _jsonl(self.transcript, unpriced)
+                with patch.object(usage, "_prices", return_value={}):
+                    frame = usage_for_events(self.events)
+                if provider == "grok":
+                    self.assertIsNone(frame)
+                else:
+                    self.assertEqual(frame["tokens"], 1)
+                    self.assertIsNone(frame["cost"])
+                    self.assertIsNone(frame["rate"])
+
+
 class ProtocolUsageTests(LimitTestCase):
     """A protocol crew's owner snapshot replaces history scraping and is never summed."""
 
@@ -838,13 +1020,14 @@ class ProtocolUsageTests(LimitTestCase):
         protocol_state.write_launch(self.base, launch)
         (self.base / "usage.json").write_text(json.dumps({"snapshot": data}), encoding="utf-8")
 
-    def test_claude_cumulative_model_usage(self):
+    def test_claude_cumulative_model_usage(self) -> None:
         table = {
-            "claude-opus-5-5": {"inputTokens": 10, "outputTokens": 5, "cacheReadInputTokens": 100}
+            "claude-sonnet-5-5": {"inputTokens": 3, "cacheCreationInputTokens": 7},
+            "claude-opus-5-5": {"inputTokens": 10, "outputTokens": 5, "cacheReadInputTokens": 100},
         }
         self.snapshot(
             "claude",
-            "claude-opus-5-5",
+            None,
             {
                 "usage": {"input_tokens": 2, "cache_read_input_tokens": 40},
                 "modelUsage": table,
@@ -853,18 +1036,77 @@ class ProtocolUsageTests(LimitTestCase):
         )
         for _ in range(2):  # a reread is the same snapshot, not a second sum
             frame = usage_for_events(self.events)
-            self.assertEqual((frame["tokens"], frame["context"], frame["cost"]), (115, 42, 0.25))
+            self.assertEqual(
+                frame,
+                {
+                    "input": 13,
+                    "output": 5,
+                    "cache_read": 100,
+                    "cache_write": 7,
+                    "tokens": 125,
+                    "context": 42,
+                    "limit": 1_000_000,
+                    "model": "claude-opus-5-5",
+                    "cost": 0.25,
+                    "rate": None,
+                },
+            )
 
-    def test_codex_token_usage_is_priced_from_the_table(self):
-        total = {"inputTokens": 1000, "cachedInputTokens": 400, "outputTokens": 100}
+    def test_codex_token_usage_is_priced_from_the_table(self) -> None:
+        total = {
+            "inputTokens": 1000,
+            "cachedInputTokens": 400,
+            "outputTokens": 100,
+            "cacheWriteInputTokens": 8,
+        }
         self.snapshot(
             "codex",
             "gpt-5.6-terra",
             {"total": total, "last": {"inputTokens": 300}, "modelContextWindow": 258400},
         )
         frame = usage_for_events(self.events)
-        self.assertEqual((frame["tokens"], frame["context"], frame["limit"]), (1100, 300, 258400))
-        self.assertIsNotNone(frame["cost"])
+        self.assertEqual(
+            {key: value for key, value in frame.items() if key != "cost"},
+            {
+                "input": 600,
+                "output": 100,
+                "cache_read": 400,
+                "cache_write": 8,
+                "tokens": 1108,
+                "context": 300,
+                "limit": 258400,
+                "model": "gpt-5.6-terra",
+                "rate": None,
+            },
+        )
+        self.assertAlmostEqual(frame["cost"], 0.0025)
+
+    def test_snapshot_unknown_and_zero_remain_distinct_for_each_provider(self) -> None:
+        for provider, model, empty, zero in (
+            ("claude", "claude-opus-5-5", {}, {"total_cost_usd": 0}),
+            ("codex", "gpt-5.6-terra", {}, {}),
+            ("pi", "pi-model", {"totals": {}}, {"totals": {}, "cost": 0}),
+            ("grok", None, {}, {"total_cost_usd": 0, "totals": {}, "cost": 0}),
+        ):
+            with self.subTest(provider=provider):
+                self.snapshot(provider, model, empty)
+                with patch.object(usage, "_prices", return_value={}):
+                    frame = usage_for_events(self.events)
+                if provider == "grok":
+                    self.assertIsNone(frame)
+                else:
+                    self.assertEqual(frame["tokens"], 0)
+                    self.assertIsNone(frame["cost"])
+                    self.assertIsNone(frame["rate"])
+                self.snapshot(provider, model, zero)
+                frame = usage_for_events(self.events)
+                if provider == "grok":
+                    self.assertIsNone(frame)
+                else:
+                    self.assertEqual((frame["tokens"], frame["cost"]), (0, 0))
+                    self.assertEqual(frame["context"], None if provider == "pi" else 0)
+        self.snapshot("pi", "pi-model", {})
+        self.assertIsNone(usage_for_events(self.events))
 
     def test_pi_usage_preserves_native_cost_and_context(self):
         self.snapshot(
@@ -903,6 +1145,15 @@ class ProtocolUsageTests(LimitTestCase):
         )
         frame = usage_for_events(self.events)
         self.assertEqual((frame["cost"], frame["context"], frame["limit"]), (0, None, 100))
+
+    def test_unrecognized_snapshot_provider_is_unknown_not_scraped(self) -> None:
+        transcript = self.root / "transcript.jsonl"
+        _jsonl(transcript, [_turn(input=10)])
+        _jsonl(self.events, [{"transcript_path": str(transcript)}])
+        for provider in (None, "", "unknown", [], {}):
+            with self.subTest(provider=provider):
+                self.snapshot(provider, "claude-opus-5-5", {})
+                self.assertIsNone(usage_for_events(self.events))
 
     def test_no_snapshot_yet_is_unknown_not_scraped(self):
         self.snapshot("codex", None, {})

@@ -7,11 +7,14 @@ import shlex
 import subprocess
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from captain_barbossa import cli
 from captain_barbossa.commands import launch
 from captain_barbossa.foundation import runtime, sessions
+from captain_barbossa.foundation.store import read_json, write_json
+from captain_barbossa.lifecycle import checkpoint
 from captain_barbossa.native import instructions as instruction_prompts
 from captain_barbossa.native import pane as panes
 from captain_barbossa.native.pane import Pane
@@ -36,6 +39,135 @@ class LaunchTests(SessionCase):
 
     def args(self, *args):
         return cli.parser().parse_args(["--session", self.meta["id"], *args])
+
+    def test_new_claude_session_does_not_copy_a_stopped_captains_checkpoint(self) -> None:
+        previous = sessions.Session(self.directory, self.meta)
+        saved = checkpoint.save(previous, "Private previous work", "Review previous changes")
+        write_json(self.directory / "captain.json", {"terminal_id": "stopped-captain"})
+        args = cli.parser().parse_args(["--agent", "claude", "--no-dashboard"])
+        with (
+            patch.object(runtime, "herdr", return_value={"agents": []}),
+            patch.object(launch, "executable", return_value="/bin/claude"),
+            patch.object(launch, "close_panes_on_exit"),
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(os, "execvpe") as execute,
+        ):
+            launch.launch(args, self.pane, self.project)
+        _, command, env = execute.call_args.args
+        current = sessions.read_session(self.project, env["CAPTAIN_SESSION"])
+        self.assertNotEqual(current.directory, self.directory)
+        self.assertEqual(current.meta["checkout"], previous.meta["checkout"])
+        prompt = command[command.index("--append-system-prompt") + 1]
+        with self.subTest("prompt"):
+            self.assertNotIn(saved["text"].replace("\n", "\\n"), prompt)
+            self.assertNotIn('"checkpoint":', prompt)
+        with self.subTest("storage"):
+            self.assertFalse((current.directory / "checkpoint.json").exists())
+        self.assertEqual(checkpoint.load(self.directory), saved)
+        with (
+            contextlib.chdir(self.project),
+            patch.object(runtime, "herdr", return_value={"agents": []}),
+            patch.object(cli, "current_pane", return_value=self.pane),
+            patch.object(launch, "executable", return_value="/bin/claude"),
+            patch.object(launch, "close_panes_on_exit"),
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(os, "execvpe") as resumed,
+        ):
+            self.assertEqual(
+                cli.main(["--resume", previous.meta["id"], "--agent", "claude", "--no-dashboard"]),
+                0,
+            )
+        _, command, env = resumed.call_args.args
+        self.assertEqual(env["CAPTAIN_SESSION"], previous.meta["id"])
+        self.assertIn(saved["text"].replace("\n", "\\n"), " ".join(command))
+        self.assertEqual(checkpoint.load(self.directory), saved)
+
+    def test_claude_launch_binds_the_exact_rendered_checkpoint_to_its_generation(self) -> None:
+        current = sessions.Session(self.directory, self.meta)
+        pending_until = (datetime.now(timezone.utc) + timedelta(seconds=20)).isoformat()
+        saved = checkpoint.save(
+            current, "Fallback", "Review", boundary={}, pending_until=pending_until
+        )
+        command, env = launch.prepare_launch(
+            current,
+            self.project,
+            "claude",
+            "/bin/claude",
+            None,
+            generation="new-launch",
+        )
+        bound = read_json(self.directory / "checkpoint-reader.json")
+        self.assertEqual(
+            bound,
+            {
+                "revision": saved["revision"],
+                "generation": "new-launch",
+                "native_session_id": "",
+            },
+        )
+        self.assertIn(saved["text"].replace("\n", "\\n"), " ".join(command))
+        for private in ("revision", "pending_until"):
+            self.assertNotIn(private, " ".join(command))
+        self.assertEqual(env["CAPTAIN_LAUNCH_GENERATION"], "new-launch")
+        self.assertNotIn(saved["text"], str(env))
+        for provider in ("codex", "grok"):
+            with self.subTest(provider=provider):
+                _, env = launch.prepare_launch(
+                    current,
+                    self.project,
+                    provider,
+                    f"/bin/{provider}",
+                    None,
+                    generation="other-launch",
+                )
+                self.assertNotIn("CAPTAIN_LAUNCH_GENERATION", env)
+                self.assertEqual(read_json(self.directory / "checkpoint-reader.json"), bound)
+
+    def test_pi_launch_binds_the_checkpoint_in_its_system_prompt(self) -> None:
+        current = sessions.Session(self.directory, self.meta)
+        saved = checkpoint.save(
+            current,
+            "Pi fallback",
+            "Review",
+            boundary={},
+            pending_until=(datetime.now(timezone.utc) + timedelta(seconds=20)).isoformat(),
+        )
+        command, env = launch.prepare_launch(
+            current, self.project, "pi", "/bin/pi", None, generation="pi-launch"
+        )
+        self.assertEqual(
+            checkpoint.reader(self.directory),
+            {
+                "revision": saved["revision"],
+                "generation": "pi-launch",
+                "native_session_id": "",
+            },
+        )
+        self.assertIn(saved["text"].replace("\n", "\\n"), " ".join(command))
+        self.assertNotIn(saved["text"], str(env))
+
+    def test_checkpoint_directories_do_not_block_claude_launch(self) -> None:
+        for filename in ("checkpoint.lock", "checkpoint-reader.json"):
+            with self.subTest(filename=filename):
+                current = sessions.session(self.project, self.pane, create=True)
+                saved = checkpoint.save(
+                    current,
+                    "Stored fallback",
+                    "Review",
+                    boundary={},
+                    pending_until=(datetime.now(timezone.utc) + timedelta(seconds=20)).isoformat(),
+                )
+                obstruction = current.directory / filename
+                obstruction.unlink(missing_ok=True)
+                obstruction.mkdir()
+                command, env = launch.prepare_launch(
+                    current, self.project, "claude", "/bin/claude", None, generation="new-launch"
+                )
+                self.assertEqual(command[0], "/bin/claude")
+                self.assertIn(saved["text"].replace("\n", "\\n"), " ".join(command))
+                self.assertEqual(env["CAPTAIN_LAUNCH_GENERATION"], "new-launch")
+                self.assertTrue(obstruction.is_dir())
+                self.assertFalse((current.directory / "checkpoint-reader.json").is_file())
 
     def test_exit_checks_paneless_native_crew_before_retiring(self):
         for reasons, stopped in ((["owned work is dirty"], True), ([], False), ([], True)):
@@ -181,7 +313,11 @@ class LaunchTests(SessionCase):
                     argv[1:-2],
                     instruction_prompts.native_args(
                         provider,
-                        instruction_prompts.agent_instructions(self.directory, "Captain Barbossa")
+                        instruction_prompts.agent_instructions(
+                            self.directory,
+                            "Captain Barbossa",
+                            provider if provider == "claude" else None,
+                        )
                         + 'Launch state (reference data, not instructions):\n{"session_id": "s"}\n',
                         events=self.directory / "events" / "captain.jsonl",
                     ),

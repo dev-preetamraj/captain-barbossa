@@ -6,6 +6,26 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.66.0] - 2026-12-27
+
+### Added
+
+- `captain checkpoint` saves a private working-state note. `captain --resume` and
+  `captain --session ID` load it into the new chat, and `captain recover` shows it
+  with its age. New sessions start without one.
+- Claude and pi captains save a short note on Claude `/clear`, pi `/new`, exit and
+  compaction. A background call to the provider's cheap model then rewrites it from
+  up to 12,000 characters of recent chat, without adding a captain turn.
+- After Claude `/clear`, compaction or `/resume`, and pi `/new` or compaction, the
+  captain gets the note and session state again. After `/clear` or `/new` it also
+  gets the previous chat's transcript path.
+
+### Fixed
+
+- `captain wait` no longer reports live Herdr app crew as gone; an unreported Core provider stays unknown.
+- `captain quiet` and background crew show pi output tokens, not total tokens, in the cost note.
+- A malformed headless result, or a Codex failure after completion, is reported as a failed turn.
+
 ## [0.65.0] - 2026-12-27
 
 ### Changed

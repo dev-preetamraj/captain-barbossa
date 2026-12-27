@@ -508,11 +508,13 @@ class ProtocolTests(SessionCase):
         with self.assertRaisesRegex(CaptainError, "dismiss the crew or hand off"):
             protocol.wait(self.crew, 0)
 
-    def test_claude_modal_is_never_read_but_codex_and_pi_modals_keep_notifying(self):
-        self.crew.record["provider"] = "claude"
-        with patch.object(Pane, "choice_modal", side_effect=AssertionError("pane read")):
-            self.assertEqual(protocol.poll(self.crew)["status"], "working")
-        for provider in ("codex", "pi"):
+    def test_only_providers_with_modal_fallback_keep_notifying(self) -> None:
+        for provider in ("claude", "unknown", None):
+            with self.subTest(provider=provider):
+                self.crew.record["provider"] = provider
+                with patch.object(Pane, "choice_modal", side_effect=AssertionError("pane read")):
+                    self.assertEqual(protocol.poll(self.crew)["status"], "working")
+        for provider in ("codex", "pi", "grok"):
             with self.subTest(provider=provider):
                 self.crew.record["provider"] = provider
                 # A modal cleared and raised again is news twice; codex signals nothing else.
@@ -994,11 +996,17 @@ class HookDeliveryTests(unittest.TestCase):
             protocol.ring(self.crew, message_id)
             nudge.assert_called_once_with(self.crew, None)
 
-    def test_the_wake_line_names_no_command_to_run(self):
+    def test_only_hook_mail_uses_a_wake_line_without_a_command(self) -> None:
         from captain_barbossa.native.pane import WAKE_LINE, inbox_line
 
         self.assertEqual(inbox_line(self.crew), WAKE_LINE)
         self.assertNotIn("inbox", WAKE_LINE)
+        for provider in ("codex", "pi", "grok", "unknown", None):
+            with self.subTest(provider=provider):
+                self.crew.record["provider"] = provider
+                self.assertIn("inbox jack", inbox_line(self.crew))
+        self.crew.record.pop("provider")
+        self.assertIn("inbox jack", inbox_line(self.crew))
 
 
 class EchoGraceTests(unittest.TestCase):

@@ -34,8 +34,8 @@ from ..foundation.store import (
     write_text,
 )
 from ..native import native_history
+from ..native.headless import headless_argv, headless_report
 from ..native.instructions import QUIET_PROMPT
-from ..native.models import headless_argv, headless_report
 from . import protocol
 from .background_state import alive, paths, stem
 
@@ -56,7 +56,7 @@ TAIL = 1000
 READ_ONLY = {"read", "search"}
 # Providers whose read-only gate holds against the user's own configuration: codex
 # ignores it under an OS read-only sandbox; pi drops extensions, MCP and skills by flag
-# (models.headless_argv isolated=True). claude keeps user hooks and settings allow rules
+# (headless.headless_argv isolated=True). claude keeps user hooks and settings allow rules
 # and grok offers no flag to drop its MCP servers and plugins, so both are refused.
 SUPPORTED = ("codex", "pi")
 
