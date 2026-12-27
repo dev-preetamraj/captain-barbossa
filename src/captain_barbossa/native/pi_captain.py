@@ -5,7 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Pi 1.11.0 docs/extensions.md: session boundaries, accepted context and settle continuation.
+# Pi 1.11.0 docs/extensions.md: session boundaries and accepted context.
 EXTENSION = r"""
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -33,7 +33,7 @@ export default function (pi) {
   let sweeper, reconcile;
   // Set only while a session with a UI runs; json and print modes have none.
   let ui;
-  let checkpointReceipt, checkpointContext, checkpointRequested = false;
+  let checkpointReceipt, checkpointContext;
 
   async function checkpointHook(event, ctx, extra = {}) {
     try {
@@ -86,6 +86,9 @@ export default function (pi) {
     } catch {}
   }
 
+  pi.on("session_before_compact", async (event, ctx) => {
+    await checkpointHook(event, ctx);
+  });
   pi.on("session_compact", reloadCheckpoint);
   pi.on("before_agent_start", async (event, ctx) => {
     await acknowledgeCheckpoint(ctx);
@@ -104,17 +107,6 @@ export default function (pi) {
         { role: "custom", ...checkpointContext, timestamp: Date.now() }] };
     }
   });
-  pi.on("agent_before_settle", async (event, ctx) => {
-    const reply = await checkpointHook(event, ctx,
-      checkpointRequested ? { stop_hook_active: true } : {});
-    if (!checkpointRequested && typeof reply?.reason === "string" && reply.reason) {
-      checkpointRequested = true;
-      return { entries: [...event.entries, { type: "custom_message",
-        customType: "captain-checkpoint-request", content: reply.reason, display: true }],
-        continue: true };
-    }
-  });
-  pi.on("agent_settled", () => { checkpointRequested = false; });
   pi.on("session_shutdown", (event, ctx) => {
     clearInterval(sweeper);
     reconcile = undefined;

@@ -19,7 +19,7 @@ class TranscriptTurn(TypedDict):
 
 @dataclass(frozen=True)
 class Hook:
-    action: Literal["stop", "save", "brief", "start", "late", "ack"]
+    action: Literal["save", "brief", "start", "late", "ack"]
     wire_event: str = ""
     previous_transcript: bool = False
 
@@ -34,7 +34,6 @@ class SummaryCommand:
 @dataclass(frozen=True)
 class Strategy:
     turns: Callable[[list[Row], Row], Iterable[TranscriptTurn]]
-    context: Callable[[list[Row], Row], int | None]
     summary: Callable[[], SummaryCommand]
     hook: Callable[[Row], Hook | None]
 
@@ -75,33 +74,6 @@ def _claude_turns(records: list[Row], event: Row) -> Iterable[TranscriptTurn]:
         )
 
 
-def _counts(usage: object, keys: tuple[str, ...]) -> int | None:
-    if not isinstance(usage, dict) or keys[0] not in usage:
-        return None
-    counts = [usage.get(key, 0) for key in keys]
-    if all(type(value) is int and value >= 0 for value in counts):
-        return sum(counts)
-    return None
-
-
-def _claude_context(records: list[Row], event: Row) -> int | None:
-    for row in reversed(records):
-        if (
-            row.get("type") != "assistant"
-            or row.get("isSidechain")
-            or row.get("sessionId", event.get("session_id")) != event.get("session_id")
-        ):
-            continue
-        message = row.get("message")
-        count = _counts(
-            message.get("usage") if isinstance(message, dict) else None,
-            ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"),
-        )
-        if count is not None:
-            return count
-    return None
-
-
 def _pi_branch(records: list[Row], event: Row) -> list[Row]:
     # The tail may contain abandoned branches. Only walk the native active leaf's parents.
     by_id = {row["id"]: row for row in records if isinstance(row.get("id"), str)}
@@ -134,27 +106,6 @@ def _pi_turns(records: list[Row], event: Row) -> Iterable[TranscriptTurn]:
             text=_content(message.get("content")),
             timestamp=stamp,
         )
-
-
-def _pi_context(records: list[Row], event: Row) -> int | None:
-    if event.get("checkpoint_save") and records:
-        # A manual save runs inside a newer tool turn than the last lifecycle hook.
-        event = {**event, "leaf_id": records[-1].get("id")}
-    for row in reversed(_pi_branch(records, event)):
-        if row.get("type") == "compaction":
-            return None  # No measured input in the compacted context yet.
-        message = row.get("message")
-        if (
-            row.get("type") != "message"
-            or not isinstance(message, dict)
-            or message.get("role") != "assistant"
-            or message.get("stopReason") in ("error", "aborted")
-        ):
-            continue
-        count = _counts(message.get("usage"), ("input", "cacheRead", "cacheWrite"))
-        if count is not None and count > 0:
-            return count
-    return None
 
 
 def _claude_summary() -> SummaryCommand:
@@ -228,9 +179,7 @@ def _pi_summary() -> SummaryCommand:
 
 def _claude_hook(event: Row) -> Hook | None:
     kind = event.get("hook_event_name")
-    if kind == "Stop" and not event.get("stop_hook_active"):
-        return Hook("stop")
-    if kind == "SessionEnd" and event.get("reason") != "resume":
+    if kind == "PreCompact" or (kind == "SessionEnd" and event.get("reason") != "resume"):
         return Hook("save")
     if kind == "SessionStart":
         source = event.get("source")
@@ -246,9 +195,9 @@ def _claude_hook(event: Row) -> Hook | None:
 
 def _pi_hook(event: Row) -> Hook | None:
     kind, reason = event.get("type"), event.get("reason")
-    if kind == "agent_before_settle" and not event.get("stop_hook_active"):
-        return Hook("stop")
-    if kind == "session_shutdown" and reason in ("new", "quit"):
+    if kind == "session_before_compact" or (
+        kind == "session_shutdown" and reason in ("new", "quit")
+    ):
         return Hook("save")
     if kind == "session_compact" or (kind == "session_start" and reason == "new"):
         return Hook("brief", previous_transcript=reason == "new")
@@ -262,6 +211,6 @@ def _pi_hook(event: Row) -> Hook | None:
 
 
 REGISTRY: dict[str, Strategy] = {
-    "claude": Strategy(_claude_turns, _claude_context, _claude_summary, _claude_hook),
-    "pi": Strategy(_pi_turns, _pi_context, _pi_summary, _pi_hook),
+    "claude": Strategy(_claude_turns, _claude_summary, _claude_hook),
+    "pi": Strategy(_pi_turns, _pi_summary, _pi_hook),
 }

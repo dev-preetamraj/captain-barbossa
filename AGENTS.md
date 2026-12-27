@@ -93,8 +93,8 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
   lifecycle/      layer 4
     captain_hook.py shared captain checkpoint hook replies for both CLI entry points
     captain_removal.py inactive and queued captain-checkout removal, idle workspace shutdown
-    checkpoint.py   private captain checkpoint and native context-growth baseline
-    handoff_provider.py Claude/pi transcript, context, summary and event strategies
+    checkpoint.py   private captain checkpoint and summary delivery receipts
+    handoff_provider.py Claude/pi transcript, summary and event strategies
     recovery.py     stored recovery digest and bounded captain recovery brief
     retention.py    pruning old sessions with no live agent or unresolved work
     retirement.py   crew retirement (including owner shutdown), worktree disposal and artifact commands
@@ -196,8 +196,10 @@ Key facts:
   pi does so on /new and compaction. Both bind launch recovery from the system prompt;
   startup does not send a duplicate brief. Native pi /resume, /fork and /reload retain
   context, so do not save or reload checkpoints. Provider strategies own transcript,
-  usage, cheap-summary and event formats; selection, limits and persistence are shared.
-  Clear/new and exit save a fallback without waiting for Git or a model. Hook failures
+  cheap-summary and event formats; selection, limits and persistence are shared.
+  Clear/new, exit and pre-compaction save a fallback without waiting for Git or a model.
+  Pre-compaction saves are silent; summaries arrive in the reload or a later prompt once.
+  Captains are never asked to save a checkpoint. Hook failures
   do not block the captain. Claude binds after flushing; pi binds only accepted context.
   See [working-state checkpoints](docs/captain.md#working-state-checkpoints).
 - Recruitment resolves flags/settings/session defaults through `Placement.resolve` under

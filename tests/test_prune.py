@@ -64,8 +64,13 @@ class PruneTests(SessionCase):
             os.utime(path, (stamp, stamp))
         return directory
 
-    def test_prunes_stale_sessions_and_keeps_recent_current_and_project_memory(self):
+    def test_prunes_stale_sessions_and_keeps_recent_current_and_project_memory(self) -> None:
         stale = self.make_session("a" * 32, 30)
+        legacy = stale / "checkpoint-context.json"
+        legacy.write_text("obsolete baseline")
+        stamp = time.time() - 30 * 86400
+        os.utime(legacy, (stamp, stamp))
+        os.utime(stale, (stamp, stamp))
         recent = self.make_session("b" * 32, 1)
         current = self.make_session("c" * 32, 30)
         project_graph = store.state_storage(self.project) / "graph.json"

@@ -285,6 +285,39 @@ class SessionHandoffTests(SessionCase):
         self.release_model()
         self.wait_for(self.summary_landed)
 
+    def test_compaction_saves_quietly_and_delivers_the_summary_once(self) -> None:
+        for trigger, ready in (("manual", True), ("auto", False)):
+            with self.subTest(trigger=trigger, ready=ready):
+                self.message("user", "Review before " + trigger + " compaction")
+                self.answer = (
+                    f"State: {trigger} reviewed\nNext: Test\nOpen: Release?\nKeep: No push"
+                )
+                started = time.monotonic()
+                result = self.native_hook("PreCompact", trigger=trigger, blocked=True)
+                self.assertEqual(result.stdout, "")
+                self.assertLess(time.monotonic() - started, 1.0)
+                fallback = checkpoint.load(self.directory)
+                self.assertIsNotNone(fallback)
+                self.assertIn("Review before " + trigger, fallback["text"])
+                self.wait_for(self.identity.exists)
+                if ready:
+                    self.release_model()
+                    self.wait_for(self.summary_landed)
+                reply = json.loads(self.native_hook("SessionStart", source="compact").stdout)
+                brief = reply["hookSpecificOutput"]["additionalContext"]
+                expected = self.answer if ready else fallback["text"]
+                self.assertIn(expected.replace("\n", " | "), brief)
+                self.assertNotIn("Previous chat transcript", brief)
+                if not ready:
+                    self.assertEqual(self.native_hook("UserPromptSubmit").stdout, "")
+                    self.release_model()
+                    self.wait_for(self.summary_landed)
+                    reply = json.loads(self.native_hook("UserPromptSubmit").stdout)
+                    self.assertIn(self.answer, reply["hookSpecificOutput"]["additionalContext"])
+                self.assertEqual(self.native_hook("UserPromptSubmit").stdout, "")
+                self.wait_for_worker()
+                self.identity.unlink()
+
     def test_real_clear_hook_saves_then_reload_shows_the_fresh_checkpoint(self) -> None:
         self.message("user", "Run tests without pushing")
         detail = "The exact label is Release Canary."

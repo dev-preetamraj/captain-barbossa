@@ -376,14 +376,15 @@ note and its age. The note is separate from graph memory and grants no permissio
 
 Claude and pi also handle checkpoints during a chat:
 
-- Captain asks for a save after the context grows by 40,000 input tokens. An ignored
-  request does not loop.
-- On Claude `/clear`, pi `/new`, or exit, Captain saves a fallback note immediately
-  if there is meaningful new conversation. A detached worker uses that provider's
-  cheap tier to summarize it. If the summary fails, the fallback or previous
-  note stays in place. A summary that finishes after the next chat starts reaches
-  that chat once, with a later prompt, and never replaces a newer checkpoint. Hook
-  failures do not block the captain.
+- On Claude `/clear`, pi `/new`, exit, and just before manual or automatic
+  compaction, Captain quietly saves a fallback note if there is meaningful new
+  conversation. A detached worker uses that provider's cheap tier to summarize it.
+  Saving does not ask the captain for a turn or wait for Git or the summary.
+  Compaction continues without extra summary instructions or cancellation.
+  If the summary fails, the fallback or previous note stays in place.
+- The summary reaches the chat once: in the reloaded brief if ready, otherwise
+  with a later prompt. It never replaces a newer checkpoint. Hook failures do not
+  block the captain. `captain checkpoint` remains available for manual saves.
 - Captain scans up to 4 MiB of transcript. If the scan finds a recognizable secret
   anywhere in the new chat text, Captain skips the save and summary. For a summary,
   Captain sends the previous note and up to 12,000 characters of chat text to the

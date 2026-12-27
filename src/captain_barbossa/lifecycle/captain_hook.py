@@ -28,13 +28,7 @@ def run(args: list[str]) -> None:
 
             if launch_record(directory).get("generation") != generation:
                 return
-        if hook.action == "stop":
-            from . import checkpoint
-
-            reason = checkpoint.stop(directory, event)
-            if reason:
-                print(json.dumps({"decision": "block", "reason": reason}), flush=True)
-        elif hook.action == "save":
+        if hook.action == "save":
             from . import session_handoff
 
             session_handoff.update(directory, event, session_handoff.TURN_SECONDS)

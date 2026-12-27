@@ -22,7 +22,6 @@ Session and project memory live outside the repository in the durable state root
   sessions/<session-id>/
     session.json                  # workspace and crew references
     checkpoint.json               # private working-state note and metadata
-    checkpoint-context.json       # native context-growth baseline
     checkpoint-reader.json        # chat waiting for a summary
     checkpoint-offer.json         # pi brief awaiting native acceptance, no chat text
     checkpoint-transcript.json    # previous chat's transcript path, not its text

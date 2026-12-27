@@ -3,6 +3,7 @@
 import json
 import shlex
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from ..foundation.sessions import session_name
@@ -309,7 +310,9 @@ the work in the working tree and report the diff.
 CLAUDE_NO_ATTRIBUTION = json.dumps({"attribution": {"commit": "", "pr": "", "sessionUrl": False}})
 
 
-def claude_settings(hook, crew, add_dirs=()):
+def claude_settings(
+    hook: Sequence[str] | None, crew: bool, add_dirs: Sequence[str] = ()
+) -> dict[str, object]:
     settings = json.loads(CLAUDE_NO_ATTRIBUTION)
     if hook:
         settings["hooks"] = {
@@ -325,9 +328,10 @@ def claude_settings(hook, crew, add_dirs=()):
             settings["hooks"]["PostToolUse"] = settings["hooks"]["Stop"]
             settings["hooks"]["PostToolUseFailure"] = settings["hooks"]["Stop"]
         else:
-            settings["hooks"]["SessionEnd"] = [
-                {"hooks": [{"type": "command", "command": shlex.join(hook), "timeout": 3}]}
-            ]
+            for event in ("SessionEnd", "PreCompact"):
+                settings["hooks"][event] = [
+                    {"hooks": [{"type": "command", "command": shlex.join(hook), "timeout": 3}]}
+                ]
     if add_dirs:
         # PreToolUse still gates every call; this only lifts the working-directory check.
         settings["permissions"] = {"additionalDirectories": list(add_dirs)}

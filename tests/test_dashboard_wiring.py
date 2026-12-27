@@ -163,7 +163,7 @@ class DashboardWiringTests(LaunchHarness):
         self.assertIn("no dashboard pane", stderr)
         self.assertEqual(len(self.execs), 1)
 
-    def test_captain_hooks_append_to_its_own_event_file(self):
+    def test_captain_hooks_append_to_its_own_event_file(self) -> None:
         self.launch(["--agent", "claude"])
         _, argv, _ = self.execs[0]
         settings = json.loads(argv[argv.index("--settings") + 1])
@@ -173,6 +173,7 @@ class DashboardWiringTests(LaunchHarness):
             {
                 "SessionStart",
                 "SessionEnd",
+                "PreCompact",
                 "UserPromptSubmit",
                 "Stop",
                 "Notification",

@@ -42,7 +42,7 @@ const pi = {
     else if (event === "tool_result") toolResult = handler;
     else if (event === "session_shutdown") shutdown = handler;
     else {
-      assert.ok(["session_compact", "before_agent_start", "context", "agent_before_settle", "agent_settled"].includes(event));
+      assert.ok(["session_before_compact", "session_compact", "before_agent_start", "context"].includes(event));
       checkpointHandlers.set(event, handler);
     }
   },
@@ -119,6 +119,29 @@ for (const sessionFile of ["/tmp/first.jsonl", "/tmp/resumed.jsonl", undefined])
   assert.equal(statSync(identity).mode & 0o777, 0o600);
   shutdown();
 }
+""")
+
+    def test_before_compact_saves_without_cancelling_or_injecting_a_turn(self) -> None:
+        self.run_js(r"""
+const ctx = { sessionManager: { getSessionId: () => "native",
+  getSessionFile: () => "/tmp/native.jsonl", getLeafId: () => "before" } };
+const save = checkpointHandlers.get("session_before_compact");
+assert.equal(typeof save, "function");
+for (const reason of ["manual", "threshold", "overflow"]) {
+  const saving = save({ type: "session_before_compact", reason }, ctx);
+  const call = calls.at(-1);
+  assert.deepEqual(JSON.parse(call.args.at(-1)), { type: "session_before_compact", reason,
+    session_id: "native", transcript_path: "/tmp/native.jsonl", leaf_id: "before" });
+  assert.equal(call.options.timeout, 2000);
+  // Even an unexpected reply must not become compaction instructions or a cancellation.
+  call.resolve({ code: 0, stdout: '{"cancel":true,"reason":"Save now"}' });
+  assert.equal(await saving, undefined);
+}
+const failed = save({ type: "session_before_compact", reason: "manual" }, ctx);
+calls.at(-1).reject(new Error("hook unavailable"));
+assert.equal(await failed, undefined);
+assert.equal(messages.length, 0);
+assert.equal(notices.length, 0);
 """)
 
     def test_checkpoint_compaction_reaches_next_context_without_starting_a_turn(self) -> None:
@@ -222,30 +245,6 @@ for (const length of [9000, 9001]) {
   assert.equal(messages.length, 1);
 }
 assert.equal(Array.from(messages[0].message.content).length, 9000);
-""")
-
-    def test_checkpoint_request_continues_once_and_hook_failure_leaves_pi_running(self) -> None:
-        self.run_js(r"""
-const ctx = { sessionManager: { getSessionId: () => "native",
-  getSessionFile: () => "/tmp/native.jsonl", getLeafId: () => "leaf" } };
-const settle = checkpointHandlers.get("agent_before_settle");
-assert.equal(typeof settle, "function");
-const prior = { type: "custom", customType: "other", data: {} };
-const first = settle({ type: "agent_before_settle", entries: [prior] }, ctx);
-calls[0].resolve({ code: 0, stdout: '{"reason":"Save now"}' });
-const response = await first;
-assert.equal(response.continue, true);
-assert.deepEqual(response.entries[0], prior);
-assert.equal(response.entries[1].content, "Save now");
-const second = settle({ type: "agent_before_settle", entries: [] }, ctx);
-calls[1].resolve({ code: 0, stdout: '{"reason":"Must not loop"}' });
-assert.equal(await second, undefined);
-assert.equal(JSON.parse(calls[1].args.at(-1)).stop_hook_active, true);
-checkpointHandlers.get("agent_settled")();
-const failed = settle({ type: "agent_before_settle", entries: [] }, ctx);
-calls[2].reject(new Error("hook unavailable"));
-assert.equal(await failed, undefined);
-assert.equal(messages.length, 0);
 """)
 
     def test_wait_returns_immediately_deduplicates_and_delivers_to_pi(self):

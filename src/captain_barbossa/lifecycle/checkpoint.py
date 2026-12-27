@@ -1,4 +1,4 @@
-"""One private captain checkpoint and its context-growth baseline per session."""
+"""One private captain checkpoint per session."""
 
 import json
 import os
@@ -19,12 +19,9 @@ from ..foundation.runtime import CaptainError
 from ..foundation.safe_read import GIT
 from ..foundation.sessions import Session
 from ..foundation.store import lock, read_json, write_json
-from ..native.instructions import captain_command
 from ..workspace import panel_changes
-from .handoff_provider import REGISTRY
 
 TEXT_LIMIT = 1000
-CONTEXT_GROWTH = 40000
 TAIL_BYTES = 256 * 1024
 TRANSCRIPT_POINTER = "checkpoint-transcript.json"
 FILE_LIMIT = 50
@@ -187,62 +184,6 @@ def git_state(root: Path) -> tuple[str, str, list[str]]:
     return branch, head, files
 
 
-class ContextState(TypedDict):
-    native_session_id: str
-    generation: str
-    baseline: NotRequired[int]
-    last: NotRequired[int]
-
-
-def _context(event: dict[str, object]) -> int | None:
-    path, native_id = event.get("transcript_path"), event.get("session_id")
-    if not isinstance(path, str) or not isinstance(native_id, str) or not native_id:
-        return None
-    try:
-        records, _ = tail(Path(path), TAIL_BYTES)
-    except OSError:
-        return None
-    strategy = REGISTRY.get(str(event.get("provider", "claude")))
-    return strategy.context(records, event) if strategy else None
-
-
-def stop(directory: Path, event: dict[str, object]) -> str | None:
-    context, native_id = _context(event), event.get("session_id")
-    if context is None or not isinstance(native_id, str):
-        return None
-    with lock(directory / "checkpoint.lock", timeout=0.5):
-        generation = _generation(directory)
-        state = ContextState(
-            native_session_id=native_id, generation=generation, baseline=context, last=context
-        )
-        try:
-            previous = read_json(directory / "checkpoint-context.json", max_bytes=4096)
-        except CaptainError:
-            previous = None
-        if (
-            isinstance(previous, dict)
-            and previous.get("native_session_id") == native_id
-            and previous.get("generation") == generation
-            and type(previous.get("baseline")) is int
-            and type(previous.get("last")) is int
-            and 0 <= previous["baseline"] <= previous["last"] <= context
-        ):
-            state["baseline"] = previous["baseline"]
-        ask = context - state["baseline"] >= CONTEXT_GROWTH
-        if ask:
-            state["baseline"] = context
-        # Persist before answering: an ignored request must not block the next Stop again.
-        write_json(directory / "checkpoint-context.json", state)
-    if ask:
-        return (
-            "Save your working state now: run "
-            f"{captain_command(directory.name)} checkpoint --state '...' --next '...' "
-            "[--open '...'] [--keep '...'] (at most 1000 characters, no secrets), "
-            "then stop without repeating your answer."
-        )
-    return None
-
-
 def save(
     current: Session,
     state: str,
@@ -280,13 +221,6 @@ def save(
         write_json(current.directory / "checkpoint.json", result)
         if pending_until is None:
             clear_handoffs(current.directory)
-        context = _context({**event, "checkpoint_save": boundary is None})
-        tracker = ContextState(
-            native_session_id=result["native_session_id"], generation=result["generation"]
-        )
-        if context is not None:
-            tracker.update(baseline=context, last=context)
-        write_json(current.directory / "checkpoint-context.json", tracker)
     return result
 
 
