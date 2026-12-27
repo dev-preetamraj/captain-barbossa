@@ -7,6 +7,7 @@ import re
 import sys
 import time
 from bisect import bisect_right
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -311,6 +312,7 @@ def prepare_launch(
     model = resolve_model(provider, model) if model else None
     with crew_meta(current.directory) as meta:
         meta["captain_provider"] = provider
+        meta["captain_launched_at"] = datetime.now(timezone.utc).isoformat()
         bound = None
         if plugins and config.home_settings().get("plugins"):
             from . import plugins as portal

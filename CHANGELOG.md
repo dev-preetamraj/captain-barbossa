@@ -9,15 +9,14 @@ All notable changes to Captain Barbossa. The format follows
 ### Added
 
 - `captain checkpoint` saves a private working-state note. `captain --resume` and
-  `captain --session ID` reload the saved note. New sessions start without one.
-- Claude and pi quietly save a fallback on clear/new, exit, and before manual or
-  automatic compaction when there is meaningful new conversation. Cheap summaries
-  run detached, without delaying compaction or asking the captain for a turn.
-  Summaries arrive once in the reloaded brief or with a later prompt.
-- Claude reloads the note and current user preferences on clear, compact and
-  resume; pi reloads on new and compact. Captain resume uses launch recovery
-  without a duplicate brief. Only clear/new includes the previous transcript path,
-  even when no new checkpoint was saved.
+  `captain --session ID` load it into the new chat, and `captain recover` shows it
+  with its age. New sessions start without one.
+- Claude and pi captains save a short note on Claude `/clear`, pi `/new`, exit and
+  compaction. A background call to the provider's cheap model then rewrites it from
+  up to 12,000 characters of recent chat, without adding a captain turn.
+- After Claude `/clear`, compaction or `/resume`, and pi `/new` or compaction, the
+  captain gets the note and session state again. After `/clear` or `/new` it also
+  gets the previous chat's transcript path.
 
 ### Fixed
 

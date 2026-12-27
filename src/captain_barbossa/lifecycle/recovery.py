@@ -150,16 +150,17 @@ def _checkpoint_lines(directory: Path, saved: CheckpointDetails) -> list[tuple[s
     if isinstance(generation, str) and generation and generation != saved["generation"]:
         previous = "; from a previous launch"
     text = " | ".join(saved["text"].splitlines())
-    paths = _brief_paths(saved["files"]) or "none recorded"
-    branch = _brief_text(saved["branch"], 160)
-    head = _brief_text(saved["head"], 160)
+    metadata = (
+        ("Branch", _brief_text(saved["branch"], 160)),
+        ("HEAD", _brief_text(saved["head"], 160)),
+        ("Changed files", _brief_paths(saved["files"])),
+    )
     return [
         ("checkpoint", f"Checkpoint: ({saved['age_seconds']}s ago{previous}) {text}\n"),
-        ("checkpoint_metadata", f"Branch (recorded at save time): {branch}\n"),
-        ("checkpoint_metadata", f"HEAD (recorded at save time): {head}\n"),
-        (
-            "checkpoint_metadata",
-            f"Changed files (recorded at save time): {paths}\n",
+        *(
+            ("checkpoint_metadata", f"{label} (recorded at save time): {value}\n")
+            for label, value in metadata
+            if value
         ),
     ]
 

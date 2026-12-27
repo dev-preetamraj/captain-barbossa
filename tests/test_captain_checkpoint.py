@@ -65,26 +65,6 @@ class CaptainCheckpointTests(SessionCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
-    def context(self, tokens: int, native_id: str = "native-one") -> None:
-        with self.transcript.open("a", encoding="utf-8") as file:
-            file.write(
-                json.dumps(
-                    {
-                        "type": "assistant",
-                        "sessionId": native_id,
-                        "message": {
-                            "usage": {
-                                "input_tokens": 1000,
-                                "cache_read_input_tokens": tokens - 1500,
-                                "cache_creation_input_tokens": 500,
-                                "output_tokens": 100000,
-                            }
-                        },
-                    }
-                )
-                + "\n"
-            )
-
     def save(self, *fields: str) -> tuple[int, str]:
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
@@ -98,20 +78,10 @@ class CaptainCheckpointTests(SessionCase):
             )
         return result, output.getvalue()
 
-    def test_stop_is_silent_with_legacy_context_state_and_clear_still_reloads(self) -> None:
-        legacy = self.directory / "checkpoint-context.json"
-        legacy.write_text("obsolete context baseline")
-        for tokens in (100000, 140000, 240000):
-            self.context(tokens)
-            self.assertEqual(self.native_hook("Stop").stdout, "")
-        self.assertEqual(legacy.read_text(), "obsolete context baseline")
-        self.assertEqual(self.save()[0], 0)
-        output = json.loads(self.native_hook("SessionStart", source="clear").stdout)
-        self.assertIn("Tests passing", output["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(len(self.current.events("captain").read_text().splitlines()), 4)
+    def test_captain_stop_hook_is_silent(self) -> None:
+        self.assertEqual(self.native_hook("Stop").stdout, "")
 
     def test_real_fast_path_keeps_captain_imports_lazy(self) -> None:
-        self.context(100000)
         for kind, source, loads_checkpoint in (
             ("UserPromptSubmit", "", False),
             ("SessionStart", "startup", False),
@@ -163,7 +133,6 @@ class CaptainCheckpointTests(SessionCase):
         self.assertNotIn("captain_barbossa.lifecycle.checkpoint", result.stderr)
         self.assertNotIn("captain_barbossa.lifecycle.recovery", result.stderr)
         self.assertEqual(len(crew.events.read_text().splitlines()), 1)
-        self.assertFalse((self.directory / "checkpoint-context.json").exists())
 
     def test_command_replaces_one_private_checkpoint_with_code_stamps(self) -> None:
         self.hook("SessionStart", source="startup")
@@ -176,7 +145,6 @@ class CaptainCheckpointTests(SessionCase):
         self.assertEqual(datetime.fromisoformat(first["at"]).utcoffset(), timedelta(0))
         self.assertEqual((first["branch"], first["head"], first["files"]), ("", "", []))
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-        self.assertFalse((self.directory / "checkpoint-context.json").exists())
         inode = path.stat().st_ino
         result, _ = self.save("--state", "Reviewed", "--next", "Report", "--keep", "No commits")
         self.assertEqual(result, 0)
@@ -186,8 +154,6 @@ class CaptainCheckpointTests(SessionCase):
         saved = checkpoint.load(self.directory)
         self.assertEqual(saved, read_json(path))
         self.assertNotEqual(saved["revision"], first["revision"])
-        write_json(path, {**saved, "refines": first["revision"]})
-        self.assertEqual(checkpoint.load(self.directory), saved)
 
     def test_expected_checkpoint_preserves_concurrent_saves(self) -> None:
         first = checkpoint.save(self.current, "First", "Review", expected=None)
@@ -282,12 +248,8 @@ class CaptainCheckpointTests(SessionCase):
         for provider in ("pi", "codex", "grok"):
             self.current.meta["captain_provider"] = provider
             write_json(self.directory / "session.json", self.current.meta)
-            self.context(100000)
-            self.hook("Stop")
-            self.context(140000)
             self.assertNotIn("block", self.hook("Stop"))
             self.assertEqual(self.hook("SessionStart", source="compact"), "")
-        self.assertFalse((self.directory / "checkpoint-context.json").exists())
 
     def test_git_stamps_include_staged_unstaged_and_untracked_names_with_a_cap(self) -> None:
         def git(*args: str) -> str:
@@ -326,6 +288,7 @@ class PiCheckpointTests(SessionCase):
         self.directory = self.current.directory
         (self.directory / "events").mkdir()
         self.current.meta["captain_provider"] = "pi"
+        self.current.meta["captain_launched_at"] = datetime.now(timezone.utc).isoformat()
         write_json(self.current.meta_path, self.current.meta)
         write_json(self.directory / "captain.json", {"generation": "launch-one"})
         self.transcript = self.root / "pi.jsonl"
@@ -387,7 +350,6 @@ class PiCheckpointTests(SessionCase):
                     self.assertIn(reason + " refined", reply["body"])
                     self.hook("checkpoint_ack", receipt=reply["receipt"])
                 self.assertEqual(self.hook("before_agent_start"), {})
-                self.assertFalse((self.directory / "checkpoint-context.json").exists())
 
     def test_new_and_quit_save_fallback_but_retained_context_operations_do_not(self) -> None:
         with patch.dict(os.environ, {"PATH": str(self.root)}):

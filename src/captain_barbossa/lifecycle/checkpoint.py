@@ -219,15 +219,7 @@ def save(
         if pending_until is not None:
             result["pending_until"] = pending_until
         write_json(current.directory / "checkpoint.json", result)
-        if pending_until is None:
-            clear_handoffs(current.directory)
     return result
-
-
-def clear_handoffs(directory: Path) -> None:
-    """Discard superseded summary files under the caller's checkpoint lock."""
-    for path in directory.glob("checkpoint-handoff-*.json"):
-        path.unlink(missing_ok=True)
 
 
 class Reader(TypedDict):

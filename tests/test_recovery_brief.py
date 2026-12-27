@@ -71,7 +71,9 @@ class RecoveryBriefTests(SessionCase):
                 },
             )
 
-    def save_checkpoint(self, files: list[str]) -> str:
+    def save_checkpoint(
+        self, files: list[str], *, branch: str = "branch-at-save", head: str = "a" * 40
+    ) -> str:
         prefix = "State: Keep  two spaces "
         suffix = " end of state\nNext: Review work\nOpen: None\nKeep: No commits"
         text = prefix + "x" * (checkpoint.TEXT_LIMIT - len(prefix) - len(suffix)) + suffix
@@ -82,8 +84,8 @@ class RecoveryBriefTests(SessionCase):
                 at="2026-01-01T00:00:00+00:00",
                 native_session_id="native-session",
                 generation="context-at-save",
-                branch="branch-at-save",
-                head="a" * 40,
+                branch=branch,
+                head=head,
                 files=files,
             ),
         )
@@ -107,6 +109,15 @@ class RecoveryBriefTests(SessionCase):
         self.assertTrue(lines[5].startswith("Open question:"))
         store.write_json(launch, {"generation": "context-at-save"})
         self.assertNotIn("previous launch", recovery.brief(self.current, self.project, 3500))
+
+    def test_checkpoint_without_git_details_omits_empty_metadata_lines(self) -> None:
+        self.save_checkpoint([], branch="", head="")
+        brief = recovery.brief(self.current, self.project, 3500)
+        lines = brief.splitlines()
+        self.assertTrue(lines[1].startswith("Checkpoint: "))
+        self.assertTrue(lines[2].startswith("Open question:"))
+        self.assertNotIn("recorded at save time", brief)
+        self.assertNotIn("none recorded", brief)
 
     def test_saved_file_list_is_bounded(self) -> None:
         files = [f"src/{number:02d}-{'x' * 160}.py" for number in range(checkpoint.FILE_LIMIT)]

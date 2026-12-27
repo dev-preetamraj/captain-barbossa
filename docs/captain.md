@@ -338,7 +338,7 @@ captain session
 captain --session <session-id>
 ```
 
-Terminal restart restores coordination state into a fresh native conversation, not the provider transcript. Launch and recovery include a bounded digest of preferences, session title, completed reports, memory, assignments, questions, deliveries, and queued mail. Active plugin context follows the digest.
+Terminal restart restores coordination state into a fresh native conversation, not the provider transcript. Launch and recovery include a bounded digest of preferences, session title, the checkpoint, completed reports, memory, assignments, questions, deliveries, and queued mail. Active plugin context follows the digest.
 
 ```sh
 captain recover
@@ -385,15 +385,19 @@ Claude and pi also handle checkpoints during a chat:
 - The summary reaches the chat once: in the reloaded brief if ready, otherwise
   with a later prompt. It never replaces a newer checkpoint. Hook failures do not
   block the captain. `captain checkpoint` remains available for manual saves.
-- Captain scans up to 4 MiB of transcript. If the scan finds a recognizable secret
+- Captain scans up to 4 MiB of transcript. With no earlier checkpoint, only chat
+  after this captain launch is saved. If the scan finds a recognizable secret
   anywhere in the new chat text, Captain skips the save and summary. For a summary,
-  Captain sends the previous note and up to 12,000 characters of chat text to the
-  summary model, without tool output or reasoning. Captain does not keep a separate
-  copy of the transcript.
-- Claude reloads the checkpoint and current user preferences on clear, compaction
-  and resume. Pi reloads them on `/new` and compaction, including before a prompt
-  and between tool turns. Captain startup supplies recovery in the system prompt,
-  without a duplicate brief. Reloading a brief never starts an extra pi model turn.
+  Captain sends the previous note, up to 12,000 characters of chat text, the branch
+  name and the changed-file count to the summary model, without tool output or
+  reasoning. Captain does not keep a separate copy of the transcript. A fallback
+  note quotes your last message and the last reply.
+- Claude reloads a recovery brief on clear, compaction and resume: the checkpoint,
+  user preferences, open questions, deliveries, assignments, mail, owned paths,
+  memory and reports. Pi reloads the brief on `/new` and after any compaction,
+  including automatic compaction before a prompt or between tool calls. Captain
+  startup supplies recovery in the system prompt, without a duplicate brief.
+  Reloading a brief never starts an extra pi model turn.
   The recovery brief holds up to 9,000 characters and lists omissions.
   Only after Claude `/clear` or pi `/new`, the brief includes the previous chat's
   transcript path if the file still exists, even when no new checkpoint was saved.

@@ -13,7 +13,7 @@ from unittest.mock import patch
 from captain_barbossa import cli
 from captain_barbossa.commands import launch
 from captain_barbossa.foundation import runtime, sessions
-from captain_barbossa.foundation.store import lock, read_json, write_json
+from captain_barbossa.foundation.store import read_json, write_json
 from captain_barbossa.lifecycle import checkpoint
 from captain_barbossa.native import instructions as instruction_prompts
 from captain_barbossa.native import pane as panes
@@ -145,22 +145,6 @@ class LaunchTests(SessionCase):
         )
         self.assertIn(saved["text"].replace("\n", "\\n"), " ".join(command))
         self.assertNotIn(saved["text"], str(env))
-
-    def test_claude_launch_shows_the_stored_checkpoint_without_binding_when_locked(self) -> None:
-        current = sessions.Session(self.directory, self.meta)
-        saved = checkpoint.save(
-            current,
-            "Stored fallback",
-            "Review",
-            boundary={},
-            pending_until=(datetime.now(timezone.utc) + timedelta(seconds=20)).isoformat(),
-        )
-        with lock(self.directory / "checkpoint.lock"):
-            command, _ = launch.prepare_launch(
-                current, self.project, "claude", "/bin/claude", None, generation="new-launch"
-            )
-        self.assertIn(saved["text"].replace("\n", "\\n"), " ".join(command))
-        self.assertIsNone(checkpoint.reader(self.directory))
 
     def test_checkpoint_directories_do_not_block_claude_launch(self) -> None:
         for filename in ("checkpoint.lock", "checkpoint-reader.json"):

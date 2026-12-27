@@ -52,7 +52,7 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     models.py       provider-neutral model tiers and free-text matching
     native_history.py crew-incarnation native-history ownership and conservative cleanup
     pane.py         native agent terminal interaction and pane parsing
-    pi_captain.py   pi delivery bridge, shipped inside the wheel
+    pi_captain.py   pi captain delivery and checkpoint bridge, shipped inside the wheel
     pi_history.py   crew-only pi session-boundary/identity extension and plugin denial gate
     skill_profiles.py curated crew skill profiles: validated TOML, size cap, render and index
     profiles/       built-in skill profile TOML files (package data)
@@ -194,9 +194,9 @@ Key facts:
   nor `launch.RECOVERY_CHARS` truncation hides it; `[memory] user_enabled = false`
   opts a project out. Crew can neither read nor write it.
 - New sessions start without a checkpoint. `--resume` and `--session ID` reload the saved note.
-  Claude reloads the checkpoint and current user preferences on clear, compact and resume;
-  pi does so on /new and compaction. Both bind launch recovery from the system prompt;
-  startup does not send a duplicate brief. Native pi /resume, /fork and /reload retain
+  Claude reloads a recovery brief (checkpoint, preferences, open work, memory, reports)
+  on clear, compact and resume; pi does so on /new and compaction. Both bind launch
+  recovery from the system prompt; startup does not send a duplicate brief. Native pi /resume, /fork and /reload retain
   context, so do not save or reload checkpoints. Provider strategies own transcript,
   cheap-summary and event formats; selection, limits and persistence are shared.
   Clear/new, exit and pre-compaction save a fallback without waiting for Git or a model.

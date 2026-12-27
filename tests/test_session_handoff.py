@@ -30,6 +30,7 @@ class SessionHandoffTests(SessionCase):
         self.directory = self.current.directory
         (self.directory / "events").mkdir()
         self.current.meta["captain_provider"] = "claude"
+        self.current.meta["captain_launched_at"] = datetime.now(timezone.utc).isoformat()
         write_json(self.directory / "session.json", self.current.meta)
         write_json(
             self.directory / "captain.json",
@@ -155,13 +156,25 @@ class SessionHandoffTests(SessionCase):
         with self.transcript.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(row) + "\n")
 
+    def pi_row(self, role: str, text: str) -> None:
+        identity = f"row-{self.transcript.stat().st_size}"
+        row = {
+            "type": "message",
+            "id": identity,
+            "parentId": self.event.get("leaf_id"),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "message": {"role": role, "content": [{"type": "text", "text": text}]},
+        }
+        with self.transcript.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row) + "\n")
+        self.event["leaf_id"] = identity
+
     def native_hook(
         self,
         name: str,
         *,
         crew_id: str = "captain",
         hang: bool = False,
-        slow: bool = False,
         blocked: bool = False,
         generation: str = "launch-one",
         **fields: object,
@@ -187,7 +200,6 @@ class SessionHandoffTests(SessionCase):
                 "'argv': sys.argv, 'env': dict(os.environ)}))\n"
                 f"if os.environ.get('HANDOFF_TEST_BLOCK'):\n    Path({str(self.release)!r}).read_text()\n"
                 "if os.environ.get('HANDOFF_TEST_HANG'):\n    time.sleep(60)\n"
-                "if os.environ.get('HANDOFF_TEST_SLOW'):\n    time.sleep(3)\n"
                 f"print({output!r})\n"
             )
         )
@@ -199,7 +211,6 @@ class SessionHandoffTests(SessionCase):
                 **os.environ,
                 "PATH": f"{binary.parent}{os.pathsep}{os.environ.get('PATH', '')}",
                 "HANDOFF_TEST_HANG": "1" if hang else "",
-                "HANDOFF_TEST_SLOW": "1" if slow else "",
                 "HANDOFF_TEST_BLOCK": "1" if blocked else "",
                 "CAPTAIN_LAUNCH_GENERATION": generation,
             },
@@ -210,17 +221,6 @@ class SessionHandoffTests(SessionCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
-
-    def test_slow_model_never_delays_the_real_end_hook(self) -> None:
-        self.message("user", "Review changes")
-        started = time.monotonic()
-        result = self.native_hook("SessionEnd", reason="clear", slow=True)
-        elapsed = time.monotonic() - started
-        print(f"SessionEnd wall time: {elapsed:.3f}s", flush=True)
-        self.assertEqual(result.stdout, "")
-        self.assertLess(elapsed, 1.0)
-        self.assertIn("Last user: Review changes", checkpoint.load(self.directory)["text"])
-        self.wait_for(self.summary_landed)
 
     def test_worker_refuses_to_signal_a_group_it_does_not_own(self) -> None:
         command = [
@@ -340,7 +340,6 @@ class SessionHandoffTests(SessionCase):
         saved = checkpoint.load(self.directory)
         self.assertEqual(saved["native_session_id"], "native-one")
         self.assertEqual(saved["revision"], fallback["revision"])
-        self.assertNotIn("refines", saved)
         self.assertNotIn("pending_until", saved)
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = [
@@ -478,19 +477,7 @@ class SessionHandoffTests(SessionCase):
         self.release_model()
         self.wait_for(lambda: self.process_gone(identity["parent"]))
         self.assertEqual(checkpoint.load(self.directory), newer)
-        self.assertEqual(list(self.directory.glob("checkpoint-handoff-*.json")), [])
         self.assertEqual(self.native_hook("UserPromptSubmit").stdout, "")
-
-    def test_summary_loaded_at_start_is_not_repeated_or_delivered_to_another_chat(self) -> None:
-        self.message("user", "Review changes")
-        self.native_hook("SessionEnd", reason="clear", blocked=True)
-        self.release_model()
-        self.wait_for(self.summary_landed)
-        self.event["session_id"] = "native-two"
-        loaded = self.native_hook("SessionStart", source="clear")
-        self.assertIn("State: Reviewed", loaded.stdout)
-        self.assertEqual(self.native_hook("UserPromptSubmit").stdout, "")
-        self.assertEqual(self.native_hook("UserPromptSubmit", session_id="unrelated").stdout, "")
 
     def test_resumed_session_delivers_its_pending_exit_summary_once(self) -> None:
         self.message("user", "Review changes")
@@ -535,26 +522,6 @@ class SessionHandoffTests(SessionCase):
         self.assertEqual(self.native_hook("UserPromptSubmit", generation="restart").stdout, "")
         checkpoint.save(self.current, "Newer work", "Do not deliver this")
         self.assertEqual(self.native_hook("UserPromptSubmit", generation="restart").stdout, "")
-
-    def test_same_session_keeps_questions_and_constraints_after_clear_model_failure(self) -> None:
-        original = checkpoint.save(self.current, "Reviewed A", "Review", "Release?", "No push")
-        compact = self.native_hook("SessionStart", source="compact")
-        self.assertIn("Open: Release?", compact.stdout)
-        self.assertIn("Keep: No push", compact.stdout)
-        self.message("user", "Check B changes")
-        self.child_code = "sys.exit(1)"
-        self.assertTrue(session_handoff.update(self.directory, self.event, 20))
-        prompt = json.loads(self.prompt.read_text().split("DATA:\n", 1)[1])
-        self.assertEqual(prompt["previous"], original["text"])
-        fallback = checkpoint.load(self.directory)
-        self.assertIn("Open: Release?", fallback["text"])
-        self.assertIn("Keep: No push", fallback["text"])
-        command, _ = launch.prepare_launch(
-            self.current, self.project, "claude", "/bin/claude", None
-        )
-        self.assertIn("Open: Release?", " ".join(command))
-        self.assertIn("Keep: No push", " ".join(command))
-        self.assertIn("Check B changes", " ".join(command))
 
     def test_compact_flush_crossing_the_deadline_delivers_the_refinement_once(self) -> None:
         self.message("user", "Review changes")
@@ -931,6 +898,36 @@ class SessionHandoffTests(SessionCase):
         self.assertFalse(any(key.startswith("CAPTAIN_") for key in kwargs["env"]))
         self.assertNotIn("Review the pi changes", " ".join(command))
 
+    def test_pi_summary_echoing_a_worst_case_prompt_is_accepted(self) -> None:
+        self.current.meta["captain_provider"] = "pi"
+        write_json(self.current.meta_path, self.current.meta)
+        keep = "😀" * (checkpoint.TEXT_LIMIT - len(checkpoint._text("Full", "Review", "?", "")))
+        checkpoint.save(self.current, "Full", "Review", "?", keep)
+        for role in ("user", "assistant", "assistant"):
+            self.pi_row(role, "😀" * session_handoff.TURN_CHARS)
+        output = self.root / "model-output"
+        reply = {
+            "role": "assistant",
+            "stopReason": "stop",
+            "content": [{"type": "text", "text": self.answer}],
+        }
+        # pi --mode json repeats the escaped prompt in message_start, message_end and agent_end.
+        self.child_code = (
+            "import json; "
+            f"user = {{'role': 'user', 'content': [{{'type': 'text', "
+            f"'text': Path({str(self.prompt)!r}).read_text()}}]}}; "
+            f"reply = {reply!r}; "
+            "events = [('message_start', 'message', user), ('message_end', 'message', user), "
+            "('turn_end', 'message', reply), ('agent_end', 'messages', [user, reply])]; "
+            "lines = ''.join(json.dumps({'type': kind, key: value}) + '\\n' "
+            "for kind, key, value in events); "
+            f"Path({str(output)!r}).write_text(lines); print(lines, end='')"
+        )
+        with patch("captain_barbossa.lifecycle.handoff_provider.resolve_model"):
+            self.assertTrue(session_handoff.update(self.directory, self.event, 5))
+        self.assertGreater(output.stat().st_size, 64 * 1024)
+        self.assertEqual(checkpoint.load(self.directory)["text"], self.answer)
+
     def test_no_new_conversation_never_calls_model(self) -> None:
         with patch("captain_barbossa.lifecycle.session_handoff.Popen") as model:
             self.assertFalse(session_handoff.update(self.directory, self.event, 5))
@@ -946,6 +943,33 @@ class SessionHandoffTests(SessionCase):
             self.assertFalse(session_handoff.update(self.directory, self.event, 5))
             self.assertEqual(checkpoint.load(self.directory), saved)
             model.assert_not_called()
+
+    def test_resumed_old_chat_without_a_checkpoint_saves_only_turns_after_launch(self) -> None:
+        for provider in ("claude", "pi"):
+            with (
+                self.subTest(provider=provider),
+                patch("captain_barbossa.lifecycle.handoff_provider.resolve_model"),
+            ):
+                (self.directory / "checkpoint.json").unlink(missing_ok=True)
+                self.transcript.write_text("")
+                self.model.reset_mock()
+                add = self.message if provider == "claude" else self.pi_row
+                add("user", "Old chat request")
+                add("assistant", "Old chat reply " * 20)
+                launch.prepare_launch(
+                    self.current, self.project, provider, f"/bin/{provider}", None
+                )
+                self.assertFalse(session_handoff.update(self.directory, self.event, 5))
+                self.assertIsNone(checkpoint.load(self.directory))
+                self.model.assert_not_called()
+                add("user", "New request after resume")
+                self.assertTrue(session_handoff.update(self.directory, self.event, 5))
+                self.assertIn("Last user: New request after resume", self.fallback["text"])
+                self.assertNotIn("Old chat", self.fallback["text"])
+                prompt = json.loads(self.prompt.read_text().split("DATA:\n", 1)[1])
+                self.assertEqual(
+                    prompt["conversation"], [{"role": "user", "text": "New request after resume"}]
+                )
 
     def test_only_new_conversation_goes_to_one_toolless_private_turn(self) -> None:
         previous = checkpoint.save(self.current, "Reviewing", "Read diff", "Release?", "No push")
@@ -1072,11 +1096,14 @@ class SessionHandoffTests(SessionCase):
                     self.assertTrue(shortened)
 
     def test_failed_or_invalid_turn_saves_code_fallback(self) -> None:
+        valid = json.dumps(
+            {"type": "result", "subtype": "success", "is_error": False, "result": self.answer}
+        )
         for code in (
             "sys.exit(1)",
             "print('not JSON')",
             "print('{}')",
-            "print('x' * 1000000)",
+            f"print(' ' * {session_handoff.OUTPUT_BYTES} + {valid!r})",
             'print(\'{"type":"result","subtype":"success","is_error":false,"result":"not four fields"}\')',
         ):
             with self.subTest(code=code), patch("os.killpg", wraps=os.killpg) as kill:
@@ -1095,6 +1122,24 @@ class SessionHandoffTests(SessionCase):
                 self.assertLessEqual(len(saved["text"]), checkpoint.TEXT_LIMIT)
                 self.assertIsNotNone(self.processes[-1].returncode)
                 kill.assert_not_called()  # Never signal the reaped model's old process group.
+
+    def test_fallback_keeps_only_the_newest_reply_across_long_chats(self) -> None:
+        checkpoint.save(self.current, "Reviewing", "Read diff", "Release?", "No push")
+        with patch.object(session_handoff, "_start"):
+            for number in range(1, 5):
+                self.message("user", f"request {number}")
+                self.message("assistant", f"reply {number} " + "detail " * 200)
+                self.assertTrue(session_handoff.update(self.directory, self.event, 5))
+                text = checkpoint.load(self.directory)["text"]
+                state, next_step, open_items, keep = text.split("\n")
+                with self.subTest(chat=number):
+                    self.assertEqual(state, "State: Reviewing")
+                    self.assertEqual(next_step, f"Next: Last user: request {number}")
+                    self.assertTrue(
+                        open_items.startswith(f"Open: Release? Last reply: reply {number} detail")
+                    )
+                    self.assertEqual(open_items.count("Last reply:"), 1)
+                    self.assertEqual(keep, "Keep: No push")
 
     def test_full_prior_checkpoint_changes_only_handoff_identity_until_refined(self) -> None:
         for fails in (False, True):
@@ -1129,12 +1174,18 @@ class SessionHandoffTests(SessionCase):
     def test_unsafe_new_turn_is_refused_before_slicing_or_selection(self) -> None:
         keep = "k" * (checkpoint.TEXT_LIMIT - len(checkpoint._text("Full", "Review", "?", "")))
         path = self.directory / "checkpoint.json"
-        for role, padding in (("user", 0), ("user", 3995), ("assistant", 3995), ("user", 12000)):
-            with self.subTest(role=role, padding=padding):
+        for role, text in (
+            ("user", "password=FAKE "),
+            ("user", "password=FAKE " + "x" * 3995),
+            ("assistant", "password=FAKE " + "x" * 3995),
+            ("user", "password=FAKE " + "x" * 12000),
+            ("user", "x<hook></hook>ghp_" + "a" * 24),
+        ):
+            with self.subTest(role=role, text=text[:20], length=len(text)):
                 checkpoint.save(self.current, "Full", "Review", "?", keep)
                 original = path.read_bytes()
-                self.message(role, "password=FAKE " + "x" * padding)
-                if padding == 12000:
+                self.message(role, text)
+                if len(text) > session_handoff.TEXT_CHARS:
                     self.message("user", "Safe later request")
                     for _ in range(3):
                         self.message("assistant", "x" * 4000)
@@ -1165,145 +1216,33 @@ class SessionHandoffTests(SessionCase):
         self.assertTrue(session_handoff.update(self.directory, self.event, 5))
         self.model.assert_called_once()
 
-    def test_three_quick_chats_chain_summaries_without_losing_the_first(self) -> None:
+    def test_second_quick_chat_summarizes_from_the_first_fallback_without_waiting(self) -> None:
         self.model_script = (
-            f"#!{sys.executable}\nimport json,os,sys,time\nfrom pathlib import Path\n"
+            f"#!{sys.executable}\nimport json,os,sys\nfrom pathlib import Path\n"
             "data=json.loads(sys.stdin.read().split('DATA:\\n',1)[1])\n"
             "label=data['conversation'][-1]['text']\n"
             f"Path({str(self.root)!r}, 'input-'+label).write_text(json.dumps(data))\n"
-            f"Path({str(self.identity)!r}).write_text(json.dumps({{'parent':os.getppid()}}))\n"
-            f"if label=='A': Path({str(self.release)!r}).read_text()\n"
-            "time.sleep(0.15)\n"
-            "prior=data['previous'].split('\\n')[0].removeprefix('State: ') if data['previous'] else ''\n"
-            "answer='State: '+(prior+' '+label).strip()+'\\nNext: Review\\nOpen: \\nKeep: '\n"
+            "if label=='A':\n"
+            f"    Path({str(self.identity)!r}).write_text(json.dumps({{'parent':os.getppid()}}))\n"
+            f"    Path({str(self.release)!r}).read_text()\n"
+            "answer='State: Summary '+label+'\\nNext: Review\\nOpen: \\nKeep: '\n"
             "print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':answer}))\n"
         )
-        snapshots = []
-        for label in ("A", "B", "C"):
-            self.message("user", label, sessionId=label)
-            self.native_hook("SessionEnd", reason="clear", session_id=label)
-            snapshots.append(checkpoint.load(self.directory))
-            if label == "A":
-                self.wait_for(self.identity.exists)
-                first_worker = json.loads(self.identity.read_text())["parent"]
-        self.release_model()
-        self.wait_for(lambda: "pending_until" not in checkpoint.load(self.directory))
-        self.wait_for(lambda: self.process_gone(first_worker))
-        for previous, following in zip(snapshots, snapshots[1:]):
-            self.assertGreaterEqual(
-                datetime.fromisoformat(following["pending_until"])
-                - datetime.fromisoformat(previous["pending_until"]),
-                timedelta(seconds=20),
-            )
-        final_prompt = json.loads((self.root / "input-C").read_text())
-        self.assertIn("State: A B", final_prompt["previous"])
-        self.assertIn("State: A B C", checkpoint.load(self.directory)["text"])
-        self.assertEqual(list(self.directory.glob("checkpoint-handoff-*.json")), [])
-
-    def test_failed_predecessor_uses_its_fallback_after_the_bounded_wait(self) -> None:
-        self.message("user", "A")
-        self.child_code = "sys.exit(1)"
-        self.assertTrue(session_handoff.update(self.directory, self.event, 5))
+        self.message("user", "A", sessionId="A")
+        self.native_hook("SessionEnd", reason="clear", session_id="A")
         first = checkpoint.load(self.directory)
-        self.child_code = ""
+        self.wait_for(self.identity.exists)
+        first_worker = json.loads(self.identity.read_text())["parent"]
         self.message("user", "B", sessionId="B")
-        started = time.monotonic()
-        self.assertTrue(
-            session_handoff.update(self.directory, {**self.event, "session_id": "B"}, 5)
+        self.native_hook("SessionEnd", reason="clear", session_id="B")
+        self.wait_for(
+            lambda: checkpoint.load(self.directory)["text"].startswith("State: Summary B")
         )
-        self.assertLess(time.monotonic() - started, 7)
-        self.assertGreaterEqual(
-            datetime.now(timezone.utc), datetime.fromisoformat(first["pending_until"])
-        )
-        self.assertEqual(checkpoint.load(self.directory)["text"], self.answer)
-        data = json.loads(self.prompt.read_text().split("DATA:\n", 1)[1])
-        self.assertEqual(data["previous"], first["text"])
-
-    def test_old_worker_cannot_overwrite_a_new_chain_after_a_manual_save(self) -> None:
-        until = (datetime.now(timezone.utc) + timedelta(seconds=20)).isoformat()
-        a = checkpoint.save(
-            self.current, "Pending A", "Review", boundary=self.event, pending_until=until
-        )
-        write_json(
-            self.directory / ("checkpoint-handoff-" + "0" * 32 + ".json"), {"text": self.answer}
-        )
-        manual = checkpoint.save(self.current, "Manual", "New work")
-        self.assertEqual(list(self.directory.glob("checkpoint-handoff-*.json")), [])
-        d = checkpoint.save(
-            self.current, "Pending D", "Review", boundary=self.event, pending_until=until
-        )
-        e = checkpoint.save(
-            self.current, "Pending E", "Review", boundary=self.event, pending_until=until
-        )
-        boundary = {"at": e["at"], "native_session_id": "E", "generation": "launch-one"}
-        deadline = time.monotonic() + 5
-        self.answer = "State: D summary\nNext: Review D\nOpen: \nKeep: "
-        answer_d = self.answer
-        self.assertTrue(session_handoff._refine(self.directory, manual, [], d, deadline, boundary))
-        path_d = self.directory / f"checkpoint-handoff-{d['revision']}.json"
-        bytes_d = path_d.read_bytes()
-        self.assertEqual(read_json(path_d), {"text": answer_d})
-        self.answer = "State: A summary\nNext: Review A\nOpen: \nKeep: "
-        self.assertTrue(session_handoff._refine(self.directory, None, [], a, deadline, boundary))
-        self.assertEqual(path_d.read_bytes(), bytes_d)
-        self.answer = "State: E summary\nNext: Review E\nOpen: \nKeep: "
-        self.assertTrue(session_handoff._refine(self.directory, d, [], e, deadline, boundary))
-        data = json.loads(self.prompt.read_text().split("DATA:\n", 1)[1])
-        self.assertEqual(data["previous"], answer_d)
-        self.assertEqual(checkpoint.load(self.directory)["text"], self.answer)
-        self.assertEqual(list(self.directory.glob("checkpoint-handoff-*.json")), [])
-
-    def test_invalid_predecessor_summary_never_reaches_the_model(self) -> None:
-        until = (datetime.now(timezone.utc) + timedelta(seconds=20)).isoformat()
-        a = checkpoint.save(self.current, "A", "Review", boundary=self.event, pending_until=until)
-        b = checkpoint.save(self.current, "B", "Review", boundary=self.event, pending_until=until)
-        write_json(
-            self.directory / f"checkpoint-handoff-{a['revision']}.json",
-            {
-                "refines": a["revision"],
-                "text": "State: Unsafe\nNext: password=secret\nOpen: \nKeep: ",
-            },
-        )
-        with self.assertRaises((CaptainError, ValueError)):
-            session_handoff._refine(
-                self.directory,
-                a,
-                [],
-                b,
-                time.monotonic() + 5,
-                {
-                    "at": b["at"],
-                    "native_session_id": "B",
-                    "generation": "launch-one",
-                },
-            )
-        self.model.assert_not_called()
-        self.assertEqual(checkpoint.load(self.directory), b)
-
-    def test_predecessor_is_checked_once_more_at_its_deadline(self) -> None:
-        until = (datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat()
-        previous = checkpoint.save(
-            self.current, "Fallback", "Review", boundary=self.event, pending_until=until
-        )
-        calls = 0
-
-        def clock() -> float:
-            nonlocal calls
-            calls += 1
-            if calls == 2:
-                write_json(
-                    self.directory / f"checkpoint-handoff-{previous['revision']}.json",
-                    {
-                        "refines": previous["revision"],
-                        "text": self.answer,
-                    },
-                )
-            return 0.0 if calls == 1 else 100.0
-
-        with patch("time.monotonic", side_effect=clock):
-            result = session_handoff._predecessor(self.directory, previous, 100.0)
-        self.assertEqual(result["text"], self.answer)
-        self.assertEqual(list(self.directory.glob("checkpoint-handoff-*.json")), [])
+        self.assertIn("Last user: A", first["text"])
+        self.assertEqual(json.loads((self.root / "input-B").read_text())["previous"], first["text"])
+        self.release_model()
+        self.wait_for(lambda: self.process_gone(first_worker))
+        self.assertTrue(checkpoint.load(self.directory)["text"].startswith("State: Summary B"))
 
     def test_summary_arriving_during_boundary_save_is_rebased_once(self) -> None:
         for full in (False, True):

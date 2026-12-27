@@ -25,7 +25,6 @@ Session and project memory live outside the repository in the durable state root
     checkpoint-reader.json        # chat waiting for a summary
     checkpoint-offer.json         # pi brief awaiting native acceptance, no chat text
     checkpoint-transcript.json    # previous chat's transcript path, not its text
-    checkpoint-handoff-<revision>.json  # summary for a pending save
     memory.jsonl                  # this session's memory only, appended
     graph.json                    # legacy session memory, read in place
     protocol.json                 # assignments, questions, delivery acknowledgements
@@ -163,12 +162,22 @@ at 256 characters.
 The secret check looks for long `sk-` and `ghp_` tokens, `AKIA` access key IDs,
 PEM headers and `password=` assignments. The check does not catch all credentials.
 
-Captain scans at most 4 MiB of transcript and passes up to 12,000 characters of
-chat text to the captain provider's cheap model on standard input. Captain keeps
-chat text out of command arguments, environment variables and logs, and does not
-retain a transcript copy.
-Manual saves and completed summaries remove leftover handoff files. Session pruning
-removes all checkpoint files.
+Captain scans at most 4 MiB of transcript. With no earlier checkpoint, only chat
+after this captain launch is saved. Captain sends the previous note, up to 12,000
+characters of chat text, the branch name and the changed-file count to the captain
+provider's cheap model. The chat text goes on standard input, never in command
+arguments or environment variables, and Captain keeps no transcript copy.
+
+Your text can also appear in these places:
+
+- A fallback note quotes your last message and the last reply, cut to fit the
+  1,000-character note.
+- A Claude captain's private hook log, `events/captain.jsonl`, keeps each prompt
+  you submit.
+- Resuming passes the saved note and session memory to the native CLI as command
+  arguments. On a shared Linux machine, other users may be able to read them.
+
+Session pruning removes all checkpoint files.
 
 See [working-state checkpoints](captain.md#working-state-checkpoints) for how the
 captain saves and reloads the note.

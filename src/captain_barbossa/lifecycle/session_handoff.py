@@ -1,7 +1,6 @@
 """Best-effort private checkpoints before a captain's native chat disappears."""
 
 import json
-import math
 import os
 import re
 import signal
@@ -17,7 +16,6 @@ from types import FrameType
 from typing import Literal, TypedDict
 
 from ..foundation import checkout_identity
-from ..foundation.runtime import CaptainError
 from ..foundation.sessions import Session
 from ..foundation.store import lock, read_json, write_json
 from ..native.headless import headless_report
@@ -28,7 +26,8 @@ TRANSCRIPT_BYTES = 4 * 1024 * 1024
 TEXT_CHARS = 12000
 TURN_CHARS = 4000
 TURNS = 64
-OUTPUT_BYTES = 65536
+# pi --mode json echoes the escaped prompt three times; an emoji is 14 bytes each time.
+OUTPUT_BYTES = 2 * 1024 * 1024
 SAVE_SECONDS = 2.0
 TURN_SECONDS = 20.0
 Fields = tuple[str, str, str, str]
@@ -87,7 +86,7 @@ def read_turns(
             ):
                 has_conversation = True
                 if is_new:
-                    if checkpoint.SECRET.search(text):
+                    if checkpoint.SECRET.search(row["text"]) or checkpoint.SECRET.search(text):
                         return [], has_conversation
                     turns.append(Turn(role=row["role"], text=text))
         except (ValueError, TypeError, RecursionError):
@@ -137,15 +136,11 @@ def _fields(text: str) -> Fields:
         values[index] = shortened.rstrip()
         excess -= len(value) - len(values[index])
     state, next_step, open_items, keep = values
-    checkpoint._text(state, next_step, open_items, keep)
     return state, next_step, open_items, keep
 
 
-class FallbackCapacity(ValueError):
-    pass
-
-
-def _fallback(previous: checkpoint.Checkpoint | None, turns: list[Turn]) -> Fields:
+def _fallback(previous: checkpoint.Checkpoint | None, turns: list[Turn]) -> Fields | None:
+    """None when the fallback cannot fit without discarding prior state."""
     state, next_step, open_items, keep = (
         _fields(previous["text"]) if previous else ("Conversation ended", "unknown", "", "")
     )
@@ -154,13 +149,13 @@ def _fallback(previous: checkpoint.Checkpoint | None, turns: list[Turn]) -> Fiel
     if user:
         next_step = "Last user: " + user
     reply = " Last reply: " + assistant if assistant else ""
+    open_items = re.split(r"(?:^| )Last reply: ", open_items, maxsplit=1)[0]
     available = checkpoint.TEXT_LIMIT - len(checkpoint._text(state, "x", open_items, keep)) + 1
     if available < min(len(next_step), 32) + min(len(reply), 32):
-        raise FallbackCapacity("No room for fallback without discarding prior state")
+        return None
     next_budget = available if not reply else min(len(next_step), max(1, available // 2))
     next_step = next_step[:next_budget]
     open_items = _flat(open_items + reply[: available - len(next_step)])
-    checkpoint._text(state, next_step, open_items, keep)
     return state, next_step, open_items, keep
 
 
@@ -203,20 +198,13 @@ def _model(strategy: Strategy, prompt: str, deadline: float, *, provider: str) -
 def update(directory: Path, event: dict[str, object], deadline_seconds: float) -> bool:
     """Save a boundary checkpoint without allowing errors to break the native hook."""
     try:
-        if not math.isfinite(deadline_seconds) or deadline_seconds <= 0:
-            return False
         meta = read_json(directory / "session.json", max_bytes=1024 * 1024)
-        if not isinstance(meta, dict):
-            return False
         strategy = REGISTRY.get(meta.get("captain_provider"))
         if strategy is None:
             return False
         previous = checkpoint.load(directory)
-        since = (
-            datetime.fromisoformat(previous["at"])
-            if previous
-            else datetime.min.replace(tzinfo=timezone.utc)
-        )
+        # Without a checkpoint, a natively resumed old chat must not count as this launch's work.
+        since = datetime.fromisoformat(previous["at"] if previous else meta["captain_launched_at"])
         turns, has_conversation = read_turns(strategy, event, since)
         path = event.get("transcript_path")
         if (
@@ -238,20 +226,13 @@ def update(directory: Path, event: dict[str, object], deadline_seconds: float) -
             native_session_id=native_id if isinstance(native_id, str) else "",
             generation=checkpoint._generation(directory),
         )
+        end = datetime.now(timezone.utc) + timedelta(seconds=deadline_seconds)
+        pending_until = end.isoformat()
+        deadline = time.monotonic() + deadline_seconds
         for attempt in range(2):
-            now = datetime.now(timezone.utc)
-            start = (
-                max(now, datetime.fromisoformat(previous["pending_until"]))
-                if previous and "pending_until" in previous
-                else now
-            )
-            end = start + timedelta(seconds=deadline_seconds)
-            pending_until = end.isoformat()
-            deadline = time.monotonic() + (end - now).total_seconds()
             fallback = None
-            try:
-                fields = _fallback(previous, turns)
-            except FallbackCapacity:
+            fields = _fallback(previous, turns)
+            if fields is None:
                 with lock(directory / "checkpoint.lock", timeout=0.5):
                     if previous is not None and checkpoint.load(directory) == previous:
                         fallback = checkpoint.Checkpoint(**previous)
@@ -285,42 +266,6 @@ def update(directory: Path, event: dict[str, object], deadline_seconds: float) -
         return False
 
 
-def _predecessor(
-    directory: Path,
-    previous: checkpoint.Checkpoint,
-    deadline: float,
-) -> checkpoint.Checkpoint | None:
-    remaining = (
-        datetime.fromisoformat(previous["pending_until"]) - datetime.now(timezone.utc)
-    ).total_seconds()
-    until = min(deadline, time.monotonic() + max(0, remaining))
-    path = directory / f"checkpoint-handoff-{previous['revision']}.json"
-    while True:
-        expired = time.monotonic() >= until
-        if not (directory / "session.json").is_file():
-            return None
-        if path.is_file():
-            try:
-                data = read_json(path, max_bytes=16 * 1024)
-            except CaptainError as exc:
-                if not isinstance(exc.__cause__, FileNotFoundError):
-                    raise
-            else:
-                if not isinstance(data, dict) or not isinstance(data.get("text"), str):
-                    raise ValueError("Invalid predecessor summary")
-                text = data["text"]
-                if checkpoint._text(*_fields(text)) != text:
-                    raise ValueError("Invalid predecessor summary")
-                # Each revision has one producer and one successor; cleanup may remove it too.
-                path.unlink(missing_ok=True)
-                result = checkpoint.Checkpoint(**previous)
-                result["text"] = text
-                return result
-        if expired:
-            return previous
-        time.sleep(max(0, min(0.05, until - time.monotonic())))
-
-
 def _refine(
     directory: Path,
     previous: checkpoint.Checkpoint | None,
@@ -329,11 +274,6 @@ def _refine(
     deadline: float,
     boundary: Boundary,
 ) -> bool:
-    if previous is not None and "pending_until" in previous:
-        previous = _predecessor(directory, previous, deadline)
-        if previous is None:
-            return False
-    deadline = min(deadline, time.monotonic() + TURN_SECONDS)
     meta = read_json(directory / "session.json", max_bytes=1024 * 1024)
     branch, head, files = "", "", []
     if deadline - time.monotonic() >= checkpoint.GIT_BOUND + SAVE_SECONDS:
@@ -372,17 +312,8 @@ def _refine(
     if not (directory / "session.json").is_file():
         return False
     with lock(directory / "checkpoint.lock", timeout=max(0, deadline - time.monotonic())):
-        if not (directory / "session.json").is_file():
+        if not (directory / "session.json").is_file() or checkpoint.load(directory) != fallback:
             return False
-        current = checkpoint.load(directory)
-        if current != fallback:
-            if current is None or "pending_until" not in current:
-                return False
-            write_json(
-                directory / f"checkpoint-handoff-{fallback['revision']}.json",
-                {"text": text},
-            )
-            return True
         result = checkpoint.Checkpoint(**fallback)
         result.pop("pending_until", None)
         result.update(
@@ -393,7 +324,6 @@ def _refine(
             files=files,
         )
         write_json(directory / "checkpoint.json", result)
-        checkpoint.clear_handoffs(directory)
     return True
 
 

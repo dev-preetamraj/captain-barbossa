@@ -729,7 +729,8 @@ Read the affected pane before retrying or approving anything.
 | `captain interrupt NAME [--reason TEXT]` | Stop a crew's current turn; cancels a background run |
 | `captain wait NAME [--timeout SECONDS] [--json] [--ack DELIVERY_ID]` | Read and acknowledge a crew notification |
 | `captain wait --all [--timeout SECONDS] [--json]` | Read all crew's pending deliveries; acknowledge per name/ID |
-| `captain recover` | Read-only JSON recovery digest with preferences, checkout and removal status, reports, memory, assignments, and omission counts; use after compaction |
+| `captain recover` | Read-only JSON recovery digest with preferences, checkout and removal status, reports, memory, assignments, checkpoint and omission counts; Claude and pi reload state after compaction, other captains run this |
+| `captain checkpoint --state TEXT --next TEXT [--open TEXT] [--keep TEXT]` | Replace this session's private working-state note; captain only |
 | `captain model NAME cheap\|mid\|strong\|<model>` | Switch a running crew's model |
 | `captain models [--agent claude\|codex\|pi\|grok]` | List model IDs, aliases, and tier resolutions |
 | `captain tell NAME MESSAGE [--assignment ID]` | Append a follow-up to an active assignment |
