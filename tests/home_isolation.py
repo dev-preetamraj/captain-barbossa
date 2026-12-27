@@ -51,6 +51,7 @@ INHERITED = (
     "CAPTAIN_CREW",
     "CAPTAIN_INCARNATION",
     "CAPTAIN_ASSIGNMENT",
+    "CAPTAIN_LAUNCH_GENERATION",
     # Herdr app routing must come from the test, not the caller's terminal.
     "HC_TERMINAL_ID",
     "HC_TERMINAL_SOCKET",

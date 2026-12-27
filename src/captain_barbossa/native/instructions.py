@@ -81,6 +81,11 @@ def agent_instructions(
     command = captain_command(directory.name)
     name = shlex.quote(role.removeprefix("crew member "))
     memory_block = CREW_MEMORY.format(command=command) if is_crew else CAPTAIN_MEMORY
+    if not is_crew and provider == "claude":
+        memory_block = memory_block.replace(
+            "After compaction, recover memory, reports,\nassignments, paths, questions and deliveries:",
+            "Clear, compaction and resume reload current state automatically; for more:",
+        )
     wait_commands = """  CAPTAIN wait 'NAME' [--timeout <seconds>]
 Arm a background wait right after recruiting to receive crew results.
 Use wait NAME --json [--ack DELIVERY_ID]; acknowledge only received notifications.
@@ -319,6 +324,10 @@ def claude_settings(hook, crew, add_dirs=()):
             settings["hooks"]["PreToolUse"] = settings["hooks"]["Stop"]
             settings["hooks"]["PostToolUse"] = settings["hooks"]["Stop"]
             settings["hooks"]["PostToolUseFailure"] = settings["hooks"]["Stop"]
+        else:
+            settings["hooks"]["SessionEnd"] = [
+                {"hooks": [{"type": "command", "command": shlex.join(hook), "timeout": 3}]}
+            ]
     if add_dirs:
         # PreToolUse still gates every call; this only lifts the working-directory check.
         settings["permissions"] = {"additionalDirectories": list(add_dirs)}

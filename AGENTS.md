@@ -91,10 +91,13 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     worktree_launch.py verified captain-checkout workspace dispatch and generation re-entry
     worktree_resume.py saved checkout resume and abandoned launch generation replacement
   lifecycle/      layer 4
+    captain_hook.py shared Claude captain hook replies for both CLI entry points
     captain_removal.py inactive and queued captain-checkout removal, idle workspace shutdown
-    recovery.py     read-only memory, assignment and pending-delivery digest for `recover`
+    checkpoint.py   private captain checkpoint and Claude context-growth baseline
+    recovery.py     stored recovery digest and bounded Claude recovery brief
     retention.py    pruning old sessions with no live agent or unresolved work
     retirement.py   crew retirement (including owner shutdown), worktree disposal and artifact commands
+    session_handoff.py Claude checkpoint saves and summaries on clear and exit
   memory.py       layer 4: graph memory in four scopes, repo rulebook, literal search
   commands/       layer 5
     agents.py       crew recruitment, pane/protocol launch, controls, status and dismissal
@@ -106,7 +109,7 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     update_check.py startup PyPI update check and `captain update` owner guard
   cli.py          layer 6: argparse entry point and dispatch: launch-plan, inspect, do, quiet,
                   profile, result, plugin, worktree, crew, wait, tell, inbox, assign, ask, answer,
-                  done, check, grant, model, models, focus, interrupt, session, recover,
+                  done, check, grant, model, models, focus, interrupt, session, recover, checkpoint,
                   update, init, status, dashboard, panel, panel-data, relayout, dismiss, memory
   __main__.py     layer 7: entry point for python -m captain_barbossa
 tests/            unittest suite; Herdr and model sessions are mocked, a real PTY is used
@@ -187,6 +190,11 @@ Key facts:
   apart from the other scopes and `digest` puts it first, so neither a broken graph
   nor `launch.RECOVERY_CHARS` truncation hides it; `[memory] user_enabled = false`
   opts a project out. Crew can neither read nor write it.
+- New sessions start without a checkpoint. `--resume` and `--session ID` reload the saved note.
+  Claude reloads the checkpoint and current user preferences on clear, compact and resume.
+  SessionEnd does not wait for Git or a model. Hook failures do not block the captain.
+  Hooks bind or acknowledge shown context only after flushing it.
+  See [working-state checkpoints](docs/captain.md#working-state-checkpoints).
 - Recruitment resolves flags/settings/session defaults through `Placement.resolve` under
   the crew metadata lock. Shipped crew agent follows the captain;
   TUI's shipped `[crew] placement = "auto"` reports `defaults.toml`. The app

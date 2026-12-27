@@ -951,13 +951,21 @@ class PiCaptainLaunchTests(SessionCase):
 
     def test_pi_delivery_instructions_do_not_change_other_roles(self):
         legacy = instruction_prompts.agent_instructions(self.directory, "Captain Barbossa")
-        for provider in ("codex", "claude"):
+        for provider in ("codex", "grok"):
             self.assertEqual(
                 instruction_prompts.agent_instructions(
                     self.directory, "Captain Barbossa", provider
                 ),
                 legacy,
             )
+        expected_claude = legacy.replace(
+            "After compaction, recover memory, reports,\nassignments, paths, questions and deliveries:",
+            "Clear, compaction and resume reload current state automatically; for more:",
+        )
+        self.assertEqual(
+            instruction_prompts.agent_instructions(self.directory, "Captain Barbossa", "claude"),
+            expected_claude,
+        )
         default_crew = instruction_prompts.agent_instructions(self.directory, "crew member Jack")
         fetch = "Read your mail at the start of every turn"
         for provider in models.PROVIDERS:

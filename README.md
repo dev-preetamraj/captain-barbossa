@@ -102,6 +102,7 @@ native conversation, not a provider transcript resume. Use `captain session`
 to print the ID; `--session ID` selects it when restarting. See
 [memory.md](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/memory.md)
 for what persists.
+A restart also reloads the session's [working-state checkpoint](https://github.com/dev-preetamraj/captain-barbossa/blob/main/docs/captain.md#working-state-checkpoints), if one was saved.
 
 `captain --rename NAME` names the current session (`--session ID` targets another).
 An unnamed session is titled by the captain's own model: while it has no name,

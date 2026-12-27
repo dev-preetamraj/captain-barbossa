@@ -170,7 +170,14 @@ class DashboardWiringTests(LaunchHarness):
         events = self.session_dir() / "events" / "captain.jsonl"
         self.assertEqual(
             set(settings["hooks"]),
-            {"SessionStart", "UserPromptSubmit", "Stop", "Notification", "PermissionRequest"},
+            {
+                "SessionStart",
+                "SessionEnd",
+                "UserPromptSubmit",
+                "Stop",
+                "Notification",
+                "PermissionRequest",
+            },
         )
         self.assertIn(str(events), json.dumps(settings["hooks"]))
         # append_event creates the file itself, but never its parent directory.

@@ -6,6 +6,15 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `captain checkpoint` saves a private working-state note. `captain --resume` and
+  `captain --session ID` reload the saved note. New sessions start without one.
+- Claude asks for a save after 40,000 tokens of context growth and saves on clear
+  or exit when there is meaningful new conversation. Clear, compact and resume
+  reload the note and current user preferences. `/clear` gives Claude the previous
+  transcript path even when no new checkpoint was saved.
+
 ## [0.65.0] - 2026-12-27
 
 ### Changed

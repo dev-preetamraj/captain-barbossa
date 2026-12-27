@@ -33,7 +33,8 @@ Global flags precede the subcommand. Captain-only operations remain unavailable 
 | `--resume [NAME_OR_ID]` | Pick or list project sessions, or resume one in its saved checkout; no subcommand |
 | `--version` | Print installed version |
 | `session` | Print current session ID |
-| `recover` | Read the stored JSON digest, including checkout and removal status, without polling or acknowledging |
+| `recover` | Read the stored JSON digest, including checkpoint, checkout and removal status, without polling or acknowledging |
+| `checkpoint --state TEXT --next TEXT [--open TEXT] [--keep TEXT]` | Captain only. Replace this session's private [working-state checkpoint](captain.md#working-state-checkpoints) |
 | `launch-plan --agent pi [--model MODEL] [--effort LEVEL] [--session ID]` | Print a pane-free pi RPC launch plan; new sessions need a model choice. For managed captain checkouts, use `--resume` instead. Failures are [JSON errors](#launch-plan-errors) |
 | `init [--global]` | Create a project or home settings template without overwriting |
 | `update` | Upgrade the uv tool; refuses while protocol owners run |

@@ -614,7 +614,7 @@ def crew_hook(events_path):
     return path.stem != "captain" and path.parent.name == "events"
 
 
-def append_event(args=None):
+def append_event(args: list[str] | None = None) -> dict[str, object] | None:
     """Native hooks supply JSON on stdin (Claude) or as the last argument (Codex).
 
     `args` is the events path then the optional JSON; None reads sys.argv for the
@@ -629,8 +629,8 @@ def append_event(args=None):
         try:
             record_event(args[0], event)
         except Unverified:
-            pass
-        return
+            return None
+        return event
     # A crew gate hook always answers: an unverified identity, a failed evaluation or a
     # lost audit line denies instead of leaving the call to the native permission mode.
     try:

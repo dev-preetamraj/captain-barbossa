@@ -21,6 +21,11 @@ Session and project memory live outside the repository in the durable state root
   graph.json                      # legacy --scope project facts, read in place
   sessions/<session-id>/
     session.json                  # workspace and crew references
+    checkpoint.json               # private working-state note and metadata
+    checkpoint-context.json       # Claude context-growth baseline
+    checkpoint-reader.json        # chat waiting for a summary
+    checkpoint-transcript.json    # previous chat's transcript path, not its text
+    checkpoint-handoff-<revision>.json  # summary for a pending save
     memory.jsonl                  # this session's memory only, appended
     graph.json                    # legacy session memory, read in place
     protocol.json                 # assignments, questions, delivery acknowledgements
@@ -148,6 +153,25 @@ say otherwise, and a preference never grants permission. Crew can neither read n
 write user scope: their `show` is pinned to repo scope and every other user-scope
 command is refused.
 
+## Captain checkpoints
+
+Captain stores `checkpoint.json` outside the checkout with mode `0600` and
+replaces the file under `checkpoint.lock`. The note holds up to 1,000 characters
+including labels. Saved Git metadata lists up to 50 changed file names, each capped
+at 256 characters.
+
+The secret check looks for long `sk-` and `ghp_` tokens, `AKIA` access key IDs,
+PEM headers and `password=` assignments. The check does not catch all credentials.
+
+Captain scans at most 4 MiB of transcript and passes up to 12,000 characters of
+chat text to Claude on standard input. Captain keeps the chat text out of command
+arguments, environment variables and logs, and does not retain a transcript copy.
+Manual saves and completed summaries remove leftover handoff files. Session pruning
+removes all checkpoint files.
+
+See [working-state checkpoints](captain.md#working-state-checkpoints) for how the
+captain saves and reloads the note.
+
 ## Add, show, and query
 
 ```sh
@@ -164,14 +188,15 @@ captain memory path --scope project
 ```
 
 Captain launches, `--resume` and `--session` inject this recovery digest into the
-captain's system prompt automatically; run `captain recover` after compaction. The
+captain's system prompt automatically. Claude captains also
+[reload it](captain.md#working-state-checkpoints) after compaction; others run `captain recover`. The
 captain saves user requests, scope and decisions to session memory unasked, so a
 resumed captain knows them. The JSON digest starts with user preferences, then
 `checkout`: the recorded path, whether it is available, and any registration,
 launch failure, or removal evidence. If the checkout is gone, you can still read
 its session from the main checkout with `captain --session ID recover`.
 
-The digest also includes the session title, completed reports, session, project and repo memory, active assignments and owned paths, pending questions, wait deliveries, queued crew mail, lifetimes, crew worktrees, and result artifacts.
+The digest also includes the session title, the checkpoint with its age, completed reports, session, project and repo memory, active assignments and owned paths, pending questions, wait deliveries, queued crew mail, lifetimes, crew worktrees, and result artifacts.
 List sections and each non-user memory scope include at most 25 entries with full stored text.
 The `reports` and memory sections of `recover` hold the newest 25.
 `omitted` counts remaining entries in list sections, and `reports` counts older reports exactly.

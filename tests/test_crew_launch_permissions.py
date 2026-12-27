@@ -32,6 +32,29 @@ class CrewLaunchPermissionTests(SessionCase):
         self.assertEqual(crew[crew.index("--permission-mode") + 1], "auto")
         captain = instructions.native_args("claude", "x", events="/tmp/events/captain.jsonl")
         self.assertNotIn("--permission-mode", captain)
+        crew_hooks = json.loads(crew[crew.index("--settings") + 1])["hooks"]
+        command = shlex.join(instructions.hook_command("/tmp/events/jack-first.jsonl"))
+        self.assertEqual(
+            crew_hooks,
+            {
+                event: [{"hooks": [{"type": "command", "command": command}]}]
+                for event in (
+                    "SessionStart",
+                    "UserPromptSubmit",
+                    "Stop",
+                    "Notification",
+                    "PermissionRequest",
+                    "PreToolUse",
+                    "PostToolUse",
+                    "PostToolUseFailure",
+                )
+            },
+        )
+        captain_hooks = json.loads(captain[captain.index("--settings") + 1])["hooks"]
+        self.assertEqual(
+            captain_hooks["SessionEnd"],
+            [{"hooks": [{**captain_hooks["Stop"][0]["hooks"][0], "timeout": 3}]}],
+        )
 
     def test_codex_crew_turn_off_the_update_check_and_have_no_reviewer(self):
         for supported in (False, True):
