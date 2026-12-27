@@ -6,6 +6,8 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.66.0] - 2026-12-27
+
 ### Added
 
 - `captain checkpoint` saves a private working-state note. `captain --resume` and
