@@ -99,13 +99,6 @@ CODEX_HINT = re.compile(
 # Group captures the whole parameter list so a multi-parameter code (a truecolor prefix,
 # "38;2;153;153;153") is consumed as one sequence instead of failing to match at all.
 ANSI_SGR = re.compile(r"\x1b\[([\d;]*)m")
-CLAUDE_PLACEHOLDERS = frozenset(
-    {
-        '❯\u00a0Try "how do I log an error?"',
-        '❯\u00a0Try "fix lint errors"',
-        '❯\u00a0Try "how does pane.py work?"',
-    }
-)
 # A shell startup hook (oh-my-zsh's update check, etc.) asks a yes/no question that
 # swallows the first keystroke of anything typed before it is answered. A bare
 # trailing "?" is not enough on its own; a normal prompt can end in one too.
@@ -366,7 +359,7 @@ class Pane:
         except HERDR_ERRORS:
             return True
 
-    def _gate(self, provider=None, echo=None):
+    def _gate(self, provider: str | None = None, echo: str | None = None) -> str | None:
         """Which gate holds the composer, or None when it is provably safe to type.
 
         Empty and unreadable are different facts: an empty composer is no gate at all, and
@@ -382,9 +375,12 @@ class Pane:
         # passes no echo, so without this a landed doorbell gates `model` for the whole session.
         if not text or text == echo or text == WAKE_LINE:
             return None
+        if self.app and provider == "claude":
+            row = self.host.styled_row(self.terminal, styled)
+            styled = [] if row is None else [row]
         return None if self._dim_suggestion(text, styled) else DRAFT_GATE
 
-    def _dim_suggestion(self, text, lines):
+    def _dim_suggestion(self, text: str, lines: list[str]) -> bool:
         """Whether the composer's plain-text content is really a dim native suggestion.
 
         The native TUI dims a suggestion (SGR 2) between the prompt glyph and the text,
@@ -404,6 +400,9 @@ class Pane:
                     break
                 codes.extend(match.group(1).split(";") if match.group(1) else ["0"])
                 after = after[match.end() :].lstrip("\xa0 ")
+            # Core paints the whole suggestion in one dim span, never just a prefix.
+            if self.app and (codes[-1:] != ["2"] or not after.startswith(text)):
+                return False
             return bool(codes) and "2" in codes and all(code in ("0", "2") for code in codes)
         return False
 
@@ -411,9 +410,9 @@ class Pane:
         """Return a visible composer, or None when the screen cannot prove its contents."""
         return self._composer(provider)[0]
 
-    def _composer(self, provider=None):
-        """Read the composer once, retaining styling for the suggestion verdict."""
-        output = self.read_screen(ansi=True)
+    def _composer(self, provider: str | None = None) -> tuple[str | None, list[str]]:
+        """Retain TUI styling or the plain app tail to verify against Core's paint."""
+        output = self.read_screen(ansi=not self.app)
         styled = output.splitlines()
         lines = [
             ANSI_SGR.sub("", line).strip()
@@ -474,15 +473,6 @@ class Pane:
             # footer; without a rule below it the composer is still unreadable.
             while lines and not PANE_RULE.fullmatch(lines[-1]):
                 lines.pop()
-            # Only captured native placeholders; arbitrary "Try ..." text is a draft.
-            if (
-                len(lines) >= 3
-                and lines[-2] in CLAUDE_PLACEHOLDERS
-                and re.fullmatch(r"─{3,}", lines[-3])
-                and lines[-3] == lines[-1]
-                and sum(bool(re.fullmatch(r"─{3,}", line)) for line in lines) == 2
-            ):
-                return "", styled
         if provider == "codex":
             lines = codex_without_footer(lines)
         # ponytail: recognize only an unobscured, single-line composer; fail closed otherwise.
@@ -490,6 +480,9 @@ class Pane:
             lines.pop()
         if not lines or lines[-1][:1] not in PROMPT_GLYPHS:
             return None, styled
+        if self.app and provider == "claude":
+            plain = [row for row in styled if row.strip()]
+            return lines[-1][1:].strip(), plain[len(lines) - 1 :]
         text = "" if PANE_EMPTY_PROMPT.fullmatch(lines[-1]) else lines[-1][1:].strip()
         return text, styled
 

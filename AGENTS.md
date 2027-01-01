@@ -134,7 +134,9 @@ Key facts:
   inventory. The app has no curses panel, splits, relayout, managed captain
   checkouts or legacy-session recruitment. App pane readiness requires Core to
   report the intended provider.
-  App screen reads use plain text from the visible screen, not scrollback or ANSI.
+  App reads use visible plain text, never scrollback. For a non-empty Claude
+  composer, a bounded observe-only Core attach checks for a dim suggestion.
+  Missing or mismatched styling evidence leaves the draft protected.
 - Resume in the saved local app space reattaches crew from saved records. A crew
   terminal can move if the saved endpoint and incarnation still resolve to one
   local model pane with matching Core labels. Resume from a local app terminal

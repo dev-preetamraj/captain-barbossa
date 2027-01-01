@@ -210,6 +210,26 @@ class StartupTests(SessionCase):
         self.assertEqual(host.terminal_state.call_count, 7)
         tui.assert_not_called()
 
+    def test_app_startup_waits_for_a_dim_claude_example_not_the_same_typed_text(self) -> None:
+        rule = "─" * 78
+        text = 'Try "edit pane.py to…"'
+        plain = f"❯\u00a0{text}"
+        screen = f"{rule}\n{plain}\n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)"
+        host = Mock()
+        host.terminal_state.return_value = TerminalState(True, "idle", "claude")
+        host.read_screen.side_effect = [screen] * 3
+        dim = f"❯\u00a0\x1b[0m\x1b[2m{text}\x1b[0m"
+        host.styled_row.side_effect = [plain, dim, dim]
+        terminal = TerminalIdentity("herdr-app", "/tmp/core.sock", "t2", "s", "tab", "p")
+        with (
+            patch.object(panes.hosts, "restore", return_value=(host, terminal)),
+            patch.object(panes, "READY_POLLS", 2),
+            patch.object(panes.time, "sleep"),
+        ):
+            result = Pane("jack", record={"host": True}).wait_for_crew("p", "claude")
+        self.assertEqual(result, "idle")
+        self.assertEqual(host.terminal_state.call_count, 3)
+
     def test_app_startup_accepts_registered_done_and_blocked(self):
         for status in ("done", "blocked"):
             host = Mock()
@@ -530,40 +550,6 @@ class StartupTests(SessionCase):
             ("› Ask Codex to do anything", None),
         ):
             with self.subTest(screen=screen[:40]):
-
-                def api(*call, screen=screen, **kwargs):
-                    if call[:2] == ("agent", "get"):
-                        return {"agent": {"name": "c-session-jack", "agent_status": "idle"}}
-                    return screen
-
-                with (
-                    patch.object(runtime, "herdr", side_effect=api),
-                    patch.object(Pane, "nudge_block", REAL_NUDGE_BLOCK),
-                ):
-                    self.assertEqual(crew.pane.nudge_block(crew), gate)
-
-    def test_claude_try_placeholder_on_a_plain_text_screen_is_not_a_draft(self):
-        """Herdr gives plain text, so captured Claude `Try "..."` placeholders do not gate."""
-        crew = Crew(
-            "jack",
-            {"name": "Jack", "agent": "c-session-jack", "provider": "claude"},
-            sessions.Session(self.directory, self.meta),
-        )
-        rule = "─" * 78
-        for composer, gate in (
-            ('❯\u00a0Try "how do I log an error?"', None),
-            ('❯\u00a0Try "fix lint errors"', None),
-            ('❯\u00a0Try "how does pane.py work?"', None),
-            ('❯\u00a0Try "delete files"', panes.DRAFT_GATE),
-            ('❯\u00a0Try "abc', panes.DRAFT_GATE),
-            ('❯ Try "fix lint errors"', panes.DRAFT_GATE),
-            ("❯ Try fixing the build", panes.DRAFT_GATE),
-            ("❯ half a sentence", panes.DRAFT_GATE),
-        ):
-            screen = "\n".join(
-                [rule, composer, rule, "  ⏸ manual mode on · ? for shortcuts · ← for agents"]
-            )
-            with self.subTest(composer=composer):
 
                 def api(*call, screen=screen, **kwargs):
                     if call[:2] == ("agent", "get"):

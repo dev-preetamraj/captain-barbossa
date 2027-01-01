@@ -1,11 +1,17 @@
 """Composer reading: what may be typed into, and the doorbell's gates."""
 
+import json
+import socket
+import struct
+import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from itertools import count
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from captain_barbossa.foundation import runtime
+from captain_barbossa.foundation import herdr_app, hosts, runtime
+from captain_barbossa.foundation.host import TerminalIdentity
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.native import pane as panes
 from captain_barbossa.native.instructions import captain_command
@@ -119,6 +125,157 @@ class CodexHeldFooterTests(unittest.TestCase):
         self.assertIn("visible", herdr.call_args.args)
 
 
+class AppComposerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        endpoint = f"{root}/core.sock"
+        self.listener = self.enterContext(socket.socket(socket.AF_UNIX))
+        self.listener.bind(endpoint)
+        self.listener.listen()
+        self.listener.settimeout(1)
+        self.identity = {"pid": 12, "created_ms": 34}
+        terminal = TerminalIdentity("herdr-app", endpoint, "t2", "s", "tab", "p", self.identity)
+        binding = hosts.binding(hosts.HerdrApp("/app.sock"), terminal)
+        self.pane = Pane("builder", record={"host": binding})
+
+    def observe(self, record: dict[str, str | int] | None, frames: bytes) -> None:
+        def reply(request: dict[str, object], **result: object) -> bytes:
+            return json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode()
+
+        connection, _ = self.listener.accept()
+        with connection, connection.makefile("rb") as reader:
+            connection.settimeout(1)
+            hello = json.loads(reader.readline())
+            self.assertEqual(hello["method"], "hello")
+            self.assertIs(hello["params"]["framed"], True)
+            connection.sendall(reply(hello, framed=True, features=["attach"]) + b"\n")
+            channel, kind, size = struct.unpack("<IBI", reader.read(9))
+            self.assertEqual((channel, kind), (0, 0))
+            attach = json.loads(reader.read(size))
+            self.assertEqual(attach["method"], "terminal.attach")
+            self.assertEqual(attach["params"]["terminal"], "t2")
+            self.assertEqual(attach["params"]["history"], 0)
+            self.assertIs(attach["params"]["observe"], True)
+            result = reply(attach, channel=7, terminal=record)
+            header = struct.pack("<IBI", 0, 0, len(result))
+            packet = header + result + frames
+            self.remaining = len(packet)
+            connection.sendall(packet)
+            self.assertEqual(reader.read(1), b"")  # No input or resize, even on a failed read.
+
+    def draft(self, width: int, text: str, *frames: bytes, hints: str = "", **changes: int) -> bool:
+        record = {"address": "t2", "cols": width, "rows": 120, **self.identity, **changes}
+        payload = b"".join(struct.pack("<IBI", 7, 0, len(f)) + f for f in frames)
+        rule = "─" * width
+        plain = f"{rule}\n❯\u00a0{text}\n{rule}\n  ⏵⏵ auto mode on{hints}"
+        recv = socket.socket.recv
+        limit = 1 if width == 24 else 65536  # Leave later frames on the socket in narrow cases.
+        self.remaining: int | None = None
+
+        def receive(sock: socket.socket, size: int) -> bytes:
+            if self.remaining == 0:
+                self.assertEqual(sock.gettimeout(), herdr_app.OBSERVE_TIMEOUT / 2)
+                raise TimeoutError
+            data = recv(sock, min(size, limit))
+            if self.remaining is not None:
+                clock.monotonic.return_value = herdr_app.OBSERVE_TIMEOUT / 2
+                self.remaining -= len(data)
+            return data
+
+        with (
+            patch.object(herdr_app, "time") as clock,
+            patch.object(socket.socket, "recv", receive),
+            patch.object(self.pane.host, "read_screen", return_value=plain),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            clock.monotonic.return_value = 0
+            observer = pool.submit(self.observe, record, payload)
+            held = self.pane.draft_pending("claude")
+            observer.result()
+            return held
+
+    def test_empty_claude_and_other_providers_need_no_observer(self) -> None:
+        for provider, screen, held in (
+            ("claude", "────────\n❯\n────────\n  ⏵⏵ auto mode on", False),
+            ("codex", codex_context_screen("user draft"), True),
+            ("pi", pi_update_screen("user draft"), True),
+        ):
+            with patch.object(self.pane.host, "read_screen", return_value=screen):
+                self.assertEqual(self.pane.draft_pending(provider), held)
+        self.listener.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            self.listener.accept()
+
+    def test_only_a_dim_example_passes_even_for_a_cut_or_wider_than_the_viewer(self) -> None:
+        for width, text in ((24, 'Try "edit retention.p…'), (200, 'Try "edit retention.py to…"')):
+            rule = "─" * width
+            hints = " (shift+tab to cycle) · ← for agents" if width > 80 else ""
+            for dim in (False, True):
+                with self.subTest(width=width, dim=dim):
+                    body = f"\x1b[0m\x1b[2m{text}\x1b[0m" if dim else text
+                    paint = (
+                        f"\x18\x1b[!p\x1b[H\x1b[2J{rule}\r\n❯\u00a0{body}\r\n{rule}\r\n"
+                        "  \x1b[33m⏵⏵ \x1b]8;;https://example.test/\x07auto\x1b]8;;\x07 mode on"
+                        f"\x1b[38;2;153;153;153m{hints}\x1b[0m\x1b[>4;2m\x1b[117;3H"
+                        "\x1b[0m\x1b[=5;1u\x1b]2;Claude Code\x1b\\\x1b[?9001l"
+                        "\x1b]7501;state=idle:app=claude-code\x1b\\"
+                    ).encode()
+                    split = paint.index("…".encode()) + 1
+                    held = self.draft(width, text, paint[:split], paint[split:], hints=hints)
+                    self.assertEqual(held, not dim)
+
+    def test_queued_typed_repaint_overrides_a_dim_example(self) -> None:
+        text = 'Try "fix lint errors"'
+        for width in (24, 78):
+            with self.subTest(width=width):
+                rule = "─" * width
+                paint = f"❯\u00a0\x1b[2m{text}\x1b[0m\r\n{rule}\r\n  ⏵⏵ auto mode on".encode()
+                typed = f"\x1b[H\x1b[2J{rule}\r\n".encode() + paint.replace(b"\x1b[2m", b"")
+                self.assertTrue(self.draft(width, text, paint, typed))
+
+    def test_erase_or_cursor_motion_can_invalidate_a_dim_paint(self) -> None:
+        text = 'Try "fix lint errors"'
+        rule = "─" * 78
+        paint = f"❯\u00a0\x1b[2m{text}\x1b[0m\r\n{rule}\r\n  ⏵⏵ auto mode on".encode()
+        after_turn = b"\x1b[>4;2m\x1b[117;3H\x1b[=5;1u\x1b(B\x1b[?9001l"
+        self.assertFalse(self.draft(78, text, paint + after_turn))
+        for effect, change in (
+            ("erase", paint + b"\x1b[2J"),
+            ("move up", paint.replace(b"\r\n", b"\r\n\x1b[A", 1)),
+            ("move into composer", paint.replace(b"auto", b"\x1b[117;3Hauto")),
+        ):
+            with self.subTest(effect=effect):
+                self.assertTrue(self.draft(78, text, change))
+
+    def test_missing_attach_identity_yields_no_styled_row(self) -> None:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            observer = pool.submit(self.observe, None, b"")
+            self.assertIsNone(self.pane.host.styled_row(self.pane.terminal, ["❯ draft", "────"]))
+            observer.result()
+
+    def test_stalled_paint_uses_only_the_remaining_deadline(self) -> None:
+        self.assertTrue(self.draft(78, 'Try "fix lint errors"'))
+
+    def test_app_never_trusts_plain_claude_example_text_without_styling(self) -> None:
+        text = 'Try "fix lint errors"'
+        rule = "─" * 78
+        row = f"❯\u00a0\x1b[2m{text}\x1b[0m".encode()
+        paint = row + f"\r\n{rule}\r\n  ⏵⏵ auto mode on".encode()
+        self.assertTrue(self.draft(78, text, row))
+        self.assertTrue(self.draft(78, text, paint.replace(b"fix", b"add")))
+        self.assertTrue(self.draft(78, text, paint, pid=99))
+        self.assertTrue(self.draft(78, text, paint, created_ms=35))
+        typed = paint.replace(b"\x1b[2m", b"")
+        self.assertTrue(self.draft(78, text, row + b"\r\n" + typed))
+        # A title split just before its terminator is not another painted composer.
+        self.assertTrue(self.draft(78, text, typed + b"\x1b]2;\r\n" + paint, b"\x1b\\"))
+        self.assertTrue(self.draft(78, text, paint.replace(b"fix", b"\x1b[0mfix")))
+        codex_hint = "Ask Codex to do anything"
+        self.assertTrue(
+            self.draft(78, codex_hint, typed.replace(text.encode(), codex_hint.encode()))
+        )
+
+
 class ComposerTests(unittest.TestCase):
     def test_current_native_screens_accept_only_empty_editors(self):
         for provider, capture, empty in (
@@ -163,7 +320,7 @@ class ComposerTests(unittest.TestCase):
             with self.subTest(screen=screen), patch.object(runtime, "herdr", side_effect=[screen]):
                 self.assertTrue(Pane("builder").draft_pending("codex"))
 
-    def test_current_claude_footer_reads_empty_dim_and_typed_composers(self):
+    def test_current_claude_footer_reads_empty_dim_and_typed_composers(self) -> None:
         """Real capture of an idle Claude Code pane whose footer lost its " · ← for agents"
         hint, which left every such crew's composer unreadable and its doorbell held."""
         rule = "\x1b[0m\x1b[38;2;136;136;136m" + "─" * 78 + "\x1b[0m"
@@ -175,8 +332,12 @@ class ComposerTests(unittest.TestCase):
             "  \x1b[0m\x1b[1m\x1b[38;2;180;190;254mSonnet 5.5\x1b[0m"
             "\x1b[38;2;108;112;134m : medium\x1b[0m\x1b[38;2;205;214;244m 10%\x1b[0m"
         )
+        glyph = "\x1b[38;2;1;2;3m❯\x1b[0m\u00a0"
+        example = 'Try "refactor pane.py"'
         for row, gate in (
             ("❯ ", None),
+            (f"{glyph}\x1b[2m{example}\x1b[0m", None),
+            (glyph + example, panes.DRAFT_GATE),
             # A dim suggestion after a plain space, not the NBSP older versions drew.
             ("❯ \x1b[2mgo ahead and format pane.py\x1b[0m", None),
             ("❯ half typed", panes.DRAFT_GATE),
@@ -195,7 +356,7 @@ class ComposerTests(unittest.TestCase):
             with self.subTest(row=row), patch.object(runtime, "herdr", return_value=screen):
                 self.assertEqual(Pane("builder")._gate("claude"), gate)
 
-    def test_captured_claude_placeholder_is_empty_but_real_drafts_receive_no_input(self):
+    def test_captured_claude_placeholder_is_empty_but_real_drafts_receive_no_input(self) -> None:
         rule = "─" * 78
         placeholder = '❯\u00a0Try "how do I log an error?"'
         screen = "\n".join(
@@ -216,13 +377,15 @@ class ComposerTests(unittest.TestCase):
             ]
         )
         for composer, provider, accepted in (
-            (placeholder, "claude", True),
+            ('❯\u00a0\x1b[2mTry "how do I log an error?"\x1b[0m', "claude", True),
+            (placeholder, "claude", False),
             ("❯\u00a0Important user draft", "claude", False),
             ('❯ Try "how do I log an error?"', "claude", False),
             ('❯\u00a0Try "delete files"', "claude", False),
             (placeholder + " user draft", "claude", False),
             ("❯ user draft\n" + rule + "\n" + placeholder, "claude", False),
             (placeholder, "codex", False),
+            ('❯\u00a0Try "abc', "claude", False),
         ):
             with (
                 self.subTest(composer=composer, provider=provider),
@@ -281,14 +444,14 @@ class ComposerTests(unittest.TestCase):
             ):
                 self.assertEqual(Pane("builder").draft_pending(provider), not accepted)
 
-    def test_claude_auto_mode_placeholder_is_an_empty_composer(self):
+    def test_claude_auto_mode_placeholder_is_an_empty_composer(self) -> None:
         """Auto mode has its own footer; reading its placeholder as a draft held the ring."""
         rule = "─" * 78
         screen = "\n".join(
             [
                 " ▝▜   ▝▝   ~/code/projects/captain-barbossa",
                 rule,
-                '❯\u00a0Try "how do I log an error?"',
+                '❯\u00a0\x1b[2mTry "how do I log an error?"\x1b[0m',
                 rule,
                 "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
             ]
