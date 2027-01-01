@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "captain-barbossa"
-version = "0.64.2"
+version = "0.66.0"
 description = "Launch a native captain and crew inside a Herdr workspace"
 readme = "README.md"
 license = "MIT"
@@ -37,7 +37,86 @@ target-version = "py311"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I"]
+select = [
+    "E4", "E7", "E9", "F", "I",
+    # Missing type hints (CODING_STANDARDS.md T-1).
+    "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN206",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN"]
+# Not fully typed yet. Remove a file once it is; never add one.
+"src/captain_barbossa/checkout/captain_worktrees.py" = ["ANN"]
+"src/captain_barbossa/checkout/execution.py" = ["ANN"]
+"src/captain_barbossa/checkout/results.py" = ["ANN"]
+"src/captain_barbossa/checkout/worktrees.py" = ["ANN"]
+"src/captain_barbossa/cli.py" = ["ANN"]
+"src/captain_barbossa/commands/agents.py" = ["ANN"]
+"src/captain_barbossa/commands/do.py" = ["ANN"]
+"src/captain_barbossa/commands/inspection.py" = ["ANN"]
+"src/captain_barbossa/commands/launch.py" = ["ANN"]
+"src/captain_barbossa/commands/plugins.py" = ["ANN"]
+"src/captain_barbossa/commands/profiles.py" = ["ANN"]
+"src/captain_barbossa/commands/update_check.py" = ["ANN"]
+"src/captain_barbossa/coordination/background.py" = ["ANN"]
+"src/captain_barbossa/coordination/background_state.py" = ["ANN"]
+"src/captain_barbossa/coordination/crew.py" = ["ANN"]
+"src/captain_barbossa/coordination/events.py" = ["ANN"]
+"src/captain_barbossa/coordination/protocol.py" = ["ANN"]
+"src/captain_barbossa/coordination/protocol_owner.py" = ["ANN"]
+"src/captain_barbossa/foundation/checkout_identity.py" = ["ANN"]
+"src/captain_barbossa/foundation/config.py" = ["ANN"]
+"src/captain_barbossa/foundation/crew_server.py" = ["ANN"]
+"src/captain_barbossa/foundation/herdr_app.py" = ["ANN"]
+"src/captain_barbossa/foundation/herdr_tui.py" = ["ANN"]
+"src/captain_barbossa/foundation/hosts.py" = ["ANN"]
+"src/captain_barbossa/foundation/processes.py" = ["ANN"]
+"src/captain_barbossa/foundation/read_cache.py" = ["ANN"]
+"src/captain_barbossa/foundation/runtime.py" = ["ANN"]
+"src/captain_barbossa/foundation/safe_read.py" = ["ANN"]
+"src/captain_barbossa/foundation/sessions.py" = ["ANN"]
+"src/captain_barbossa/foundation/store.py" = ["ANN"]
+"src/captain_barbossa/lifecycle/captain_removal.py" = ["ANN"]
+"src/captain_barbossa/lifecycle/recovery.py" = ["ANN"]
+"src/captain_barbossa/lifecycle/retention.py" = ["ANN"]
+"src/captain_barbossa/lifecycle/retirement.py" = ["ANN"]
+"src/captain_barbossa/lifetime.py" = ["ANN"]
+"src/captain_barbossa/memory.py" = ["ANN"]
+"src/captain_barbossa/native/approval.py" = ["ANN"]
+"src/captain_barbossa/native/codex_history.py" = ["ANN"]
+"src/captain_barbossa/native/eventlog.py" = ["ANN"]
+"src/captain_barbossa/native/history_manifest.py" = ["ANN"]
+"src/captain_barbossa/native/instructions.py" = ["ANN"]
+"src/captain_barbossa/native/models.py" = ["ANN"]
+"src/captain_barbossa/native/native_history.py" = ["ANN"]
+"src/captain_barbossa/native/pane.py" = ["ANN"]
+"src/captain_barbossa/native/pi_history.py" = ["ANN"]
+"src/captain_barbossa/native/skill_profiles.py" = ["ANN"]
+"src/captain_barbossa/native/usage.py" = ["ANN"]
+"src/captain_barbossa/protocol_view.py" = ["ANN"]
+"src/captain_barbossa/transport/claude_protocol.py" = ["ANN"]
+"src/captain_barbossa/transport/codex_protocol.py" = ["ANN"]
+"src/captain_barbossa/transport/pi_protocol.py" = ["ANN"]
+"src/captain_barbossa/transport/protocol_state.py" = ["ANN"]
+"src/captain_barbossa/transport/websocket_transport.py" = ["ANN"]
+"src/captain_barbossa/workspace/app_panel.py" = ["ANN"]
+"src/captain_barbossa/workspace/dashboard.py" = ["ANN"]
+"src/captain_barbossa/workspace/host_ui.py" = ["ANN"]
+"src/captain_barbossa/workspace/layout.py" = ["ANN"]
+"src/captain_barbossa/workspace/onboarding.py" = ["ANN"]
+"src/captain_barbossa/workspace/panel.py" = ["ANN"]
+"src/captain_barbossa/workspace/panel_binding.py" = ["ANN"]
+"src/captain_barbossa/workspace/panel_changes.py" = ["ANN"]
+"src/captain_barbossa/workspace/panel_data.py" = ["ANN"]
+"src/captain_barbossa/workspace/panel_diff.py" = ["ANN"]
+"src/captain_barbossa/workspace/panel_input.py" = ["ANN"]
+"src/captain_barbossa/workspace/panel_notes.py" = ["ANN"]
+"src/captain_barbossa/workspace/panel_state.py" = ["ANN"]
+"src/captain_barbossa/workspace/placement.py" = ["ANN"]
+"src/captain_barbossa/workspace/prompts.py" = ["ANN"]
+"src/captain_barbossa/workspace/viewer.py" = ["ANN"]
+"src/captain_barbossa/workspace/worktree_launch.py" = ["ANN"]
+"src/captain_barbossa/workspace/worktree_resume.py" = ["ANN"]
 
 [tool.commitizen]
 name = "cz_conventional_commits"

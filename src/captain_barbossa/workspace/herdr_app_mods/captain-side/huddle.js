@@ -1,13 +1,15 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, checking, layout, spaces, terminals, window } from "herdr";
-import { CrewNavigation, bindingFor, bindingKey, node, panelData, reconcileInline, reconcileReport, spaceMark } from "./inline.js";
+import { agents, checking, focused, layout, run, shared, spaces, terminals, window } from "herdr";
+import { INLINE, SELECTED, CrewNavigation, bindingFor, bindingKey, crewOverview, hideReport, inlineCurrent, node, panelData, reconcileInline, reconcileReport, spaceMark } from "./inline.js";
 
-const attention = row => ["asked", "grant", "failed", "lost", "unknown"].includes(row.state);
+const bound = (space, captain) => space && captain && !space.ended
+  && space.session === captain.session && space.project === captain.project;
+const failed = row => row?.state === "failed" || row?.state === "lost";
 const key = row => JSON.stringify([row.name, row.incarnation_id]);
 const age = seconds => !Number.isFinite(seconds) ? "" : seconds < 60 ? "<1m" : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : `${Math.floor(seconds / 3600)}h`;
-const status = row => row.state === "failed" ? "Failed" : attention(row) ? "Needs you" : row.execution === "background" && row.state === "done" ? "Report" : ({working: "Working", running: "Working", done: "Done", idle: "Idle"}[row.state] ?? "Unknown");
-const tone = row => attention(row) ? "#ffcf91" : row.execution === "background" ? "#c8b8ee" : ["working", "running"].includes(row.state) ? "#9bbcff" : "#bac5d6";
+const states = {blocked: ["Needs you", "#ffcf91"], working: ["Working", "#9bbcff"], done: ["Done", "#9fd3a8"], idle: ["Idle", "#b8bac5"]};
+const reasons = {asked: "Asked a question", grant: "Needs a grant", failed: "Failed", lost: "Was lost"};
 const text = (value, size = 11, color = "#b8bac5") => div().min_w(0).truncate().text_size(size).text_color(color).child(String(value ?? ""));
 
 export function visible() {
@@ -29,13 +31,17 @@ export function members(snapshot, captain, all) {
     const saved = snapshot?.crew?.find(row => row.terminal_id === k.address
       && row.incarnation_id === k.labels?.["captain.incarnation"]
       && row.name?.toLowerCase() === k.labels?.["captain.crew"]?.toLowerCase());
+    const prompt = (state === "blocked" || state === "error") && ["working", "idle", "unknown"].includes(saved?.state);
     const finished = k.state === "finished" ? (k.reason === "killed" || k.exit_code || k.exit?.code ? "failed" : "done") : null;
     return {name: k.labels?.["captain.crew"] || k.name || k.program?.name,
       terminal_id: k.address, execution: "native", model: k.labels?.["captain.model"],
       state: state === "blocked" || state === "error" ? "asked" : state ?? "idle",
-      ...saved, ...(finished ? {state: finished} : {}), program: k.program};
+      ...saved, ...(prompt ? {state: "asked"} : {}), ...(finished && !failed(saved) ? {state: finished} : {}), program: k.program};
   });
-  return [...rows, ...(snapshot?.background ?? [])];
+  // A failed owner may no longer have a terminal. Navigation still requires a verified target.
+  const missing = snapshot?.crew?.filter(row => failed(row)
+    && !rows.some(r => r.name?.toLowerCase() === row.name.toLowerCase())) ?? [];
+  return [...rows, ...missing, ...(snapshot?.background ?? [])];
 }
 
 function icon(program, size) {
@@ -47,25 +53,21 @@ export class Huddle extends CrewNavigation {
   constructor(cx) {
     super(visible, (a, c) => Boolean(c && this.contexts.get(c.address ?? a.space) === c));
     this.contexts = new Map();
-    this.selected = new Map();
-    this.foldOverrides = new Set();
+    this.activeSpace = null;
     this.visible = false;
     if (!checking()) cx.timer.every(500, cx => this.refresh(cx));
   }
 
-  syncActiveSpace(appSpaces) {
-    const active = appSpaces.find(s => s.active)?.id;
-    if (active === this.activeSpace) return false;
-    this.activeSpace = active;
-    this.foldOverrides.clear();
-    return true;
-  }
-
   refresh(cx) {
     const appSpaces = spaces();
-    if (this.syncActiveSpace(appSpaces)) cx.notify();
+    const active = appSpaces.find(s => s.active)?.id;
+    if (active !== this.activeSpace) { this.activeSpace = active; cx.notify(); }
     this.verifyFocus(cx);
     reconcileInline();
+    if (this.pendingPanel) {
+      cx.spawn(this.pendingPanel);
+      this.pendingPanel = null;
+    }
     const showing = visible();
     if (showing !== this.visible) {
       this.visible = showing;
@@ -109,12 +111,52 @@ export class Huddle extends CrewNavigation {
     }
   }
 
-  choose(a, c, row, cx) {
-    this.selected.set(a.address, key(row));
-    return super.choose(a, c, row, cx);
+  tally(a, c, cx) {
+    // CrewNavigation queues pane.focus. Wait for verification, then check Herdr's published focus next frame.
+    const spawn = verify => {
+      const epoch = shared("captain.navigation")?.epoch, binding = c.binding, report = shared(SELECTED);
+      cx.spawn(async cx => {
+        await verify(cx);
+        if (c.focusError || shared("captain.navigation")?.epoch !== epoch
+            || JSON.stringify(shared(SELECTED)) !== JSON.stringify(report)) return;
+        // Otherwise reconciling the previous space's report would cancel this navigation.
+        if (report && report.space !== a.space) hideReport();
+        this.pendingPanel = () => this.showPanel(a, c, binding, epoch);
+      });
+    };
+    this.focus(a, c, null, {spawn});
   }
 
-  card(t, a, all, title, elapsed) {
+  async showPanel(a, c, binding, epoch) {
+    const [space, latest] = await Promise.all([bindingFor(a.space), bindingFor(a.space, c.address)])
+      .catch(() => []);
+    const focus = focused();
+    if (shared("captain.navigation")?.epoch !== epoch || !this.available(a, c)
+        || focus?.space !== a.space || focus.terminal !== a.address || !bound(space, binding)
+        || bindingKey(latest) !== bindingKey(binding) || bindingKey(c.binding) !== bindingKey(binding)) return;
+    crewOverview();
+    run("layout.select", {stack: "panel-body", child: "captain"});
+    run("layout.show", {id: "panel"});
+  }
+
+  sessions(list, all) {
+    const sessions = new Map();
+    for (const a of list) {
+      const session = this.session(a, all);
+      if (session) sessions.set(a.address, session);
+    }
+    const focus = focused(), inline = shared(INLINE);
+    // An inline agent can be open over a different session's focused pane.
+    const terminal = inline && inlineCurrent(inline) ? inline.captain : focus?.terminal;
+    if (terminal) {
+      const matches = [...sessions.values()].filter(s => s.a.space === focus.space
+        && (s.address === terminal || s.rows.some(row => row.terminal_id === terminal)));
+      if (matches.length === 1) matches[0].current = true;
+    }
+    return sessions;
+  }
+
+  session(a, all) {
     const terminal = all.find(k => k.address === a.address);
     const labels = terminal?.labels ?? a.labels;
     const session = labels?.["captain.session"];
@@ -124,72 +166,83 @@ export class Huddle extends CrewNavigation {
       && space.binding?.session === session && space.binding?.project === labels?.["captain.project"];
     const c = !session ? space : sameCaptain && labeled?.snapshot?.captain_terminal_id !== a.address ? space : labeled;
     const snapshot = c?.snapshot;
-    const captain = !a.address.includes("/") && (session || snapshot?.captain_terminal_id === a.address
+    const captain = !a.address.includes("/") && !labels?.["captain.crew"] && (session || snapshot?.captain_terminal_id === a.address
       || all.some(k => k.labels?.["captain.parent"] === a.address));
     if (!captain) return null;
     const matched = snapshot?.captain_terminal_id === a.address && (!c.binding?.address
       || (terminal?.pid === c.binding.generation?.[0] && terminal?.created_ms === c.binding.generation?.[1]))
       && (!session || (c.binding?.session === session && c.binding?.project === labels?.["captain.project"]));
     const data = matched ? snapshot : null;
-    const appSpaces = spaces();
-    this.syncActiveSpace(appSpaces);
-    const open = (a.space === this.activeSpace) !== this.foldOverrides.has(a.address);
+    const rows = members(data, a, all);
+    const needs = rows.filter(row => failed(row) || ["asked", "grant"].includes(row.state));
+    const working = rows.filter(row => ["working", "running"].includes(row.state)).length;
+    const done = rows.filter(row => row.state === "done").length;
+    const status = a.status === "blocked" || needs.length ? "blocked" : a.status === "working" || working ? "working" : a.status === "done" ? "done" : "idle";
+    const metadata = [data?.captain_model || labels?.["captain.model"], data?.branch].filter(Boolean).join(" · ");
+    return {address: a.address, a, c, data, metadata, status, rows, needs, working, done};
+  }
+
+  card(t, session, title, elapsed) {
+    const {a, c, data, metadata, status, needs, working, done} = session;
+    const [label, color] = states[status], appSpaces = spaces();
     const provider = a.program?.name ?? "Captain";
-    const card = v_flex().id(`captain-huddle-${a.address}`).my(3).rounded(10).border(1).border_color("#393b44").bg("#222329").overflow_hidden().flex_none()
+    const border = session.current ? "#858b9c" : null;
+    const card = v_flex().id(`captain-huddle-${a.address}`).my(3).rounded(10).border(1).border_color(border ?? "#393b44").bg("#222329").overflow_hidden().flex_none()
+      .when(Boolean(metadata), el => el.tooltip(metadata))
+      .hover(el => el.border_color(border ?? "#4a4d59").bg("#27282f"))
       .cursor_pointer().on_click((_e, cx) => this.focus(a, c, null, cx));
     const header = v_flex().px(12).py(5).gap(3)
-      .child(h_flex().gap(8).items_center()
+      .child(h_flex().h(18).gap(8).items_center()
         .child(h_flex().w(25).flex_none().items_center().justify_center()
           .child(spaceMark(t, appSpaces.find(s => s.id === a.space) ?? {name: a.space_name})))
         .child(text(a.space_name).flex_1())
-        .child(text([a.status === "working" ? "Working" : a.status === "blocked" ? "Needs you" : "Idle", age(elapsed / 1000)].filter(Boolean).join(" · "), 11, a.status === "working" ? "#9bbcff" : "#b8bac5")))
-      .child(h_flex().gap(8).items_center()
+        .child(text([label, age(elapsed / 1000)].filter(Boolean).join(" · "), 11, color).flex_none()))
+      .child(h_flex().h(25).gap(8).items_center()
         .child(icon(a.program, 25).flex_none())
         .child(text(data?.title || title?.detail || title?.label || provider, 14, "#eeeff2").font_semibold().flex_1()
           .id(`captain-title-${a.address}`).cursor_pointer().on_click((_e, cx) => {
             cx.stop_propagation(); this.focus(a, c, null, cx);
-          }))
-        .child(h_flex().id(`captain-fold-${a.address}`).h(25).flex_none().items_center().justify_end().cursor_pointer()
-          .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).text_color("#b8bac5"))
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            if (!this.foldOverrides.delete(a.address)) this.foldOverrides.add(a.address);
-            cx.notify();
           })));
-    if (!open) return card.child(header);
-    const metadata = [data?.captain_model || labels?.["captain.model"], data?.branch].filter(Boolean).join(" · ");
-    if (metadata) header.child(text(metadata).ml(33));
-    card.child(header);
-    if (c?.stale && matched) card.child(text("Stale · Captain data unavailable").px(12).py(6));
-    const rows = members(data, a, all), needs = rows.filter(attention).length;
-    const selected = rows.find(row => key(row) === this.selected.get(a.address)) ?? rows.find(attention) ?? rows[0];
-    card.child(h_flex().border_t(1).border_color("#393b44").px(10).pt(10).pb(6).gap(8)
-      .child(text(`${rows.length} crew`, 10).flex_1())
-      .when(Number.isFinite(data?.cost_usd), el => el.child(text(`${data.cost_unknown ? "≥" : ""}$${data.cost_usd.toFixed(2)}`, 10)))
-      .child(text(`${needs} needs you`, 10, needs ? "#ffcf91" : "#b8bac5")));
-    for (let start = 0; start < rows.length; start += 4) {
-      card.child(h_flex().px(6).pt(4).pb(12).gap(2).children(rows.slice(start, start + 4).map(row => {
-        const chosen = selected && key(row) === key(selected), color = tone(row);
-        const background = row.execution === "background", needsYou = attention(row);
-        const available = this.available(a, c, row) && (!background || a.space === this.activeSpace);
-        const avatar = v_flex().id(`huddle-crew-${a.address}-${key(row)}`).flex_1().min_w(0).py(5).items_center().rounded(9)
-          .border(1).border_color(chosen ? needsYou ? "#65503a" : "#393b44" : "#222329")
-          .when(chosen, el => el.bg(needsYou ? "#363029" : "#2a2c34"))
-          .when(available, el => el.cursor_pointer())
-          .tooltip([row.name, background ? available ? "Background (open report)" : "Background (select its space to open report)" : row.program?.name, row.model, row.text].filter(Boolean).join(" · "))
+    const row = needs[0];
+    if (row || working || done) {
+      const news = h_flex().h(17).ml(33).gap(8).items_center().font_medium().hover(el => el.bg("#ffffff08"));
+      if (row) {
+        const background = row.execution === "background";
+        const available = this.available(a, c, row) && (!background || appSpaces.some(s => s.active && s.id === a.space));
+        const source = background ? available ? "Background (open report)" : "Background (select its space to open report)" : row.program?.name;
+        const tooltip = [[row.name, source, row.model, row.text].filter(Boolean).join(" · ")];
+        const extra = needs.length - 1;
+        if (extra) {
+          const limit = 5;
+          tooltip.push("Also needs you:");
+          for (const other of needs.slice(1, limit + 1)) tooltip.push(`${other.name} · ${reasons[other.state]}`);
+          if (extra > limit) tooltip.push(`and ${extra - limit} more`);
+        }
+        news.id(`huddle-crew-${a.address}-${key(row)}`)
+          .when(available, el => el.cursor_pointer().role("button")
+            .accessibility_label(`Open ${row.name}’s ${background ? "report" : "terminal"}`))
+          .tooltip(tooltip.join("\n"))
           .on_click((_e, cx) => {
             cx.stop_propagation();
             if (available) this.activate(a, c, row, cx);
-          });
-        const portrait = h_flex().relative().size(46).rounded_full().border(2).border_color(color).bg("#1c1d21").items_center().justify_center()
-          .child(background ? text("▤", 24, color) : icon(row.program, 28));
-        if (needsYou || background) portrait.child(h_flex().absolute().top(-5).right(-5).size(22).rounded_full()
-          .border(2).border_color("#1c1d21").bg(needsYou ? "#ffcf91" : "#cdb7ff").items_center().justify_center()
-          .child(div().text_size(13).text_color("#17121f").font_bold().child(background ? "B" : "!")));
-        return avatar.child(portrait).child(text(row.name, 11, "#eeeff2").mt(7))
-          .child(text([status(row), age(row.age_s)].filter(Boolean).join(" · "), 9, color).mt(4));
-      })));
+          })
+          .child(text(`! ${row.name} ${reasons[row.state].toLowerCase()}`, 11, "#ffcf91"))
+          .when(extra > 0, el => el.child(text(`+${extra}`, 11, "#ffcf91").flex_none()));
+      } else {
+        const space = this.contexts.get(a.space);
+        const action = !space?.stale && bound(space?.binding, c?.binding) ? "Show Captain"
+          : "Focus only: this session is not bound to the space’s Captain panel";
+        news.id(`captain-tally-${a.address}`).cursor_pointer().role("button").accessibility_label(action)
+          .tooltip(action)
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.tally(a, c, cx);
+          }).child(text(`${working} working · ${done} done`));
+      }
+      header.child(news);
     }
+    card.child(header);
+    if (c?.stale && data) card.child(text("Stale · Captain data unavailable").px(12).py(6));
     if (c?.focusError) card.child(div().min_w(0).whitespace_normal().text_size(10).text_color("#ffcf91").px(10).pb(8).child(c.focusError));
     return card;
   }

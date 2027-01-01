@@ -8,8 +8,108 @@ All notable changes to Captain Barbossa. The format follows
 
 ### Fixed
 
-- A Claude crew's `Try "..."` example prompt is no longer read as a user draft on plain-text
-  Herdr screens, so crews start without a manual go.
+- In the Herdr app, Claude crews can start with a dim example prompt, even in a narrow
+  pane. Typing the same text still holds delivery until you clear or submit the draft.
+
+## [0.66.0] - 2026-12-27
+
+### Added
+
+- `captain checkpoint` saves a private working-state note. `captain --resume` and
+  `captain --session ID` load it into the new chat, and `captain recover` shows it
+  with its age. New sessions start without one.
+- Claude and pi captains save a short note on Claude `/clear`, pi `/new`, exit and
+  compaction. A background call to the provider's cheap model then rewrites it from
+  up to 12,000 characters of recent chat, without adding a captain turn.
+- After Claude `/clear`, compaction or `/resume`, and pi `/new` or compaction, the
+  captain gets the note and session state again. After `/clear` or `/new` it also
+  gets the previous chat's transcript path.
+
+### Fixed
+
+- `captain wait` no longer reports live Herdr app crew as gone; an unreported Core provider stays unknown.
+- `captain quiet` and background crew show pi output tokens, not total tokens, in the cost note.
+- A malformed headless result, or a Codex failure after completion, is reported as a failed turn.
+
+## [0.65.0] - 2026-12-27
+
+### Changed
+
+- The Herdr desktop **Agents** sidebar now shows compact session cards instead
+  of crew tiles. Crew activity affects priority, and a finished captain shows
+  **Done**. Click an amber alert to open
+  that crew or the working and done counts to jump to the session's Captain
+  panel. A lighter border marks the current session, even with crew open
+  inline. Hover over a card for the model and branch or over a **+N** alert
+  to see who else needs you and why.
+
+## [0.64.7] - 2026-12-26
+
+### Changed
+
+- User docs now recommend the Herdr desktop app first and describe Herdr TUI as the
+  alternative. They mark TUI-only commands, correct the Codex aliases, app crew
+  placement and linked-worktree reads, and describe 0.64.6 crew cleanup.
+
+## [0.64.6] - 2026-12-25
+
+### Fixed
+
+- Detached native-history retries now run at every session age, including stopped
+  writers left in the current roster, without delaying captain startup. Lost exit
+  reports recover only with positive process-absence or previous-boot evidence plus
+  a successful no-carrier sweep. Unchanged failed cleanup retries are limited to once
+  a day after the first attempt; explicit dismissal still retries immediately.
+  Cleanup bookkeeping no longer restarts the seven-day retention clock.
+  macOS zombie-only group permission errors now poll until absence or the shutdown
+  deadline, never treating EPERM as death or signalling after guard reaping.
+- Claude cleanup removes recorded UUID sidecars and newly recorded `/clear`
+  sessions; missing hooks recover only already-owned Claude/pi UUIDs. Shared Claude
+  prompt-history lines remain explicitly reported residue, not a pruning blocker.
+  Missing transcript directories are idempotent; replaced roots remain protected.
+- Grok native deletion settles its recorded local session after verified shutdown,
+  including nonzero exits, instead of remaining permanently partial after success.
+
+### Removed
+
+- The pi captain no longer lists background crew above the editor; the side panel
+  and `captain status` show them.
+
+## [0.64.5] - 2026-12-25
+
+### Fixed
+
+- Publishes the 0.64.4 startup fix. 0.64.4 was tagged but never reached PyPI because
+  its release tests failed.
+
+## [0.64.4] - 2026-12-25
+
+### Fixed
+
+- Captain startup now runs old-session pruning and native-history retries in a
+  detached one-shot worker rather than waiting for cleanup. Concurrent passes
+  coalesce, resumes mark sessions active before pruning, and repeated dismissal
+  reports in-progress cleanup instead of waiting. A bounded project-state log
+  records cleanup results and errors.
+
+## [0.64.3] - 2026-12-25
+
+### Fixed
+
+- Codex crew history cleanup recovers verified identities when hooks were missed,
+  includes guardian reviews only with recorded crew-parent proof, and accepts a
+  lost owner's absent managed group plus absent incarnation carriers as native
+  shutdown evidence.
+  Repeating dismissal and age-eligible pruning retry retained incarnations,
+  including older successful cleanups that did not cover guardians. Captain
+  history stays protected; unproved or ambiguous root identity remains pending.
+  Incomplete scans and event/protocol evidence failures do not prevent deletion of
+  an already observed, unambiguous root. Guardian coverage is separate from root
+  completion and never blocks pruning or downgrades completed manifests. Malformed
+  events and unusable rollouts are skipped; missing recorded guardians count as
+  gone after a complete scan. Scans and deletes no longer hold the shared hook
+  history lock, concurrent cleanups serialize per incarnation, and guardian
+  deletes have a 30-second total budget. Coverage retries do not repeat deletion.
 
 ## [0.64.2] - 2026-12-16
 

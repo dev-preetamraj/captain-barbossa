@@ -4,9 +4,9 @@ How code in `src/captain_barbossa/` and `tests/` is written. Each rule has a sta
 for review citations ("CODING_STANDARDS.md S-2"). Setup, commits, branching and release
 are in [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md); the module
 ownership rule, the package-layer rule, comment rules and test-file naming are in
-AGENTS.md and are not repeated here. Ruff (`E4 E7 E9 F I`, line length 100) and
-`ruff format` already enforce import order, unused names and formatting: do not cite
-those here.
+AGENTS.md and are not repeated here. Ruff (`E4 E7 E9 F I` plus the ANN missing-hint
+rules, line length 100) and `ruff format` already enforce import order, unused names,
+formatting and, outside the exempt files in T-1, missing hints: do not cite those here.
 
 ## Design (SOLID, as it applies to a layered function-first package)
 
@@ -14,7 +14,7 @@ those here.
   makes a module change for a second, unrelated reason (Divergent Change) violates it.
   Example: `usage` owns token/cost reading, `dashboard` only renders it.
 - **S-2 Open/closed through data tables, not subclasses.** Extend behaviour by adding a
-  row to the existing table: `models.MODELS`/`PROVIDERS`/`HOOKLESS`/`HOOK_DELIVERED`,
+  row to the existing table: `models.MODELS`/`PROVIDERS`, `capabilities.REGISTRY`,
   `do.RUNNABLE`, `memory.REPO_RELATIONS`, `events.DELIVERY_HOOKS`. A new provider check
   written as a fresh `if provider == ...` cascade where a table already exists is a
   violation (Repeated Switches).
@@ -169,9 +169,12 @@ those here.
 
 ## Typing
 
-- **T-1 No annotations on functions.** The package is unannotated and has no type
-  checker; do not add partial hints in a diff. Dataclass fields are annotated because
-  `@dataclass` requires it, using `X | None` (py311).
+- **T-1 Annotate every function you add or change.** Type all parameters and the return
+  value, `-> None` included, using `X | None` (py311). Prefer a dataclass, `TypedDict` or
+  `Literal` over `Any`, bare dicts and casts. Older code is still partly unannotated: type
+  what you touch, not the rest of the file. Ruff rejects missing hints in `src`, except in
+  the files `pyproject.toml` still exempts: remove a file there once it is fully typed and
+  never add one. No type checker runs, so keep hints accurate.
 
 ## Tests
 

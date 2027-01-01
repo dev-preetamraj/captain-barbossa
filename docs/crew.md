@@ -8,13 +8,25 @@ A crew works one assignment in the captain's checkout or an isolated worktree. T
 
 ## Recruiting crew
 
-In the Herdr desktop app, foreground crew use unfocused tabs in the captain's
-local space. With automatic split direction and target, the app treats
+In the Herdr desktop app, where a foreground crew appears depends on the
+[desktop side panel](captain.md#desktop-side-panel). With the panel on, each crew
+is a pane-less terminal that opens inline in the panel. With it off, each crew
+opens in an unfocused tab in the captain's local space, and with automatic split
+direction and target the app treats
 [`--placement pane`](placement.md#herdr-desktop-app) as a tab request. The app
 rejects concrete split requests and ignores TUI layouts. `captain focus NAME`
-selects the crew tab.
+selects the crew tab, or opens a pane-less crew inline in the panel.
 These are native terminal crew, not the read-only `--background` mode. Mail,
 permissions, completion and managed dismissal still use Captain's protocols.
+
+In the **Agents** sidebar's priority view, each session has one card.
+**Needs you** means the captain is blocked, or a crew failed, was lost, or has
+a pending question or grant request, even while the captain is working.
+Otherwise a working captain or crew puts the session in **Working**. A
+finished captain with no crew needing you or working shows **Done**, which
+Herdr lists apart from **Idle**.
+Click the amber **!** line to open the named crew. A **+2**, for example,
+means two more crew need attention. The **Captain** tab lists the full crew.
 
 Ask the captain to spin up a crew in plain language; its startup instructions
 carry a recruiting ruleset. When you state no preference it recruits with no
@@ -27,7 +39,8 @@ questions. The command resolves omitted flags, using:
 
 In Herdr TUI, explicit flags win and split flags imply pane placement. The command
 prints the source of agent, model and placement. The TUI placement default reports
-`defaults.toml`; the app reports `Herdr app tabs`.
+`defaults.toml`; the app reports `Herdr app panel` with the panel on and
+`Herdr app tabs` otherwise.
 Only an empty crew agent with no captain metadata needs a picker or explicit
 `--agent` in a non-TTY.
 
@@ -117,17 +130,84 @@ uses a managed app-server and native remote TUI; pi uses its native TUI with a
 private extension bridge. These owners handle mail, approvals, interruption,
 and model changes without relying on terminal scraping for protocol delivery.
 `transport = "pane"` selects pane-driven delivery. Claude and Grok retain pane
-transport; background runs are separate from this choice.
+transport; background runs are separate from this choice. In the Herdr desktop
+app only pi uses protocol transport, and Codex crew use pane transport.
 
 ## Native-history cleanup
 
 Before targeted native-history deletion, cleanup verifies authoritative writer shutdown and freezes
 usage. The ownership manifest is crew-only and incarnation-scoped: only locally recorded
 session IDs/transcripts are candidates, never the captain's or unrelated histories.
-Missing manifests or hooks, unobserved/resumed/ambiguous identity, unknown writers,
-missing provider executables, unsupported providers, partial deletion, and shared
-history/sidecars remain `pending`, `partial`, or `unsupported`. They are reported with
-no broad deletion; retained non-complete history journals block pruning.
+Missing manifests, unproved/resumed/ambiguous identity, unknown writers, missing
+provider executables and failed deletion remain `pending` or `partial`. Missing
+ownership manifests remain `unsupported`. No broad deletion is attempted; retained
+non-complete history journals block pruning.
+
+Claude cleanup removes recorded UUID transcripts, their subagent/tool-result directories,
+UUID directories under `file-history`, `session-env` and `tasks`, and matching debug/todo
+files. A recorded `/clear` start owns its new UUID; resuming someone else's session does
+not. Missed hooks can recover transcript paths for UUIDs Captain already recorded.
+Shared `history.jsonl` prompt recall is **retained**, not rewritten or blanked: the
+native CLI exposes no verified session-scoped locking contract that protects against
+concurrent rewrites. After the session files are removed the manifest is `complete`,
+with this residue explicitly listed; those shared lines do not block pruning.
+
+pi removes recorded UUID transcripts from its private session directory; unknown files
+stay pending rather than being swept up. Grok uses `sessions delete UUID` in the saved
+launch context, and Codex uses `delete UUID --force`. Successful native deletion settles
+the recorded local IDs, not arbitrary unrecorded or cloud sessions. Grok deletion runs
+once shutdown is verified, even when the native CLI exited nonzero. Background Codex
+`--ephemeral` and pi `--no-session` are verified against the actual launch arguments
+before recording `native-no-history`.
+
+Codex cleanup can recover missed hooks from a saved fresh `thread/start` reply, or
+from a rollout's initial crew developer instructions matched to its launch and an
+incarnation-bound notification. New pane launches also carry a unique incarnation
+marker in those instructions, so missing hooks alone need not strand history.
+Notification IDs alone are never deletion targets: they can identify auxiliary
+threads rather than the crew's conversation. Resumes, forks and conflicting matches
+remain unowned.
+
+Guardian reviews are deleted only when their native metadata explicitly identifies
+an owned crew thread as their parent. That parent proof is saved before deletion;
+verified children are deleted before their parent, with each success journaled for
+retries. Both active and archived rollouts are inspected with bounded, no-follow
+reads; compressed `.jsonl.zst` evidence requires the local `zstd` executable.
+Unreadable or malformed rollouts are skipped and cannot supply deletion evidence;
+valid unrelated entries do not become candidates.
+
+Missing `zstd`, incomplete scans, timeouts or unavailable event/protocol evidence
+only limit recovery and coverage, not deletion of an already observed, unambiguous
+crew root. Malformed crew event lines are skipped; oversized journals skip recovery.
+Once the root is deleted, its manifest is `complete`; separate `guardian_coverage`
+records `done` or `incomplete` with a reason and never blocks pruning. A retry can
+finish coverage without deleting the root twice. Failed rechecks never downgrade a
+completed manifest. Recovery of an unobserved root still requires complete evidence.
+A recorded guardian absent from a complete inventory counts as gone.
+
+Scans and native deletes release the shared hook history lock. Cleanups of the same
+incarnation serialize separately, revalidate evidence and journal proof before each
+delete. Guardian deletes have a total 30-second budget per call; remaining coverage
+is retried later. A lost owner can authorize native cleanup only when its recorded
+managed process group is absent and no process carries the incarnation. A failed
+process check or missing group evidence is not enough. A free owner lock plus both
+owner and launch-state files predating the current machine boot can also prove death,
+provided a fresh process sweep finds no incarnation carrier. Boot timestamps alone are
+insufficient because clock adjustments can move them. Missing native exit reports can recover using these same checks. None of this authorizes
+worktree removal or overrides a replaced root.
+
+Repeat `captain dismiss NAME` for an already dismissed crew to retry its retained
+incarnations without closing terminals again. Each launch's detached pruning worker
+retries history immediately, including recent/current sessions, before applying the
+seven-day age threshold to session-directory removal. After the first attempt, unchanged
+failures (including incomplete guardian coverage) are retried at most once a day;
+changed manifests or lifetime evidence and explicit dismissal bypass that delay.
+Cleanup bookkeeping does not restart the retention clock. Stale roster entries are eligible
+only after positive writer-death proof; live or unproven writers and pending launches
+are untouched. Cleanup never delays captain startup. Older successful Codex cleanup
+journals are checked for guardian coverage and retried while it is incomplete.
+Captain sessions and their
+guardians are never candidates.
 
 ## Background crew
 
@@ -181,8 +261,11 @@ Lifecycle:
 4. A complete result document becomes `done` with the report (at most 4000
    characters in the delivery; the whole report is kept beside the run record).
    Anything else closes the assignment with an `error` delivery:
-   `[background-failed]`, `[background-timeout]`, `[background-output-limit]` or
-   `[background-cancelled]`. `status` shows those as `state:failed`, never done.
+   `[background-failed]`, `[background-timeout]`, `[background-output-limit]`,
+   `[background-cancelled]`, `[background-lifetime]` (an unmanaged legacy launch is
+   retained), `[background-output]` (the output readers failed or stayed active) or
+   `[background-shutdown]` (shutdown could not be verified). `status` shows those as
+   `state:failed`, never done.
 5. A free lock with no recorded outcome means the owner was lost. The guard holds a
    pipe only the owner writes to, so the owner's death, however and whenever it
    happens (before the CLI starts, after it exits, or between TERM and KILL), closes
@@ -226,7 +309,9 @@ New recruits receive separate crew-incarnation, assignment, and message IDs.
 `crew --owns PATH --allow ACTION` records ownership and grants; repeat either
 flag as needed. `read` and `search` are always granted. Other actions are `edit`,
 `test`, `build`, `format`, `commit`, `version`, and `delete`. Overlapping active
-ownership in the same checkout is refused. `check edit` also permits claiming
+ownership in the same checkout is refused. `--allow edit` needs at least one owned
+path, from `--owns` or inherited through `--handoff`; without one the command fails
+with `[missing-owned-paths]`. With an owned path, `check edit` also permits claiming
 unowned, unprotected checkout paths through the native edit tool; other mutation
 actions require owned paths.
 An owned path may be absolute, outside the checkout: it is recorded resolved, runs
@@ -454,6 +539,8 @@ name reports the available choices.
 - **Other foreground crew:** `focus` switches to the crew's tab if needed and
   focuses its registered agent when available. For a protocol crew it selects
   the tab and prints the viewer pane ID.
+- **Pane-less app crew:** `focus` selects the app space and asks the
+  [desktop side panel](captain.md#desktop-side-panel) to open the crew inline.
 - **Background crew:** `focus` is unavailable. Select the crew in the
   [panel's Background list](captain.md#open-a-crew-terminal-or-report) to read its report.
 
@@ -588,7 +675,7 @@ native sandbox enabled; these commands are not broad native allow rules.
 | `[crew] model` | `cheap` |
 | `[crew] placement` | `auto` |
 | `[crew] isolation_enabled` | `false` |
-| `[crew] transport` | `protocol` for supported foreground providers |
+| `[crew] transport` | `protocol` for supported foreground providers (pi only in the Herdr desktop app) |
 | `[crew] background_timeout` | `1800` seconds |
 
 ## See also

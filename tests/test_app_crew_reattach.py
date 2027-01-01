@@ -119,7 +119,7 @@ class AppCrewReattachTests(SessionCase):
         with (
             patch.object(launch.sys.stdin, "isatty", return_value=True),
             patch.object(launch, "check_for_update"),
-            patch.object(launch, "prune_sessions"),
+            patch.object(launch, "start_prune"),
             patch.object(launch, "close_panes_on_exit"),
             patch.object(launch, "executable", return_value="/bin/pi"),
             patch.object(launch, "prepare_launch", return_value=([], {})),

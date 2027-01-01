@@ -163,14 +163,22 @@ class DashboardWiringTests(LaunchHarness):
         self.assertIn("no dashboard pane", stderr)
         self.assertEqual(len(self.execs), 1)
 
-    def test_captain_hooks_append_to_its_own_event_file(self):
+    def test_captain_hooks_append_to_its_own_event_file(self) -> None:
         self.launch(["--agent", "claude"])
         _, argv, _ = self.execs[0]
         settings = json.loads(argv[argv.index("--settings") + 1])
         events = self.session_dir() / "events" / "captain.jsonl"
         self.assertEqual(
             set(settings["hooks"]),
-            {"SessionStart", "UserPromptSubmit", "Stop", "Notification", "PermissionRequest"},
+            {
+                "SessionStart",
+                "SessionEnd",
+                "PreCompact",
+                "UserPromptSubmit",
+                "Stop",
+                "Notification",
+                "PermissionRequest",
+            },
         )
         self.assertIn(str(events), json.dumps(settings["hooks"]))
         # append_event creates the file itself, but never its parent directory.
@@ -205,7 +213,7 @@ class AppDashboardWiringTests(LaunchHarness):
         super().setUp()
         self.enterContext(patch.object(HerdrApp, "rename_tab"))
         self.enterContext(patch.object(HerdrApp, "label_captain"))
-        self.enterContext(patch.object(launch, "prune_sessions"))
+        self.enterContext(patch.object(launch, "start_prune"))
         self.enterContext(patch.object(launch, "close_panes_on_exit"))
         self.app = HerdrApp(app_socket="/saved/herdr-app.sock")
         self.parent = TerminalIdentity("herdr-app", "/saved/core.sock", "ct", "space", "tab", "cp")

@@ -35,11 +35,16 @@ const calls = [], messages = [], notices = [];
 const history = [];
 let recordMessages = true;
 let tool, shutdown, start, toolResult;
+const checkpointHandlers = new Map();
 const pi = {
   on(event, handler) {
     if (event === "session_start") start = handler;
     else if (event === "tool_result") toolResult = handler;
-    else { assert.equal(event, "session_shutdown"); shutdown = handler; }
+    else if (event === "session_shutdown") shutdown = handler;
+    else {
+      assert.ok(["session_before_compact", "session_compact", "before_agent_start", "context"].includes(event));
+      checkpointHandlers.set(event, handler);
+    }
   },
   registerTool(value) { tool = value; },
   exec(command, args, options) {
@@ -66,20 +71,11 @@ const ack = async () => { calls.at(-1).resolve(result("", "timeout", null)); awa
 """
 
 
-# Background crew in each state, and a fake pi widget host that disposes replaced content.
+# Background crew in each state.
 JOBS = r"""
 const { writeFileSync } = await import("node:fs");
-const widgets = [];
-let component, renders = 0;
-const host = { requestRender() { renders++; } };
-const theme = { fg: (color, text) => `<${color}>${text}</>`, bold: text => `*${text}*` };
-const strip = line => line.replace(/<[a-z]+>|<\/>|\*/g, "");
-const ctx = { hasUI: true, ui: { notify: (...args) => notices.push(args),
-  setWidget(key, content) {
-    widgets.push([key, content]);
-    component?.dispose?.();
-    component = typeof content === "function" ? content(host, theme) : undefined;
-  } }, sessionManager: { getBranch: () => history } };
+const ctx = { hasUI: true, ui: { notify: (...args) => notices.push(args) },
+  sessionManager: { getBranch: () => history } };
 const crew = name => ({ name, incarnation_id: "i1", execution: "background", status: "started" });
 const job = (state, extra = {}) => ({ incarnation_id: "i1", state, pending: null, ack_seq: 0,
   notices: [], original_task: "Find the\nslow path " + "x".repeat(80), ...extra });
@@ -123,6 +119,132 @@ for (const sessionFile of ["/tmp/first.jsonl", "/tmp/resumed.jsonl", undefined])
   assert.equal(statSync(identity).mode & 0o777, 0o600);
   shutdown();
 }
+""")
+
+    def test_before_compact_saves_without_cancelling_or_injecting_a_turn(self) -> None:
+        self.run_js(r"""
+const ctx = { sessionManager: { getSessionId: () => "native",
+  getSessionFile: () => "/tmp/native.jsonl", getLeafId: () => "before" } };
+const save = checkpointHandlers.get("session_before_compact");
+assert.equal(typeof save, "function");
+for (const reason of ["manual", "threshold", "overflow"]) {
+  const saving = save({ type: "session_before_compact", reason }, ctx);
+  const call = calls.at(-1);
+  assert.deepEqual(JSON.parse(call.args.at(-1)), { type: "session_before_compact", reason,
+    session_id: "native", transcript_path: "/tmp/native.jsonl", leaf_id: "before" });
+  assert.equal(call.options.timeout, 2000);
+  // Even an unexpected reply must not become compaction instructions or a cancellation.
+  call.resolve({ code: 0, stdout: '{"cancel":true,"reason":"Save now"}' });
+  assert.equal(await saving, undefined);
+}
+const failed = save({ type: "session_before_compact", reason: "manual" }, ctx);
+calls.at(-1).reject(new Error("hook unavailable"));
+assert.equal(await failed, undefined);
+assert.equal(messages.length, 0);
+assert.equal(notices.length, 0);
+""")
+
+    def test_checkpoint_compaction_reaches_next_context_without_starting_a_turn(self) -> None:
+        self.run_js(r"""
+const ctx = { hasUI: false, sessionManager: {
+  getSessionId: () => "native", getSessionFile: () => "/tmp/native.jsonl",
+  getLeafId: () => "leaf", getBranch: () => history,
+  buildSessionProjection: () => ({ messages: history.map(entry => ({ ...entry, role: "custom" })) }),
+} };
+recordMessages = false;
+const compact = checkpointHandlers.get("session_compact");
+assert.equal(typeof compact, "function");
+const delivery = compact({ type: "session_compact", reason: "threshold", secret: "never forward" }, ctx);
+assert.equal(calls.length, 1);
+const event = JSON.parse(calls[0].args.at(-1));
+assert.deepEqual(event, { type: "session_compact", reason: "threshold", session_id: "native",
+  transcript_path: "/tmp/native.jsonl", leaf_id: "leaf" });
+assert.equal(calls[0].options.timeout, 2000);
+calls[0].resolve({ code: 0, stdout: JSON.stringify({ body: "Bounded brief", receipt: "r1" }) });
+await delivery;
+assert.equal(calls.length, 1); // Queued is not accepted.
+assert.equal(messages.length, 1);
+assert.deepEqual(messages[0].options, { triggerTurn: false });
+assert.equal(messages[0].message.customType, "captain-checkpoint");
+const immediate = await checkpointHandlers.get("context")({ messages: [] }, ctx);
+assert.equal(immediate.messages[0].content, "Bounded brief");
+assert.equal(calls.length, 1); // Transient context is not a persisted receipt either.
+const accepted = { role: "custom", ...messages[0].message };
+history.push({ type: "custom_message", ...messages[0].message });
+const context = checkpointHandlers.get("context")({ messages: [accepted] }, ctx);
+assert.equal(calls.length, 2);
+assert.equal(JSON.parse(calls[1].args.at(-1)).receipt, "r1");
+calls[1].resolve({ code: 0, stdout: '{"accepted":true}' });
+await context;
+await checkpointHandlers.get("context")({ messages: [accepted] }, ctx);
+assert.equal(calls.length, 2);
+""")
+
+    def test_pre_prompt_compaction_does_not_offer_a_second_unaccepted_brief(self) -> None:
+        self.run_js(r"""
+const ctx = { sessionManager: {
+  getSessionId: () => "native", getSessionFile: () => "/tmp/native.jsonl",
+  getLeafId: () => "leaf",
+  buildSessionProjection: () => ({ messages: history.map(entry => ({ ...entry, role: "custom" })) }),
+} };
+let busy = false, pending = true;
+const queued = [], events = [];
+pi.sendMessage = (message, options) => {
+  messages.push({ message, options });
+  const entry = { type: "custom_message", ...message };
+  (busy ? queued : history).push(entry);
+};
+pi.exec = async (_command, args) => {
+  const event = JSON.parse(args.at(-1));
+  events.push(event.type);
+  const reply = event.type === "session_compact"
+    ? { body: "Refined brief", receipt: "brief" }
+    : event.type === "before_agent_start" && pending
+      ? { body: "Duplicate late summary", receipt: "late" }
+      : event.type === "checkpoint_ack" ? { accepted: true } : {};
+  if (event.type === "checkpoint_ack") pending = false;
+  return { code: 0, stdout: JSON.stringify(reply) };
+};
+async function runPrompt(compact) {
+  // Pi _startRun marks busy before _prepareRun compacts and emits before_agent_start.
+  busy = true;
+  if (compact) await checkpointHandlers.get("session_compact")(
+    { type: "session_compact", reason: "threshold" }, ctx);
+  const prepared = await checkpointHandlers.get("before_agent_start")(
+    { type: "before_agent_start" }, ctx);
+  // _startRun flushes queued custom messages only after _prepareRun has returned.
+  history.push(...queued.splice(0));
+  const starting = prepared?.message ? [{ role: "custom", ...prepared.message }] : [];
+  const request = [...ctx.sessionManager.buildSessionProjection().messages, ...starting];
+  const result = await checkpointHandlers.get("context")({ messages: request }, ctx);
+  busy = false;
+  return result?.messages ?? request;
+}
+const request = await runPrompt(true);
+assert.deepEqual(request.map(message => message.content), ["Refined brief"]);
+assert.deepEqual(events, ["session_compact", "checkpoint_ack"]);
+assert.equal(messages.length, 1);
+assert.deepEqual(messages[0].options, { triggerTurn: false });
+await runPrompt(false);
+assert.deepEqual(events, ["session_compact", "checkpoint_ack", "before_agent_start"]);
+assert.equal(pending, false);
+""")
+
+    def test_checkpoint_brief_limit_counts_unicode_code_points(self) -> None:
+        self.run_js(r"""
+const ctx = { sessionManager: {
+  getSessionId: () => "native", getSessionFile: () => "/tmp/native.jsonl",
+  buildSessionProjection: () => ({ messages: history.map(entry => ({ ...entry, role: "custom" })) }),
+} };
+for (const length of [9000, 9001]) {
+  const body = "🐙".repeat(length);
+  pi.exec = async (_command, args) => ({ code: 0, stdout: JSON.stringify(
+    JSON.parse(args.at(-1)).type === "checkpoint_ack"
+      ? { accepted: true } : { body, receipt: String(length) }) });
+  await checkpointHandlers.get("session_compact")({ type: "session_compact" }, ctx);
+  assert.equal(messages.length, 1);
+}
+assert.equal(Array.from(messages[0].message.content).length, 9000);
 """)
 
     def test_wait_returns_immediately_deduplicates_and_delivers_to_pi(self):
@@ -609,7 +731,6 @@ toolResult();
 await tick(10000);
 assert.equal(calls.length, 1);
 assert.equal(calls[0].options.signal.aborted, false);
-assert.equal(widgets.length, 1); // Keep the last known fleet, not an empty widget.
 assert.equal(messages.length, 1);
 assert.equal(notices.length, 1);
 assert.equal(messages[0].message.details.identity, "discovery");
@@ -664,152 +785,17 @@ shutdown();
 """
         )
 
-    def test_background_jobs_widget_lists_live_jobs_and_clears(self):
-        # RPC takes plain lines only, so it gets aligned text with fixed marks.
+    def test_a_ui_session_never_sets_a_widget_and_still_watches_background_crew(self):
         self.run_js(
             JOBS
             + r"""
-start({}, { ...ctx, mode: "rpc" });
-const [key, lines] = widgets.at(-1);
-assert.equal(key, "captain-background");
-// Acknowledged-done and pane crew are not jobs; a failure outranks its done state.
-assert.deepEqual(lines.map(line => line.slice(0, 12)), ["\u2693 Background",
-  "\u251c\u2500 working (", "\u2502  \u2514 \u25cf Jack ", "\u251c\u2500 done (1)",
-  "\u2502  \u2514 \u2713 Will ", "\u2514\u2500 lost (1)", "   \u2514 \u2717 Gibbs"]);
-assert.match(lines[2], /Jack  Find the slow path x+\u2026$/);
-assert.equal(lines[2].length, "\u2502  \u2514 \u25cf Jack  ".length + 60);
-// Unchanged state does not re-render; a stopped watch is shown on its job.
+start({}, { ...ctx, mode: "tui", ui: { ...ctx.ui, setWidget() { throw new Error("widget"); } } });
 await tick(5000);
-assert.equal(widgets.length, 1);
-calls[0].resolve({ stdout: "", stderr: "boom", code: 1 });
-await flush();
-assert.equal(widgets.at(-1)[1][1], "\u251c\u2500 working \u00b7 watch stopped (1)");
-assert.match(widgets.at(-1)[1][2], /^\u2502  \u2514 ! Jack  Find/);
-// Once everything is acknowledged the list clears itself.
-save({ jack: job("done", { ack_seq: 1, notices: [{}] }) });
-await tick(5000);
-assert.deepEqual(widgets.at(-1), ["captain-background", undefined]);
-save({ jack: job("working") });
-await tick(5000);
-assert.equal(widgets.at(-1)[1].length, 3);
-const count = widgets.length;
+toolResult();
+assert.equal(calls.length, 4);
+assert.equal(calls[0].args.at(-4), "jack");
+assert.equal(calls[0].options.signal.aborted, false);
 shutdown();
-assert.deepEqual(widgets.at(-1), ["captain-background", undefined]);
-await tick(5000);
-assert.equal(widgets.length, count + 1);
-// Headless modes have no UI: no widget is ever set, but watches still arm.
-extension(pi);
-const before = calls.length;
-start({}, { ...ctx, hasUI: false, mode: "print",
-  ui: { ...ctx.ui, setWidget() { throw new Error("no UI"); } } });
-await tick(5000);
-assert.ok(calls.length > before);
-assert.equal(widgets.length, count + 1);
-shutdown();
-"""
-        )
-
-    def test_terminal_jobs_widget_animates_only_running_jobs_and_stops_its_timer(self):
-        self.run_js(
-            JOBS
-            + r"""
-start({}, { ...ctx, mode: "tui" });
-assert.equal(typeof widgets.at(-1)[1], "function");
-const frame = (width = 80) => component.render(width).map(strip);
-let lines = frame();
-assert.equal(lines[0], " \u2693 Background crew");
-assert.equal(lines[1], " \u251c\u2500 working (1)");
-assert.match(lines[2], /^ \u2502  \u2514 \u280b Jack  Find the slow path x+\u2026$/);
-assert.equal(lines[2].length, 80);
-assert.equal(lines[3], " \u251c\u2500 done (1)");
-assert.match(lines[4], /^ \u2502  \u2514 \u2713 Will  Find/);
-assert.equal(lines[5], " \u2514\u2500 lost (1)");
-assert.match(lines[6], /^ {4}\u2514 \u2717 Gibbs  Find/);
-// Theme tokens carry the state: accent spinner/header, success done, error failure, muted task.
-const raw = component.render(80);
-assert.match(raw[0], /^ <accent>\u2693 <\/>\*<accent>Background crew<\/>\*$/);
-assert.match(raw[1], /^ <muted>\u251c\u2500 <\/><accent>working \(1\)<\/>$/);
-assert.match(raw[2], /^ <muted>\u2502  \u2514 <\/><accent>\u280b <\/>\*Jack\*<muted>  <\/><muted>Find/);
-assert.match(raw[3], /^ <muted>\u251c\u2500 <\/><success>done \(1\)<\/>$/);
-assert.match(raw[4], /<success>\u2713 <\/>/);
-assert.match(raw[5], /<error>lost \(1\)<\/>$/);
-assert.match(raw[6], /<error>\u2717 <\/>/);
-// The spinner advances from memory with no disk reads; terminal marks never move.
-await tick(100);
-assert.ok(renders >= 1);
-lines = frame();
-assert.match(lines[2], /^ \u2502  \u2514 \u2819 Jack/);
-assert.match(lines[4], /^ \u2502  \u2514 \u2713 Will/);
-for (const width of [80, 30, 12, 3, 1]) {
-  for (const line of frame(width)) assert.ok(line.length <= width, `${width}: ${line}`);
-}
-// A stopped watch is not activity: the spinner stops with it.
-calls[0].resolve({ stdout: "", stderr: "boom", code: 1 });
-await flush();
-assert.equal(frame()[1], " \u251c\u2500 working \u00b7 watch stopped (1)");
-assert.match(frame()[2], /^ \u2502  \u2514 ! Jack  Find/);
-let quiet = renders;
-await tick(1000);
-assert.equal(renders, quiet);
-// The component is reused across refreshes; an empty list disposes it.
-save({ jack: job("working") });
-await tick(5000);
-assert.equal(widgets.filter(([, content]) => typeof content === "function").length, 1);
-assert.equal(frame().length, 3);
-save({});
-await tick(5000);
-assert.deepEqual(widgets.at(-1), ["captain-background", undefined]);
-quiet = renders;
-await tick(1000);
-assert.equal(renders, quiet);
-// Shutdown clears the widget and its timer even while a job is running.
-save({ jack: job("working") });
-await tick(5000);
-assert.equal(frame().length, 3);
-shutdown();
-assert.deepEqual(widgets.at(-1), ["captain-background", undefined]);
-quiet = renders;
-await tick(1000);
-assert.equal(renders, quiet);
-"""
-        )
-
-    def test_jobs_widget_caps_rows_and_orders_groups_working_first(self):
-        self.run_js(
-            JOBS
-            + r"""
-const many = {};
-for (let i = 0; i < 6; i++) many["w" + i] = job("done", { notices: [{}] });
-for (let i = 0; i < 5; i++) many["k" + i] = job("working");
-writeFileSync(join(dirname(path), "session.json"), JSON.stringify({ crew: Object.fromEntries(
-  Object.keys(many).map(id => [id, crew(id)])) }));
-writeFileSync(join(dirname(path), "protocol.json"), JSON.stringify({
-  active: Object.fromEntries(Object.keys(many).map(id => [id, id])), assignments: many }));
-start({}, { ...ctx, mode: "tui" });
-const lines = component.render(40).map(strip);
-// 11 jobs, 8 rows: working jobs are never pushed out by finished ones.
-assert.equal(lines[1], " \u251c\u2500 working (5)");
-assert.equal(lines.filter(line => line.includes("\u25cf") || line.includes("\u280b")).length, 5);
-assert.equal(lines.at(-1), " \u2514\u2500 +3 more");
-assert.ok(lines.every(line => line.length <= 40));
-shutdown();
-"""
-        )
-
-    def test_jobs_widget_never_passes_terminal_controls_from_task_text(self):
-        # U+009B is an 8-bit CSI: left in, "a\u009b31mb" would recolor the terminal.
-        self.run_js(
-            JOBS
-            + r"""
-save({ jack: job("working", { original_task: "a\u009b31mb\u0085c\x1b[1md\x07e\u0090f" }) });
-for (const mode of ["tui", "rpc"]) {
-  start({}, { ...ctx, mode });
-  const lines = mode === "tui" ? component.render(80).map(strip) : widgets.at(-1)[1];
-  assert.match(lines[2], /Jack  a 31mb c \[1md e f$/);
-  for (const line of lines) assert.doesNotMatch(line, /[\x00-\x1f\x7f-\x9f]/);
-  shutdown();
-  extension(pi);
-}
 """
         )
 
@@ -1094,22 +1080,30 @@ class PiCaptainLaunchTests(SessionCase):
         self.assertNotIn("Run every\nwait in the background", text)
         self.assertEqual(list(self.project.iterdir()), [])
 
-    def test_pi_delivery_instructions_do_not_change_other_roles(self):
+    def test_pi_delivery_instructions_do_not_change_other_roles(self) -> None:
         legacy = instruction_prompts.agent_instructions(self.directory, "Captain Barbossa")
-        for provider in ("codex", "claude"):
+        for provider in ("codex", "grok"):
             self.assertEqual(
                 instruction_prompts.agent_instructions(
                     self.directory, "Captain Barbossa", provider
                 ),
                 legacy,
             )
+        expected_claude = legacy.replace(
+            "After compaction, recover memory, reports,\nassignments, paths, questions and deliveries:",
+            "Clear, compaction and resume reload current state automatically; for more:",
+        )
+        self.assertEqual(
+            instruction_prompts.agent_instructions(self.directory, "Captain Barbossa", "claude"),
+            expected_claude,
+        )
         default_crew = instruction_prompts.agent_instructions(self.directory, "crew member Jack")
         fetch = "Read your mail at the start of every turn"
-        for provider in models.PROVIDERS:
+        for provider in (*models.PROVIDERS, "unknown", None):
             crew = instruction_prompts.agent_instructions(
                 self.directory, "crew member Jack", provider
             )
-            if provider in models.HOOK_DELIVERED:
+            if provider == "claude":
                 # Its own hook already delivered; dropping that line is the only
                 # permitted difference.
                 self.assertNotIn(fetch, crew)

@@ -9,15 +9,19 @@ Declare tab shapes to control where foreground crew appear. This guide covers au
 
 ## Herdr desktop app
 
-App sessions use an explicit local space and create each foreground crew with
-`tab.new` and `focus:false`. They do not create a named TUI server or apply tab
-shapes. `--placement pane` falls back to a tab when `--direction` and
-`--split-pane` are omitted or `auto`. Recruitment reports `Herdr app tabs` as the
-placement source and rejects a concrete split direction or pane ID.
+App sessions use an explicit local space. They do not create a named TUI server or
+apply tab shapes. Recruitment rejects a concrete split direction or pane ID. Where
+the crew lands depends on the [desktop side panel](captain.md#desktop-side-panel):
+
+- **Panel on.** Each foreground crew is a pane-less Core terminal that opens inline
+  in the panel. Recruitment reports `Herdr app panel` as the placement source.
+- **Panel off.** Each foreground crew is a new tab created with `tab.new` and
+  `focus:false`. `--placement pane` falls back to a tab when `--direction` and
+  `--split-pane` are omitted or `auto`. Recruitment reports `Herdr app tabs`.
 
 Relayout and the TUI panel's embedded viewer are unavailable. Use
-`captain focus NAME` or the [desktop side panel](captain.md#desktop-side-panel)
-to focus a crew's existing tab. If you move the tab, Captain uses its new placement
+`captain focus NAME` or the desktop side panel to focus a crew's existing tab, or to
+open a pane-less crew inline. If you move a tab, Captain uses its new placement
 only after verifying the saved terminal incarnation and matching one local app
 pane to the Core placement labels. Ambiguous or mismatched placement blocks input
 and closure. See [app session limits](captain.md#start-in-the-herdr-desktop-app).
@@ -230,7 +234,7 @@ For `[1, 2, 2]` filled with crew 1 and 3 in column 2 and crew 2 and 4 in column 
 ### Repacking after a dismissal
 
 After any dismissal in a live workspace, the remaining auto-placed foreground crew are repacked into `captain_tab` first, then crew tabs in recruitment order using `crew_tab`.
-Run `captain relayout` to repack manually, including after changing layout settings.
+Run `captain relayout` (Herdr TUI only) to repack manually, including after changing layout settings.
 In a mixed roster, only default-server crew are repacked; crew with a recorded server endpoint stay put.
 With the side panel on, repacking skips the captain's tab and uses crew tabs only.
 Retained or deleted crew-server records do not disable repacking.
@@ -299,7 +303,7 @@ the remaining panes from closing.
 ### Editing the shape mid-session
 
 The new shape applies to the next placement. Crew already placed keep their panes. A
-shape edited to be smaller than what a tab already holds simply reads as full until repacking. Run `captain relayout` to apply the shape to eligible existing crew.
+shape edited to be smaller than what a tab already holds simply reads as full until repacking. Run `captain relayout` (Herdr TUI only) to apply the shape to eligible existing crew.
 
 ## Tab overflow
 
@@ -360,7 +364,7 @@ like [1, 2, 2]. Got [1, 0, 2] from /Users/me/.captain/settings.toml: column 2 is
 
 ```text
 captain: [placement] crew_tab must be a list of whole numbers, each 1 or more,
-like [2, 2]. Got "wide" from /Users/me/.captain/settings.toml.
+like [1, 2, 2]. Got 'wide' from /Users/me/.captain/settings.toml: it is not a list.
 ```
 
 ```text
@@ -382,7 +386,7 @@ column 1 to the captain, before using it.
 
 | Command or flag | Meaning |
 | --- | --- |
-| `captain relayout` | Repack eligible foreground crew into current shapes |
+| `captain relayout` | Herdr TUI only. Repack eligible foreground crew into current shapes |
 | `crew --placement auto\|pane\|tab` | Automatic slot, pane placement, or a new tab |
 | `crew --split-pane ID` | Explicit split target in this workspace |
 | `crew --direction auto\|vertical\|horizontal` | Grid direction, right split, or down split |

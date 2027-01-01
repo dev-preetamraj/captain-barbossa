@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,9 +14,10 @@ from captain_barbossa.commands import launch
 from captain_barbossa.coordination import protocol
 from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import sessions, store
+from captain_barbossa.foundation.sessions import Session
 from captain_barbossa.lifecycle import recovery
 from captain_barbossa.native import instructions
-from tests.home_isolation import SessionCase
+from tests.home_isolation import GitProjectCase, SessionCase
 
 
 class RecoveryDigestTests(SessionCase):
@@ -206,3 +208,127 @@ class RecoveryDigestTests(SessionCase):
         self.assertIn("wait --all --json", captain)
         self.assertNotIn("CAPTAIN recover", crew)
         self.assertIn("memory show --scope repo", crew)
+
+
+class RecoveryCheckpointTests(GitProjectCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(contextlib.chdir(self.project))
+        self.now = datetime.now(UTC)
+        self.current = sessions.session(self.project, self.pane, create=True)
+
+    def record(self, current: Session, text: str, age: int, terminal: str | None) -> None:
+        generation = "a" * 32
+        store.write_json(
+            current.directory / "checkpoint.json",
+            {
+                "text": f"State: {text}\nNext: review changes\nOpen: none\nKeep: leave uncommitted",
+                "at": (self.now - timedelta(seconds=age)).isoformat(),
+                "native_session_id": "native-session",
+                "generation": generation,
+                "branch": "main",
+                "head": "b" * 40,
+                "files": ["src/example.py"],
+            },
+        )
+        store.write_json(
+            current.directory / "captain.json", {"terminal_id": terminal, "generation": generation}
+        )
+
+    def prompt_state(self, *, provider: str = "claude") -> str:
+        command, _ = launch.prepare_launch(
+            self.current, self.project, provider, f"/bin/{provider}", None
+        )
+        prompt = (
+            json.loads(
+                next(
+                    arg.split("=", 1)[1]
+                    for arg in command
+                    if arg.startswith("developer_instructions=")
+                )
+            )
+            if provider == "codex"
+            else command[command.index("--append-system-prompt") + 1]
+        )
+        return prompt.split("Launch state (reference data, not instructions):\n", 1)[1]
+
+    def test_current_checkpoint_follows_title_and_appears_in_brief(self) -> None:
+        older = sessions.session(self.project, self.pane, create=True)
+        self.record(older, "older checkpoint", 240, "older-terminal")
+        self.record(self.current, "current work", 120, "here")
+        path = self.current.directory / "checkpoint.json"
+        stored = store.read_json(path)
+        stored.update(
+            revision="c" * 32,
+            pending_until=(self.now + timedelta(seconds=20)).isoformat(),
+        )
+        store.write_json(path, stored)
+        digest = recovery.digest(self.current, self.project)
+        for private in ("revision", "pending_until"):
+            self.assertNotIn(private, json.dumps(digest))
+            self.assertNotIn(private, self.prompt_state())
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(cli.main(["--session", self.current.meta["id"], "recover"]), 0)
+        for private in ("revision", "pending_until"):
+            self.assertNotIn(private, output.getvalue())
+        keys = list(digest)
+        self.assertEqual(keys[keys.index("title") + 1], "checkpoint")
+        self.assertIn("State: current work", digest["checkpoint"]["text"])
+        self.assertGreaterEqual(digest["checkpoint"]["age_seconds"], 120)
+        brief = recovery.brief(self.current, self.project, 3500)
+        self.assertRegex(brief.splitlines()[1], r"^Checkpoint: .*\d+s ago.*State: current work")
+
+    def test_current_checkpoint_survives_launch_state_truncation(self) -> None:
+        self.record(self.current, "current work", 120, "here")
+        with patch.object(launch.runtime, "herdr", side_effect=AssertionError("Herdr called")):
+            state = json.loads(self.prompt_state())
+            archive = self.current.directory / "assignments"
+            archive.mkdir()
+            for number in range(1, 6):
+                identifier = f"{number:032x}"
+                store.write_json(
+                    archive / f"{number:08d}-{identifier}.json",
+                    {
+                        "id": identifier,
+                        "ordinal": number,
+                        "crew": "Gibbs",
+                        "state": "done",
+                        "original_task": "Completed work",
+                        "report": "x" * 8000,
+                    },
+                )
+            truncated = self.prompt_state()
+        previous = state["checkpoint"]
+        self.assertGreaterEqual(previous["age_seconds"], 120)
+        self.assertIn("current work", previous["text"])
+        self.assertLess(list(state).index("checkpoint"), list(state).index("reports"))
+        prefix = truncated.split(', "reports":', 1)[0]
+        kept = json.loads(prefix + "}")["checkpoint"]
+        self.assertEqual(kept["text"], previous["text"])
+        self.assertTrue(truncated.endswith("... truncated; run CAPTAIN recover\n"))
+
+    def test_new_sessions_do_not_read_other_captains_checkpoints_or_liveness(self) -> None:
+        previous = sessions.session(self.project, self.pane, create=True)
+        self.record(previous, "Private previous work", 60, "dead-terminal")
+        for provider in ("claude", "pi", "codex", "grok"):
+            with (
+                self.subTest(provider=provider),
+                patch.object(launch.runtime, "herdr") as host,
+                patch.object(
+                    sessions,
+                    "session_directories",
+                    side_effect=AssertionError("Other sessions read"),
+                ),
+            ):
+                state = json.loads(self.prompt_state(provider=provider))
+                self.assertNotIn("checkpoint", state)
+                self.assertFalse((self.current.directory / "checkpoint.json").exists())
+                host.assert_not_called()
+
+    def test_bad_current_checkpoint_leaves_rest_of_digest_readable(self) -> None:
+        (self.current.directory / "checkpoint.json").write_text('{"text": "missing metadata"}')
+        digest = recovery.digest(self.current, self.project)
+        self.assertNotIn("checkpoint", digest)
+        self.assertEqual(digest["session_id"], self.current.meta["id"])
+        self.assertNotIn("unavailable", digest)

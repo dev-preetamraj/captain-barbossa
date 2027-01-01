@@ -42,7 +42,8 @@ TOTAL includes retired(1): 3.10M tok/$0.56; USD list est; rounded
 A `CAPTAIN` row leads the table, followed by one row per crew in recruitment
 order. Captain usage appears when the dashboard can read native usage data.
 The dashboard reads the roster each frame, so new recruits appear on the next
-refresh. Unavailable values show `-`.
+refresh. An unknown cost shows `$?`; any other unavailable value shows `-`. With no
+crew the frame is the header and `No crew.`
 
 - `AGENT` is `provider/model`, with a trailing `-YYYYMMDD` and the provider's
   own prefix dropped (`claude-opus-5` reads `claude/opus-5`). The model comes from usage evidence when available, otherwise the launch record.
@@ -68,10 +69,11 @@ spent nothing in the last 10 minutes; it is not burning. That is exactly what
 Will's row above shows: `$0.09` cumulative from work it already did, and a zero
 rate because it has been quiet longer than the window. Cumulative usage remains while the rate falls as timestamped turns leave the window. Price updates or model changes can revise cost estimates.
 
-Zero is not a placeholder for unavailable usage: `-` means
-the value is unknown (no readable usage or no timestamped turns),
-and `$?` means the price could not be resolved. So `$0.00` says "nothing", `-`
-says "cannot tell", and the two are never interchanged.
+Zero is not a placeholder for unavailable usage. `$?` means the cost is unknown:
+the price could not be resolved, or the crew has no readable usage. `-` marks any
+other unknown reading, such as context, tokens, a rate with no timestamped turns,
+or an unavailable status. So `$0.00` says "nothing", and `$?` or `-` says "cannot
+tell". A spend above zero but under half a cent shows `<$0.01`.
 
 ## Cumulative usage and live context
 
@@ -98,7 +100,9 @@ opts into one background refresh attempt when the cache is missing or older than
 a day; frames keep using existing data while it runs. Without cached prices,
 money columns read `$?` rather than a confident `$0.00`.
 Point `[dashboard] prices_file` at a JSON file of the same shape to override
-it, for a negotiated rate or a model LiteLLM does not carry.
+it, for a negotiated rate or a model LiteLLM does not carry. While it is set,
+Captain reads only that file and never refreshes the cache, so `--refresh-prices`
+does nothing.
 
 Context windows prefer the same LiteLLM data and fall back to a small bundled
 table of the Claude models Captain launches, so `CTX NOW` still works on a cold
@@ -115,49 +119,9 @@ context_limit = 225000
 
 Claude usage comes from readable native transcripts. Codex pane-mode usage comes from rollout logs; protocol crew use their owner's cumulative snapshots. Pi usage is readable from recorded native sessions or protocol snapshots, so it is not inherently unavailable.
 
-Pi transcript usage supplies cumulative tokens and native-reported cost, but not current context or a trailing rate. Pi protocol snapshots update after each completed turn, even while the run is still active, and can also supply context occupancy. Protocol snapshots currently provide no timestamped spend series, so their rate is unknown. Grok usage is not supported and remains `-`.
+Pi transcript usage supplies cumulative tokens and native-reported cost, but not current context or a trailing rate. Pi protocol snapshots update after each completed turn, even while the run is still active, and can also supply context occupancy. Protocol snapshots currently provide no timestamped spend series, so their rate is unknown. Grok usage is not supported: a Grok row shows `$?` for cost and `-` for context, tokens and rate.
 
 Protocol Codex cost prices cumulative totals at the current model, so a mid-session model change can skew that estimate. Context limits use a configured override first, then the native limit where supplied; Claude can use cached price data or the bundled fallback.
-
-## Background jobs in a pi captain
-
-A pi captain also shows its unfinished background crew in a list above the
-editor, with no extra pane or process. The background-watch sweep that
-already runs every 5 seconds refreshes it:
-
-```text
- ⚓ Background crew
- ├─ working (1)
- │  └ ⠹ Jack  Find the slow path in the session prune loop
- └─ done (1)
-    └ ✓ Will  Summarise the open review comments on the dashboard
-```
-
-Jobs are grouped by state as a tree, working first, then asked, done, failed,
-cancelled and lost. A job whose watch stopped sits in its own
-`working · watch stopped` group. Each group header carries its count; each row
-shows a mark, the crew name and its task, cut with `…` to fit the terminal
-width. Lines are cut to the terminal width, never wrapped.
-
-| Mark | State | Color |
-|---|---|---|
-| spinner | `working` | accent |
-| `?` | `asked` | warning |
-| `✓` | `done` (finished, not yet delivered to you) | success |
-| `✗` | `failed`, `cancelled` or `lost` | error |
-| `!` | `working · watch stopped` group: the watch stopped on an error | warning |
-
-The spinner only means a job is running with a live watch. It does not show
-progress. Every other mark stays still, and the spinner timer runs only while
-some job is working. Each frame is drawn from memory, so the job files are
-still read only once per sweep. Colors come from the active pi theme.
-
-A job leaves the list once its result is delivered and acknowledged. The list
-and its timer go away when no jobs are left or the session shuts down. It
-shows at most 8 jobs, working first, followed by `└─ +N more`. RPC clients get the same rows as
-plain text, with a static `●` for working jobs and the task cut at 60
-characters. In print and JSON modes, which have no UI, no list is shown and
-watches still run.
 
 ## Pane layout
 
@@ -165,7 +129,9 @@ The frame fits the pane rather than wrapping. Short panes keep the column
 labels, `TOTAL` and its annotation, and fold the crew that do not fit into one
 `MORE(N)` row that sums exactly them; make the pane taller to see them
 individually. Narrow panes drop the optional header line first, then shorten
-model names, then the bar, then the `AGENT` column. The numbers go last.
+model names, then the bar, then the `AGENT` column. The numbers go last. A pane
+that is still too narrow prints `dashboard: widen pane`, the `TOTAL` values and
+any retired spend instead of a table.
 
 In Herdr TUI, when a crew pane splits into the captain's own tab, the dashboard is re-nested
 directly under the captain; otherwise splitting the captain sideways leaves
@@ -176,9 +142,9 @@ as a split target for new crew.
 
 ## Herdr app Captain panel
 
-With the [side panel](captain.md#side-panel) enabled, Huddle expands the captain
-cards in the active space and collapses the others. Use a card's chevron to
-expand or collapse it until you switch spaces.
+With the [side panel](captain.md#side-panel) enabled, the **Agents** sidebar
+shows a compact card for each captain. Click a session's working and done
+counts to focus it and show **Captain** if the space is bound to that session.
 
 If the Captain layout is already active, installing the panel reloads the running
 mods by switching to the main layout and back. Captain then restores focus to the
@@ -189,17 +155,19 @@ Switching to a space without one hides the tab and its contents. Switching back
 restores the space’s saved panel choice. When the captain exits to a shell, the
 terminal tab shows the shell name instead of **Captain Barbossa**.
 
-Click a crew avatar in Huddle to open its pane-less terminal or, for background
-crew, its report. The inline terminal takes its frame styling from the main
-terminal. While an inline terminal is open, the panel tab shows the crew name and
-the header shows `Crew name | Captain title`. Reports render as Markdown, with raw HTML shown as
-literal text. **Find in report** highlights a match; **Next** cycles through matches.
-Click the same avatar again to restore the previous panel view without stopping
-the crew. Dismissing the crew while its terminal or report is open returns to the Captain overview.
+Click the amber **!** line on a card to open the named crew's terminal or
+background report. For a report, select its space first. The inline terminal
+takes its frame styling from the main terminal. While it's open, the panel tab
+shows the crew name and the header shows `Crew name | Captain title`. Reports
+render as Markdown, with raw HTML shown as literal text. **Find in report**
+highlights a match; **Next** cycles through matches. Click the same **!** line
+again to restore the previous panel view without stopping the crew. This works
+only while that line still names the crew. Dismissing the crew while its
+terminal or report is open returns to the Captain overview.
 
 With no crew member selected, the **Captain** tab shows the active space, its captain,
-and each crew member's status and task. Click a row to open the same terminal or
-report as its Huddle avatar. The overview refreshes only while visible and marks
+and each crew member's status and task. Click a row to open that crew member's
+terminal or report. The overview refreshes only while visible and marks
 old data as stale. When release information is available, expand **What’s new in
 Captain** to read the installed version's notes at the bottom of the tab. Long
 notes scroll separately from the crew list, keeping the heading in view so you
@@ -247,7 +215,7 @@ generated_notes = false
 | --- | --- | --- |
 | `--once` | Off | Print one frame without a refresh loop |
 | `--interval SECONDS` / `interval` | `2.0` | Refresh cadence; restart the dashboard process to reread the setting |
-| `--refresh-prices` | Off | Request a background price-cache refresh in the running dashboard |
+| `--refresh-prices` | Off | Request a background price-cache refresh in the running dashboard; no effect while `prices_file` is set |
 | `enabled` | `false` | Open a dashboard pane (TUI) or tab (desktop app) at captain launch |
 | `--no-dashboard` | Off | Skip the automatic dashboard for this launch |
 | `ratio` | `0.8` | Share of the TUI split kept by the captain |

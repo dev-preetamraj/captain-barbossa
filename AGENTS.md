@@ -43,13 +43,16 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     websocket_transport.py bounded Unix WebSocket framing for Codex app-server
   native/         layer 2
     approval.py     pure assignment-scoped approval verdicts and reason codes
+    capabilities.py data-only provider decisions for mail, model switching, gates and signals
+    codex_history.py bounded Codex rollout evidence for crew roots and parented guardians
     eventlog.py     hook event files: bounded lines, incarnation stamps, offset reads
+    headless.py     provider strategies for headless argv and successful result decoding
     history_manifest.py bounded, validated native-history manifest reads
     instructions.py role instructions, native CLI arguments and protocol launch options
     models.py       provider-neutral model tiers and free-text matching
     native_history.py crew-incarnation native-history ownership and conservative cleanup
     pane.py         native agent terminal interaction and pane parsing
-    pi_captain.py   pi delivery bridge, shipped inside the wheel
+    pi_captain.py   pi captain delivery and checkpoint bridge, shipped inside the wheel
     pi_history.py   crew-only pi session-boundary/identity extension and plugin denial gate
     skill_profiles.py curated crew skill profiles: validated TOML, size cap, render and index
     profiles/       built-in skill profile TOML files (package data)
@@ -90,10 +93,14 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     worktree_launch.py verified captain-checkout workspace dispatch and generation re-entry
     worktree_resume.py saved checkout resume and abandoned launch generation replacement
   lifecycle/      layer 4
+    captain_hook.py shared captain checkpoint hook replies for both CLI entry points
     captain_removal.py inactive and queued captain-checkout removal, idle workspace shutdown
-    recovery.py     read-only memory, assignment and pending-delivery digest for `recover`
+    checkpoint.py   private captain checkpoint and summary delivery receipts
+    handoff_provider.py Claude/pi transcript, summary and event strategies
+    recovery.py     stored recovery digest and bounded captain recovery brief
     retention.py    pruning old sessions with no live agent or unresolved work
     retirement.py   crew retirement (including owner shutdown), worktree disposal and artifact commands
+    session_handoff.py shared checkpoint saves and detached boundary summaries
   memory.py       layer 4: graph memory in four scopes, repo rulebook, literal search
   commands/       layer 5
     agents.py       crew recruitment, pane/protocol launch, controls, status and dismissal
@@ -105,7 +112,7 @@ src/captain_barbossa/   layers, lowest first; a module imports only its own laye
     update_check.py startup PyPI update check and `captain update` owner guard
   cli.py          layer 6: argparse entry point and dispatch: launch-plan, inspect, do, quiet,
                   profile, result, plugin, worktree, crew, wait, tell, inbox, assign, ask, answer,
-                  done, check, grant, model, models, focus, interrupt, session, recover,
+                  done, check, grant, model, models, focus, interrupt, session, recover, checkpoint,
                   update, init, status, dashboard, panel, panel-data, relayout, dismiss, memory
   __main__.py     layer 7: entry point for python -m captain_barbossa
 tests/            unittest suite; Herdr and model sessions are mocked, a real PTY is used
@@ -186,6 +193,17 @@ Key facts:
   apart from the other scopes and `digest` puts it first, so neither a broken graph
   nor `launch.RECOVERY_CHARS` truncation hides it; `[memory] user_enabled = false`
   opts a project out. Crew can neither read nor write it.
+- New sessions start without a checkpoint. `--resume` and `--session ID` reload the saved note.
+  Claude reloads a recovery brief (checkpoint, preferences, open work, memory, reports)
+  on clear, compact and resume; pi does so on /new and compaction. Both bind launch
+  recovery from the system prompt; startup does not send a duplicate brief. Native pi /resume, /fork and /reload retain
+  context, so do not save or reload checkpoints. Provider strategies own transcript,
+  cheap-summary and event formats; selection, limits and persistence are shared.
+  Clear/new, exit and pre-compaction save a fallback without waiting for Git or a model.
+  Pre-compaction saves are silent; summaries arrive in the reload or a later prompt once.
+  Captains are never asked to save a checkpoint. Hook failures
+  do not block the captain. Claude binds after flushing; pi binds only accepted context.
+  See [working-state checkpoints](docs/captain.md#working-state-checkpoints).
 - Recruitment resolves flags/settings/session defaults through `Placement.resolve` under
   the crew metadata lock. Shipped crew agent follows the captain;
   TUI's shipped `[crew] placement = "auto"` reports `defaults.toml`. The app
@@ -231,8 +249,8 @@ Key facts:
   on the assignment. `done` runs it outside the protocol lock only when the crew gate
   allows that target (today `make test`), else the receipt says NOT RUN with the reason;
   it records a receipt shown by `wait` and verification never refuses `done`.
-- A provider in `models.HOOK_DELIVERED` (claude) is handed its mail by its own hook on
-  `SessionStart`/`UserPromptSubmit`/`Stop` as `additionalContext`, stamped only after
+- A provider with `hook_mail` in `capabilities.REGISTRY` (claude) gets mail from its own
+  `SessionStart`/`UserPromptSubmit`/`Stop` hook as `additionalContext`, stamped only after
   the body is flushed. Its doorbell is payload-free (`pane.WAKE_LINE`) and it is never
   told to fetch mail. Everyone else gets the rendered body on the first ring; landing
   counts as delivery before `inbox`, which remains a manual re-read and receipt writer.
@@ -252,7 +270,7 @@ Key facts:
 - `crew --background` is read-only and the generated-instructions default for
   all delegated read-only work, even one bounded turn (`quiet` or foreground only on explicit request; writable work and
   unsupported requested providers never switch): a crew record with `execution:
-  "background"` and no pane, running `models.headless_argv(isolated=True)` (codex
+  "background"` and no pane, running `headless.headless_argv(isolated=True)` (codex
   and pi only; claude and grok refused; quiet never passes `isolated`) under a
   detached `coordination/background.py` owner. The roster entry precedes `protocol.begin`, which runs
   under the recruiter's launch flock; claim and withdrawal are renames of one intent
@@ -274,10 +292,16 @@ Key facts:
   worktree. Shared writers need disjoint files; isolated results transfer owned paths only.
 - Native-history cleanup is crew-incarnation-only. After authoritative writer shutdown
   it freezes usage, then targets only recorded local session identities; captain and
-  unrelated histories are never candidates. Missing manifests/hooks, ambiguous or
-  unobserved identity, unsupported providers, partial deletion and shared sidecars stay
-  pending/partial/unsupported with no broad deletion; retained non-complete journals
-  keep pruning conservative.
+  unrelated histories are never candidates. Codex can recover missing-hook identity
+  from bound launch evidence; unproved or ambiguous identity stays pending/partial.
+  Guardian coverage is separate: incomplete coverage retries without blocking pruning
+  of a completed root. Detached retries cover all ages and proven-dead current roster
+  entries; unchanged failures retry at most daily after the first pass, while dismissal
+  bypasses the delay. Cleanup bookkeeping does not reset retention age. A prepared launch
+  or live/unproven writer is never revoked by retry. Missing exit reports may recover
+  from group/carrier absence or pre-boot launch evidence plus a fresh no-carrier sweep.
+  Claude UUID sidecars and recorded `/clear` sessions are owned; shared prompt recall is
+  retained and listed on complete manifests, never rewritten. No broad deletion.
 - Shared-checkout crew still use the generated editing contract (disjoint files,
   re-read before edit, stage only owned hunks). Nothing locks files or authorizes commits.
 - Generated instructions are token-budgeted. Every added line costs context in every

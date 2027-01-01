@@ -13,7 +13,7 @@ Read the affected pane and `captain status` before retrying a blocked action. Th
 | --- | --- |
 | `captain: command not found` | Run the [installer](install.md#install-the-tool) and open a new terminal if it configures your PATH. If needed, add the directory printed by the installer to your PATH. |
 | An old Git installation does not update from PyPI | Follow the [manual migration instructions](install.md#install-manually-with-uv), then use `captain update`. |
-| Launch requires an interactive terminal | Run `captain` directly in a terminal, not through a pipe or noninteractive script. Outside Herdr, interactive launch can bootstrap a workspace. |
+| Launch requires an interactive terminal | Run `captain` directly in a terminal, not through a pipe or noninteractive script. Outside Herdr, interactive launch can offer to open a Herdr TUI workspace. It never opens the desktop app, so run `captain` from an app terminal there. |
 
 ## Herdr desktop app
 
@@ -53,7 +53,8 @@ and the installed files' hashes.
 | Symptom | Next step |
 | --- | --- |
 | `User-edited or unowned Captain asset preserved` | Back up and move the conflicting personal file out of the app home if you want Captain to regenerate it. Relaunch and check for any other paths named in the warning. Captain does not overwrite edited or unowned assets. |
-| `Herdr main layout changed`, `Herdr Agents slot changed` or `Herdr sheet-tabs changed` | Captain cannot match the shipped layout or tab mod. Update Captain to a version that supports your Herdr app, or leave the panel disabled. Do not edit the shipped assets to force a match. |
+| `Herdr main layout changed`, `Herdr main pane frame changed`, `Herdr Agents slot changed`, `Herdr panel stack changed`, `Herdr sheet-tabs changed` or `Herdr sheet-side changed` | Captain cannot match the shipped layout or mods. Update Captain to a version that supports your Herdr app, or leave the panel disabled. Do not edit the shipped assets to force a match. |
+| `Herdr sheet-tabs now owns inline.js` or `Herdr sheet-side now owns NAME` (`huddle.js` or `inline.js`) | Your Herdr version ships a file that Captain installs under that name. Update Captain to a version that supports your Herdr app, or leave the panel disabled. |
 | `Current layout unchanged` | The installer did not switch layouts. Read the preceding reason. If `[dashboard]` is enabled, Captain can still open the Dashboard tab. |
 | Captain cannot start with the panel enabled | Check the endpoint and read the launch error. Set `enabled = false` under `[panel]` to launch without installing or selecting the desktop panel. |
 | You want the old layout back | Run `herdr-app do layout.switch --name main` to select the shipped layout, or substitute the name of your previous layout. Set `[panel] enabled = false` to prevent the next Captain launch from selecting `captain` again. Disabling the setting does not switch layouts or remove the installed files. |
@@ -66,7 +67,7 @@ and the installed files' hashes.
 | Captain refuses to launch with the panel enabled | Read the Herdr error. For a crew server readiness error, check the socket path length; for a missing terminal identity, check Herdr's pane setup. Set `enabled = false` under `[panel]` to launch without a new panel. See [server relaunch behavior](placement.md#resume-a-session-with-the-panel). |
 | A native crew will not open, or the return binding is missing or outdated | Reopen the panel and confirm the [return binding](captain.md#set-up-the-return-binding), or apply the displayed stanza and reload Herdr's config. If `prefix+backspace` is already in use, move the conflicting binding before trying again; Captain does not replace it. |
 | Keys still go to the captain, or the attached CLI is cramped | Click the panel or focus it with Herdr's pane navigation. Widen the panel if the native CLI needs more columns. |
-| Git shows an error or no expandable changes row | Read the displayed failure reason (for example, timeout or repository safety refusal). The panel lists changes against `HEAD` in the captain's project: staged, unstaged and untracked, with ignored files hidden. No changes means no expandable row. See [what the diff includes](captain.md#review-changed-files). |
+| Git shows an error or no expandable changes row | Read the displayed failure reason (for example, timeout or repository safety refusal). The panel lists changes against `HEAD` in the captain's project: staged, unstaged and untracked, with ignored files hidden, including patterns in `.git/info/exclude`. No changes means no expandable row. See [what the diff includes](captain.md#review-changed-files). |
 | Crew status is `unknown` | Native/owner evidence is missing or unreachable, not proof of idleness. `seen Ns` shows how old the last good observation is; check the crew's native terminal or owner. |
 | An open diff looks stale | Press `r` to reread it; the header shows the read time. |
 | The panel remains open after captain exit | Check the exit message for retained crew before dismissing them. The panel may be how you reach them; see [exit cleanup](placement.md#what-the-captains-exit-frees). |
@@ -173,11 +174,38 @@ Missing context may be expired, invalid, or omitted whole for exceeding the per-
 ## Sessions and memory
 - **Native history says `pending`, `partial`, or `unsupported`:** Captain freezes
   usage and deletes only locally recorded identities owned by that exact crew
-  incarnation after the lifetime check. Missing manifests cause no deletion; missing
-  hooks, unobserved or resumed identity, missing executables, unsupported providers,
-  shared sidecars, and partial failures stay reported. Retained non-complete journals
-  block pruning. Cleanup never broadens to captain or unrelated histories; retain the
-  session and retry only after fixing the stated cause.
+  incarnation after the lifetime check. Missing manifests cause no deletion;
+  unproved or resumed identity, missing executables and partial failures stay reported.
+  Claude removes UUID-owned sidecars but retains shared `history.jsonl` lines, explicitly
+  listed as residue on an otherwise complete cleanup. Do not blank or rewrite that
+  shared file while Claude might be using it. Codex can recover some missing-hook
+  identities from recorded launch evidence, but never from a notification ID alone.
+  Retained non-complete journals block pruning. Cleanup never broadens to captain
+  or unrelated histories. After fixing the stated cause, repeat `dismiss NAME` for
+  a dismissed crew; manual pruning and each launch's detached cleanup pass also retry
+  retained incarnations at every age, without delaying captain startup. Unchanged
+  failures retry at most daily after the first attempt; `dismiss NAME` bypasses that
+  delay. Cleanup bookkeeping does not restart the seven-day retention clock. A stale
+  `writer-running`, `exit-unknown` or `native-exit-unreported` can recover after positive
+  group/carrier absence or previous-boot evidence plus a successful no-carrier sweep.
+  Live/unproven writers and replaced roots
+  still block deletion; roster status alone is never proof of death. On macOS, zombie-only
+  groups can return EPERM: shutdown keeps polling, then reports
+  `managed-group-absence-unconfirmed` if absence is not established before its deadline.
+  Concurrent pruning or cleanup of the same incarnation reports cleanup already in
+  progress instead of waiting. Brief shared history-metadata writes get up to five
+  seconds to finish before cleanup reports pending. Check `prune.json` beside the
+  project's `sessions/` directory for the last 32 cleanup events. History retries
+  use one per-session summary with counts by state and reason, including guardian
+  coverage, leaving room for worker errors rather than logging every incarnation.
+  Compressed Codex rollout evidence requires `zstd`. Unavailable or slow inventory
+  leaves separate guardian coverage `incomplete`, but an already observed,
+  unambiguous root is still deleted and its manifest is `complete`; a retry does not
+  delete it twice. Event or protocol evidence failures also only limit recovery.
+  Unreadable or malformed unrelated rollouts are skipped, never used as deletion
+  evidence. Unobserved-root recovery still requires complete evidence. Incomplete
+  guardian coverage blocks neither safe dismissal nor pruning, and failed rechecks
+  never downgrade a completed manifest.
 - **"This session belongs to another project or Herdr workspace.":** a
   session ID is tied to the captain checkout/project and workspace it was created in. Start a new captain
   or pass the matching `--session`. The one exception is `captain --session ID dismiss NAME` once

@@ -30,7 +30,7 @@ class SidePanelLaunchTests(SessionCase):
         }
         self.native = ["/bin/pi", "--extension", "native-extension"]
         self.enterContext(patch.object(launch, "check_for_update"))
-        self.enterContext(patch.object(launch, "prune_sessions"))
+        self.enterContext(patch.object(launch, "start_prune"))
         self.enterContext(patch.object(launch, "close_panes_on_exit"))
         self.server = self.enterContext(patch.object(crew_server, "start"))
         self.enterContext(patch.object(launch, "executable", return_value="/bin/pi"))

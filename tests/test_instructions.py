@@ -62,6 +62,17 @@ class InstructionTests(SessionCase):
     def args(self, *args):
         return cli.parser().parse_args(["--session", self.meta["id"], *args])
 
+    def test_only_claude_captain_gets_automatic_reload_guidance(self) -> None:
+        for provider in ("claude", "codex", "pi", "grok"):
+            for role in ("captain", "crew member Jack"):
+                with self.subTest(provider=provider, role=role):
+                    text = instruction_prompts.agent_instructions(self.directory, role, provider)
+                    enabled = provider == "claude" and role == "captain"
+                    self.assertNotIn("checkpoint --state", text)
+                    self.assertEqual("reload current state automatically" in text, enabled)
+                    if enabled:
+                        self.assertNotIn("After compaction, recover memory", text)
+
     def test_only_codex_crew_are_told_to_escalate_make_test_up_front(self):
         def text(role, provider):
             return instruction_prompts.agent_instructions(self.directory, role, provider)

@@ -52,7 +52,7 @@ captain inspect git grep --text "literal text"
 
 Inspection emits bounded JSON and does not need Herdr. It accepts literal paths and literal, case-sensitive search text rather than shell expressions. File operations can accept absolute external paths; crew still cannot read captain state. Stored-state inspection is restricted to repo scope for crew.
 
-Reads require regular UTF-8 files; enumeration skips symlinks and `.git`, and direct symlink reads fail. Hardened Git rejects unsupported repository configurations and uses a trusted system Git installation. These read-only queries intentionally do not use the full environment needed by Git writes.
+Reads require regular UTF-8 files; `files` and `search` skip symlinks and common dependency, build and cache folders such as `.git`, `node_modules` and `target` (the [full list](cli.md#deterministic-work) is in the CLI reference), so an empty result can come from a skipped folder. Direct symlink reads fail. Hardened Git rejects unsupported repository configurations and uses a trusted system Git installation. These read-only queries intentionally do not use the full environment needed by Git writes.
 
 ## One quiet model turn
 

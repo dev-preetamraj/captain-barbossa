@@ -13,7 +13,7 @@ captain crew Gibbs --task "Update parser documentation" \
   --owns docs/parser.md --allow edit
 ```
 
-Repeat `--owns` and `--allow` as needed. Active overlapping paths in the same checkout fail with `[owned-path-conflict]`. With isolation enabled, automatic checkout selection can instead give an overlapping writer a separate worktree.
+Repeat `--owns` and `--allow` as needed. `--allow edit` needs at least one owned path, from `--owns` or inherited through `--handoff`; otherwise the command fails with `[missing-owned-paths]`. Active overlapping paths in the same checkout fail with `[owned-path-conflict]`. With isolation enabled, automatic checkout selection can instead give an overlapping writer a separate worktree.
 
 Owned paths may be absolute and outside the checkout. Such assignments stay shared, not isolated; external paths are excluded from Git's unlanded-work check and passed as additional directories to supported native CLIs. Captain state, `.git`, filesystem root, home, project ancestors, and native CLI configuration homes are not ordinary assignable work paths.
 
@@ -67,7 +67,7 @@ These checks are not a security boundary or a replacement for native sandboxing.
 | Action | Assignment behavior |
 | --- | --- |
 | `read`, `search` | Always granted |
-| `edit` | Grants editing and native claims of unowned, unprotected checkout files |
+| `edit` | Needs at least one owned path. Grants editing, and native claims of further unowned, unprotected checkout files |
 | `test`, `build` | Explicit work grants; native writer policy also permits unflagged checkout work |
 | `format` | Own files only, not repo-wide formatting |
 | `commit`, `version` | Still require the user's explicit request |

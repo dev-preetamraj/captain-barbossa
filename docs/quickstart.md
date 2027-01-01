@@ -4,7 +4,11 @@ description: Start a captain, recruit a reviewer, acknowledge its report, and di
 section: Getting started
 order: 3
 ---
-This walkthrough takes you from a terminal captain to one completed crew assignment. Sign in to Codex and run the walkthrough in your project inside an interactive Herdr workspace.
+This walkthrough takes you from a terminal captain to one completed crew assignment. Sign in to Codex and run the walkthrough in your project inside a Herdr app terminal. The Herdr TUI works too, as noted below.
+
+## Get the Herdr app
+
+Download the [Herdr desktop app](https://herdr.dev/download/). Herdr for Mac needs Apple silicon. Captain runs on macOS or Linux with Python 3.11 or newer.
 
 ## Install Captain Barbossa
 
@@ -14,16 +18,28 @@ curl -LsSf https://captainbarbossa.com/install.sh | sh
 
 If the installer configures your PATH, open a new terminal before continuing. See [Install](install.md) for requirements.
 
+## Turn on the panel
+
+The panel is off by default. Add this to `.captain/settings.toml` in your project, or to `~/.captain/settings.toml` for every project:
+
+```toml
+[panel]
+enabled = true
+```
+
+It shows crew, reports, and changed files beside the captain. See [the side panel](captain.md#side-panel).
+
 ## Start a captain
+
+Run captain in a Herdr app terminal at your project, not an ordinary shell:
 
 ```sh
 captain --agent codex
 ```
 
-The current tab becomes **Captain Barbossa** and the native CLI starts with captain instructions. Its input, login, and conversation remain native. An omitted agent follows `[captain] agent`; the shipped empty setting asks you to choose.
+The current tab becomes **Captain Barbossa** and the native CLI starts with captain instructions. Its input, login, and conversation remain native. An omitted agent follows `[captain] agent`; the shipped empty setting asks you to choose. See [Start in the Herdr desktop app](captain.md#start-in-the-herdr-desktop-app) for the app's current limits.
 
-Want to follow along from one tab? [Enable the side panel](captain.md#side-panel)
-before launching to see crew, reports, and changed files beside the captain.
+To use the Herdr TUI instead, skip the app and the panel steps and run the same command in a terminal inside a Herdr TUI workspace. Outside Herdr, `captain` offers to open one.
 
 ## Recruit a reviewer
 
@@ -39,7 +55,7 @@ The captain's instructions default delegated read-only work to background crew. 
 captain crew --background --agent codex --task "Review the current changes"
 ```
 
-The first available name is normally Jack. Background crew use Codex or pi and run one read-only turn. A direct `captain crew` command without `--background` instead opens a foreground pane. Ask for a foreground reviewer if you want a native terminal; writable assignments normally use one.
+The first available name is normally Jack. Background crew use Codex or pi and run one read-only turn. A direct `captain crew` command without `--background` instead opens a foreground terminal. Ask for a foreground reviewer if you want a native terminal; writable assignments normally use one.
 
 ## Wait and acknowledge
 

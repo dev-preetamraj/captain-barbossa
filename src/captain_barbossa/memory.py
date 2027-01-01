@@ -796,7 +796,12 @@ def memory(args, pane, project):
             for directory in removed:
                 print(f"  {directory}")
         return
-    directory, _ = session(project, pane, args.session)
+    current = (
+        read_session(project, args.session, pane)
+        if args.memory_command == "query"
+        else session(project, pane, args.session)
+    )
+    directory = current.directory
     if args.memory_command == "forget":
         forgotten = forget_user_memory(args.subject, args.relation)
         print("Forgot user memory." if forgotten else "User memory has no such preference.")

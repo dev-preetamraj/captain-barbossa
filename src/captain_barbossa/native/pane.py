@@ -4,11 +4,14 @@ import re
 import shlex
 import time
 from dataclasses import replace
+from typing import Protocol
 
 from ..foundation import hosts, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
+from ..foundation.sessions import Session
+from .capabilities import REGISTRY, UNKNOWN
 from .instructions import captain_command
-from .models import HOOK_DELIVERED, normalized
+from .models import normalized
 
 POLL_INTERVAL = 0.2
 # Consecutive idle polls before a freshly drawn native TUI accepts a submitted prompt.
@@ -128,11 +131,17 @@ HOLD_EXPIRY = {DRAFT_GATE: DRAFT_EXPIRY, UNREADABLE_GATE: UNREADABLE_EXPIRY}
 WAKE_LINE = "mail from the captain is waiting; keep working"
 
 
-def inbox_line(crew):
+class MailCrew(Protocol):
+    crew_id: str
+    record: dict[str, object]
+    session: Session
+
+
+def inbox_line(crew: MailCrew) -> str:
     """The one line every ring ends with. Defined once: nudge types it, and nudge_block has to
     recognise it on screen to tell our own echo from a human's draft."""
 
-    if crew.record.get("provider") in HOOK_DELIVERED:
+    if REGISTRY.get(crew.record.get("provider"), UNKNOWN).hook_mail:
         return WAKE_LINE
     return (
         f"read your mail with `{captain_command(crew.session.directory.name)} inbox {crew.crew_id}`"
@@ -491,17 +500,20 @@ class Pane:
             raise CaptainError("Herdr app terminal is finished; cannot reattach.")
         return state.status
 
-    def pane_record(self, pane_id):
+    def pane_record(self, pane_id: str) -> dict[str, object]:
         """Herdr's record of a pane, readable before its agent is registered by name.
 
-        `agent` is absent while no native agent runs in it."""
+        A falsey `agent` proves absence; an unreported app provider is a read error."""
         if self.app:
             state = self.host.terminal_state(self.terminal)
+            if state.live and not state.provider:
+                raise CaptainError("Herdr app terminal provider is not reported yet.")
             return {
                 "pane_id": self.terminal.pane,
                 "terminal_id": self.terminal.terminal_id,
                 "workspace_id": self.terminal.space,
                 "tab_id": self.terminal.tab,
+                "agent": state.provider if state.live else None,
                 "agent_status": state.status,
             }
         return self.herdr("pane", "get", pane_id, timeout=5).get("pane", {})

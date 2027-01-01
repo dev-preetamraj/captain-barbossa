@@ -10,12 +10,17 @@ Install Captain Barbossa before starting a captain in your project. You need you
 
 - macOS or Linux and Python 3.11 or newer.
 - `curl` for the installer, or [uv](https://docs.astral.sh/uv/getting-started/installation/) for manual installation.
-- [Herdr](https://herdr.dev/docs/cli-reference/) TUI, or the running Herdr desktop app with its Core server, for terminal captains and foreground crew.
+- The [Herdr desktop app](https://herdr.dev/download/), recommended, running with its Core server. Herdr for Mac needs Apple silicon.
+- Or the [Herdr TUI](https://herdr.dev/docs/cli-reference/) as a terminal workspace.
 - Claude Code, Codex, pi, or Grok, installed and signed in.
 
-The Herdr app path starts inside an existing local app terminal. It does not
-install, start or stop Core, and does not bootstrap the app from an ordinary
-shell. See [initial app support](captain.md#start-in-the-herdr-desktop-app).
+Either Herdr host runs terminal captains and foreground crew. The Herdr app path
+starts inside an existing local app terminal. It does not install, start or stop
+Core, and does not bootstrap the app from an ordinary shell. The desktop panel also
+needs the `herdr-app` command to run, because Captain reads `herdr-app --version`
+when it installs its layout. See
+[Start in the Herdr desktop app](captain.md#start-in-the-herdr-desktop-app) for the
+app's current limits.
 
 A separate desktop host using a pi RPC launch plan needs no Herdr to prepare its captain launch.
 
@@ -41,11 +46,11 @@ If your shell cannot find `captain`, run `uv tool update-shell` and open a new t
 captain init
 ```
 
-This writes a commented `.captain/settings.toml` template without requiring a Herdr pane. It refuses to overwrite an existing file. Use `captain init --global` for `~/.captain/settings.toml`.
+This writes a commented `.captain/settings.toml` template without requiring a Herdr pane. If the file exists, it prints `Settings already exist, leaving them alone` and changes nothing. Use `captain init --global` for `~/.captain/settings.toml`. The desktop panel is off by default; set `[panel] enabled = true` to use it, as the [quickstart](quickstart.md) shows.
 
 ## Start outside Herdr
 
-An interactive terminal launch outside Herdr offers to bootstrap a workspace. If Herdr is missing, Captain asks before running its installer. It then opens the project workspace, starts the captain with the requested launch choices, and attaches the terminal.
+An interactive terminal launch outside Herdr offers to bootstrap a Herdr TUI workspace. If the Herdr CLI is missing, Captain asks before running its installer. It then opens the project workspace, starts the captain with the requested launch choices, and attaches the terminal. It never bootstraps from a Herdr app terminal, so to use the app, run `captain` in an app terminal.
 
 Declining or running non-interactively retains the original error. Nothing is installed without confirmation.
 

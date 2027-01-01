@@ -1,5 +1,8 @@
 """Retire crew incarnations: stop their managed writers, then clean or keep their worktrees and results."""
 
+import hashlib
+import json
+import time
 from pathlib import Path
 
 from .. import lifetime
@@ -9,6 +12,7 @@ from ..coordination.crew import Crew
 from ..foundation import config, crew_server, hosts, store
 from ..foundation.runtime import HERDR_ERRORS, CaptainError
 from ..native import native_history
+from ..native.history_manifest import plain, read_manifest
 
 
 def owner_stop_timeout():
@@ -18,6 +22,84 @@ def owner_stop_timeout():
         + 2 * config.number("lifetime", "shutdown_timeout")
         + 5
     )
+
+
+def _retry_fingerprint(record, launch):
+    return hashlib.sha256(json.dumps([record, launch], sort_keys=True).encode()).hexdigest()
+
+
+def _retry_deferred(path, record, launch):
+    try:
+        receipt = store.read_json(plain(path.with_suffix(".retry")), max_bytes=4096)
+        elapsed = time.time() - receipt["attempted"]
+        return receipt["fingerprint"] == _retry_fingerprint(record, launch) and 0 <= elapsed < 86400
+    except (CaptainError, OSError, KeyError, TypeError, ValueError):
+        return False
+
+
+def retry_history(session, crew_id=None, *, automatic=False):
+    """Retry stopped incarnations without touching terminals or revoking live launches."""
+    outcomes = []
+    directory = plain(session.directory / "native-history")
+    for path in sorted(directory.glob("*.json")):
+        try:
+            record = read_manifest(path)
+            name, incarnation = record["crew_id"], record["incarnation_id"]
+            if name.lower() == "captain" or (crew_id is not None and name != crew_id):
+                continue
+            current = session.meta.get("crew", {}).get(name, {})
+            current_active = (
+                current.get("incarnation_id") == incarnation
+                and current.get("status") != "dismissed"
+            )
+            crew = Crew(name, {"incarnation_id": incarnation}, session)
+            if native_history._path(crew) != path:
+                raise CaptainError("Native history manifest filename differs from its identity.")
+            launch = lifetime.read(session, incarnation)
+            if (
+                launch["crew_id"],
+                launch["incarnation_id"],
+                launch["root"],
+                launch["worktree_id"],
+            ) != (name, incarnation, record["execution_root"], record["worktree_id"]):
+                raise CaptainError("Native history lifetime identity differs from its manifest.")
+            if automatic and _retry_deferred(path, record, launch):
+                continue
+            if current_active and (
+                launch["state"] == "prepared"
+                or not lifetime.check(
+                    session,
+                    incarnation,
+                    crew_id=name,
+                    incarnation_id=incarnation,
+                    root=record["execution_root"],
+                    worktree=record["worktree_id"] or None,
+                    closure=False,
+                    scope="native",
+                    require_revoked=False,
+                ).ok
+            ):
+                continue
+            if not launch["revoked"]:
+                lifetime.revoke(session, incarnation)
+            outcome = native_history.cleanup(crew)
+            outcomes.append(outcome)
+            if automatic and (
+                outcome["state"] != "complete"
+                or outcome.get("guardian_coverage", {}).get("state") == "incomplete"
+            ):
+                store.write_json(
+                    plain(path.with_suffix(".retry")),
+                    {
+                        "attempted": time.time(),
+                        "fingerprint": _retry_fingerprint(
+                            read_manifest(path), lifetime.read(session, incarnation)
+                        ),
+                    },
+                )
+        except (CaptainError, OSError) as exc:
+            outcomes.append({"state": "partial", "reason": str(exc)})
+    return outcomes
 
 
 def artifact_command(args, session):

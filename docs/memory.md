@@ -21,6 +21,10 @@ Session and project memory live outside the repository in the durable state root
   graph.json                      # legacy --scope project facts, read in place
   sessions/<session-id>/
     session.json                  # workspace and crew references
+    checkpoint.json               # private working-state note and metadata
+    checkpoint-reader.json        # chat waiting for a summary
+    checkpoint-offer.json         # pi brief awaiting native acceptance, no chat text
+    checkpoint-transcript.json    # previous chat's transcript path, not its text
     memory.jsonl                  # this session's memory only, appended
     graph.json                    # legacy session memory, read in place
     protocol.json                 # assignments, questions, delivery acknowledgements
@@ -34,6 +38,7 @@ Session and project memory live outside the repository in the durable state root
 
 New session and project facts append to `memory.jsonl`.
 Legacy session and project `graph.json` files stay and are read in place.
+Captain records the captain provider in session memory at launch. If that write fails, it prints `captain: skipped memory PATH: REASON` on stderr and the launch continues.
 
 Sessions created by an older captain live under
 `<OS temp>/captain-barbossa-<uid>/<hash of project path>/sessions/` and are opened
@@ -147,6 +152,36 @@ say otherwise, and a preference never grants permission. Crew can neither read n
 write user scope: their `show` is pinned to repo scope and every other user-scope
 command is refused.
 
+## Captain checkpoints
+
+Captain stores `checkpoint.json` outside the checkout with mode `0600` and
+replaces the file under `checkpoint.lock`. The note holds up to 1,000 characters
+including labels. Saved Git metadata lists up to 50 changed file names, each capped
+at 256 characters.
+
+The secret check looks for long `sk-` and `ghp_` tokens, `AKIA` access key IDs,
+PEM headers and `password=` assignments. The check does not catch all credentials.
+
+Captain scans at most 4 MiB of transcript. With no earlier checkpoint, only chat
+after this captain launch is saved. Captain sends the previous note, up to 12,000
+characters of chat text, the branch name and the changed-file count to the captain
+provider's cheap model. The chat text goes on standard input, never in command
+arguments or environment variables, and Captain keeps no transcript copy.
+
+Your text can also appear in these places:
+
+- A fallback note quotes your last message and the last reply, cut to fit the
+  1,000-character note.
+- A Claude captain's private hook log, `events/captain.jsonl`, keeps each prompt
+  you submit.
+- Resuming passes the saved note and session memory to the native CLI as command
+  arguments. On a shared Linux machine, other users may be able to read them.
+
+Session pruning removes all checkpoint files.
+
+See [working-state checkpoints](captain.md#working-state-checkpoints) for how the
+captain saves and reloads the note.
+
 ## Add, show, and query
 
 ```sh
@@ -163,14 +198,15 @@ captain memory path --scope project
 ```
 
 Captain launches, `--resume` and `--session` inject this recovery digest into the
-captain's system prompt automatically; run `captain recover` after compaction. The
+captain's system prompt automatically. Claude and pi captains also
+[reload it](captain.md#working-state-checkpoints) after compaction; others run `captain recover`. The
 captain saves user requests, scope and decisions to session memory unasked, so a
 resumed captain knows them. The JSON digest starts with user preferences, then
 `checkout`: the recorded path, whether it is available, and any registration,
 launch failure, or removal evidence. If the checkout is gone, you can still read
 its session from the main checkout with `captain --session ID recover`.
 
-The digest also includes the session title, completed reports, session, project and repo memory, active assignments and owned paths, pending questions, wait deliveries, queued crew mail, lifetimes, crew worktrees, and result artifacts.
+The digest also includes the session title, the checkpoint with its age, completed reports, session, project and repo memory, active assignments and owned paths, pending questions, wait deliveries, queued crew mail, lifetimes, crew worktrees, and result artifacts.
 List sections and each non-user memory scope include at most 25 entries with full stored text.
 The `reports` and memory sections of `recover` hold the newest 25.
 `omitted` counts remaining entries in list sections, and `reports` counts older reports exactly.
@@ -204,7 +240,7 @@ reports, original tasks, and message delivery records survive captain restarts;
 legacy crew are not silently adopted into the protocol. See
 [assignments and mail](assignments.md) for explicit completion and acknowledgements.
 
-State reads validate existing directories without repairing them. Symlinks, non-directories, directories owned by another user, and group- or world-writable state directories are refused with the affected path.
+State reads validate existing directories without repairing them. Symlinks, non-directories, directories owned by another user, and group- or world-writable state directories are refused with the affected path. State and lock files must be regular files: a symlink, FIFO or other non-regular file is refused with its path, and the read never blocks.
 
 `memory query TEXT` performs case-insensitive literal substring search over stored
 subjects, relations, and objects in session, project, repo, and user memory. It prints
@@ -214,9 +250,12 @@ stored labels, not the full text spilled into note files.
 
 ## Prune old sessions
 
-Session directories accumulate as sessions end. `captain memory prune` (also
-run automatically, silently, and best-effort at every launch) removes eligible
-session directories in both the durable and legacy temp roots. A directory must
+Session directories accumulate as sessions end. `captain memory prune` removes eligible
+session directories in both the durable and legacy temp roots. Every launch also starts
+a detached, best-effort cleanup pass just before starting the native captain, without
+waiting for it. Both paths share a nonblocking project lock: another automatic pass
+exits immediately, and manual pruning reports "cleanup already in progress".
+A directory must
 be untouched for `--older-than` days (7 by default). In Herdr TUI, the agent list
 must show no live session agent. In the Herdr desktop app, each saved Core
 endpoint must confirm that the captain and any non-dismissed crew terminals
@@ -229,19 +268,55 @@ dismissed, protocol state that cannot be read, unresolved artifacts, an
 unsettled managed lifetime, or native-history cleanup not recorded `complete`.
 Retained captain checkout registrations and pending removal also pin their creator
 session and every session bound to their checkout. Unreadable registry evidence
-keeps sessions conservatively. Registry references are checked under the same lock
-used to reserve a new launch; removed checkouts without pending removal no longer
-pin otherwise eligible sessions.
+keeps sessions conservatively. After unlocked cleanup and liveness checks, pruning
+briefly locks the registry and session to recheck activity and registry changes before
+renaming the session out of the listing. Removed checkouts without pending removal no
+longer pin otherwise eligible sessions. Opening a session marks it active under the
+session lock, so a concurrent prune retains it. If pruning renamed it first, resume
+reports that the session is gone rather than recreating it. Deletion runs unlocked;
+a later prune finishes any leftover renamed directories.
+
+The last 32 cleanup events are kept in `prune.json` under the project's state directory
+(beside `sessions/`). History retries produce one summary per session, with counts by
+state and reason, including guardian coverage, rather than one event per incarnation.
+This leaves room for pass starts, completions and failures when many histories are
+retried. A failed spawn never stops launch; a later launch retries cleanup. No
+background daemon runs.
 
 ### Crew native-history cleanup
 
 Native cleanup first requires authoritative writer shutdown and freezes usage, then
 considers only session identities recorded for that crew incarnation, never captain or
 unrelated history. Missing manifests are reported unsupported and cause no deletion;
-missing hooks, unknown writers, ambiguous identity, unsupported/partial providers, and
-shared sidecar uncertainty leave non-complete journals that retain the session instead
-of triggering broad deletion. The current session, the durable project graph, and the
-committed repo graph are never removed.
+unproved identity, unknown writers, ambiguous identity and failed deletion leave
+non-complete journals that retain the session instead of triggering broad deletion.
+Claude's shared prompt-recall lines are retained and listed as residue, but do not block
+completion after its UUID-owned files are removed. The current session directory, the
+durable project graph, and the committed repo graph are never removed.
+
+Before the unresolved-history check, both manual and automatic pruning retry cleanup
+at every age, including the current session. Dismissed/superseded incarnations and
+stale current roster entries with proven dead writers are eligible; active writers and
+unstarted current launches are not. The age threshold governs directory removal, not
+history retries. The first attempt is immediate; unchanged failed records and incomplete
+guardian coverage are then retried at most daily. Explicit dismissal always retries
+immediately. Changed manifests or lifetime evidence also bypass the delay.
+History manifests, retry receipts, lifetime bookkeeping and frozen usage do not count
+as session activity or postpone pruning. Real native events/transcripts still count;
+concurrent changes after the prune evidence baseline still retain the session.
+A concurrent dismissal reports cleanup already in progress instead of waiting for that incarnation's
+retry. Cleanup waits up to five seconds for brief shared history-metadata writes,
+such as another crew's hook, before reporting pending cleanup. Slow scans and deletes
+do not hold that shared lock. Each retry still requires
+verified native shutdown and incarnation ownership; it never stops a live writer.
+This includes older successful Codex manifests that did not yet cover explicitly
+parented guardian reviews. Unresolved root ownership retains the session. An already
+observed Codex root can still be deleted when other evidence reads fail. Its manifest
+then stays `complete`, with separate `incomplete` guardian coverage that does not
+block pruning. Coverage retries do not repeat successful deletions or downgrade
+completed manifests. Unusable rollout files are skipped, never inferred as owned. See
+[Native-history cleanup](crew.md#native-history-cleanup) for identity recovery and
+retrying a dismissed crew directly.
 
 ```sh
 captain memory prune

@@ -7,11 +7,13 @@ ever dropped and the suite starts writing into the real captain memory root agai
 
 import os
 import pwd
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from captain_barbossa.foundation import config, sessions, store
+from captain_barbossa.lifecycle import retention
 
 
 def real_home():
@@ -67,6 +69,9 @@ class IsolationTests(unittest.TestCase):
         self.assertTrue(directory.is_dir())
         self.assertFalse(directory.is_relative_to(real_temp_root()))
         self.assertFalse(directory.is_relative_to(real_home()))
+
+    def test_the_prune_worker_cannot_start_a_real_process(self):
+        self.assertIsNot(retention.subprocess.Popen, subprocess.Popen)
 
 
 if __name__ == "__main__":

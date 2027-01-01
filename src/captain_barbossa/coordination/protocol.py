@@ -22,8 +22,8 @@ from ..foundation.runtime import HERDR_ERRORS, CaptainError, check_text, inside_
 from ..foundation.sessions import session_directories
 from ..foundation.store import lock, read_json, state_root, state_storage, temp_root, write_json
 from ..native.approval import REASONS, Request, Verdict, decide, protected, recipe_flag
+from ..native.capabilities import REGISTRY, UNKNOWN
 from ..native.eventlog import MAX_EVENT_BYTES, read_events
-from ..native.models import HOOK_DELIVERED, HOOKLESS
 from ..native.pane import (
     DRAFT_GATE,
     HOLD_EXPIRY,
@@ -44,8 +44,6 @@ TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PermissionDecision")
 ACTIVATION_WINDOW = 60
 ATTENTION_LINES = 20
 GONE = re.compile(r"\b(pane_not_found|agent_not_found)\b")
-# Claude reports approvals through its PermissionRequest hook; these have no such event.
-MODAL_PROVIDERS = ("codex", *HOOKLESS)
 MODAL_INTERVAL = 30
 # No daemon drains held mail; the wait loop already polls, so it retries the doorbell instead.
 DRAIN_INTERVAL = 30
@@ -1025,7 +1023,7 @@ def awaiting_registration(crew, message_id, prior, error, assignment=None):
     )
 
 
-def ring(crew, message_id):
+def ring(crew: Crew, message_id: str) -> None:
     """Best-effort doorbell: a held gate or a broken doorbell waits for the next drain.
 
     Missing startup registration gets a bounded grace; other confirmed Herdr failures
@@ -1041,7 +1039,7 @@ def ring(crew, message_id):
     # A hook-delivered crew gets the bare wake line; its own hook supplies the body. A
     # landed retry is content-free too, so the 600s drain never retypes work.
     text = None
-    if provider not in HOOK_DELIVERED and not (
+    if not REGISTRY.get(provider, UNKNOWN).hook_mail and not (
         prior and prior["id"] == message_id and prior["landed"]
     ):
         # The ring is this crew's only channel, so it carries the rendered body: it may
@@ -1191,7 +1189,7 @@ def turn_event(event):
     return event.get("hook_event_name", event.get("type")) not in (None, "SessionStart")
 
 
-def started(crew, message, live=None, at=0):
+def started(crew: Crew, message: dict[str, object], live: str | None = None, at: float = 0) -> bool:
     """Whether the crew began a turn after this message landed. Each message needs its own:
     a turn for an earlier one proves nothing about a follow-up.
 
@@ -1200,7 +1198,7 @@ def started(crew, message, live=None, at=0):
     can read working while it boots, so a hook-delivered crew needs a native turn event.
     """
     landed = message["landed"]
-    if crew.record.get("provider") not in HOOK_DELIVERED and (
+    if not REGISTRY.get(crew.record.get("provider"), UNKNOWN).hook_mail and (
         message["delivery"] == "read" or (live == "working" and at >= landed["at"])
     ):
         return True
@@ -1226,7 +1224,7 @@ def bank(crew, assignment, live, at):
             message["activated"] = True
 
 
-def stalled(crew, assignment):
+def stalled(crew: Crew, assignment: dict[str, object] | None) -> bool:
     """Whether a hook-delivered body reached the crew without starting a turn.
 
     A delivery hook stamps the receipt as it injects the body, which proves the text is in
@@ -1235,7 +1233,7 @@ def stalled(crew, assignment):
     never woke from one that is working, whatever its doorbell did. `drain` also runs from
     every captain command, where poll's banked flag may lag, so the event log decides.
     """
-    if crew.record.get("provider") not in HOOK_DELIVERED or not assignment:
+    if not REGISTRY.get(crew.record.get("provider"), UNKNOWN).hook_mail or not assignment:
         return False
     return any(
         message.get("landed") and not message.get("activated") and not started(crew, message)
@@ -1256,13 +1254,13 @@ def last_ring(crew):
     return record if isinstance(record, dict) else {"id": None, "at": record, "landed": False}
 
 
-def landed_bodies(crew):
+def landed_bodies(crew: Crew) -> set[str]:
     """The messages whose body a ring landed in the pane.
 
-    Only a provider outside HOOK_DELIVERED is rung with the body, and a ring repeated after
+    Only a provider without hook mail is rung with the body, and a ring repeated after
     landing goes content-free only because an earlier one carried it.
     """
-    if crew.record.get("provider") in HOOK_DELIVERED:
+    if REGISTRY.get(crew.record.get("provider"), UNKNOWN).hook_mail:
         return set()
     record = last_ring(crew)
     if not record:
@@ -1674,7 +1672,7 @@ def recruit_stopped(crew):
     )
 
 
-def poll(crew, ack=None, modal=True):
+def poll(crew: Crew, ack: str | None = None, modal: bool = True) -> dict[str, object]:
     drain(crew)
     # A protocol crew's pane is only a viewer: its evidence is the owner's, never Herdr's.
     paneless = crew.is_background or crew.is_protocol
@@ -1694,7 +1692,7 @@ def poll(crew, ack=None, modal=True):
             modal
             and peek
             and sample[0] != "gone"
-            and crew.record.get("provider") in MODAL_PROVIDERS
+            and REGISTRY.get(crew.record.get("provider"), UNKNOWN).modal_poll
             and (ends_block(sample) or not peek.get("attention"))
             and screen_due(crew, peek, ack)
         ):

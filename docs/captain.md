@@ -1,36 +1,21 @@
 ---
 title: The captain
-description: Launch, name, recover, and resume captain sessions in a terminal or a pi RPC host.
+description: Launch, name, recover, and resume captain sessions in the Herdr app, Herdr TUI or a pi RPC host.
 section: Concepts
 order: 4
 ---
 The captain is the native agent you talk to and the only role allowed to recruit crew. This page covers terminal launches, durable session state, and pane-free integration.
 
-## Start a terminal captain
-
-```sh
-captain --agent claude
-captain --agent codex
-captain --agent pi
-captain --agent grok
-captain --prompt "Inspect this project"
-```
-
-Launch from an interactive Herdr terminal in your project. The tab becomes **Captain Barbossa** and the chosen native CLI receives captain instructions. If you omit `--agent`, `[captain] agent` applies; its shipped empty value prompts for a choice. `[captain] model` can select a model, while its empty default leaves the native CLI's model unchanged.
-
-Outside Herdr, the interactive bootstrap can offer to create a workspace. Captain keeps the provider's native input, authentication, history, and permissions.
-
-A new session started in an existing linked Git worktree binds that checkout while
-sharing main's project identity. The panel, shared crew, approvals, verification,
-dismissal checks, exit cleanup, `inspect`, `do`, `quiet`, and pi RPC launch-plan cwd
-all follow the binding. Coordination stays in the canonical project namespace.
-Settings and repo memory also follow the checkout; see [Settings](settings.md).
-
 ## Start in the Herdr desktop app
 
-Run the same `captain --agent pi` command inside an existing local app terminal.
-Captain detects the host from the terminal's own identity, not keyboard focus.
-App crew open in new tabs in the same space without selecting them.
+The Herdr desktop app is the recommended host. Get it from
+[herdr.dev](https://herdr.dev/download/); Herdr for Mac needs Apple silicon.
+Run `captain --agent pi`, or any launch command from
+[Start a terminal captain](#start-a-terminal-captain), inside an existing local
+app terminal. Captain detects the host from the terminal's own identity, not
+keyboard focus. App crew open in new tabs in the same space without selecting
+them. With the [desktop side panel](#desktop-side-panel) on, they open as
+pane-less terminals that the panel shows inline.
 
 To resume a session from a local app terminal, run `captain --resume` to open
 the picker, pass a name or ID to `--resume`, or run `captain --session ID`.
@@ -45,8 +30,8 @@ reattachment if Captain can still verify its terminal. If reattachment fails,
 
 Enable the [desktop side panel](#desktop-side-panel) to monitor crew and review
 changes in Herdr. The app does not support managed captain checkouts, remote
-spaces, splits, relayout, the TUI panel's embedded viewer or recruitment from
-legacy sessions stored in the temp root.
+spaces, splits, relayout, the manual `captain panel` command, the TUI panel's
+embedded viewer or recruitment from legacy sessions stored in the temp root.
 
 Run `captain dashboard` in an app terminal, or enable `[dashboard]` to open an
 unfocused Dashboard tab at launch when no panel opens. See [Dashboard](dashboard.md).
@@ -58,6 +43,26 @@ cannot reattach, [`dismiss`](crew.md#dismissing) completes cleanup only when the
 reachable Core reports that the terminal is gone. App sessions follow the same
 [age and unresolved-work rules](memory.md#prune-old-sessions) as TUI sessions.
 
+## Start a terminal captain
+
+```sh
+captain --agent claude
+captain --agent codex
+captain --agent pi
+captain --agent grok
+captain --prompt "Inspect this project"
+```
+
+Launch from an interactive terminal in your project: a Herdr app terminal, or the alternative, a terminal in a Herdr TUI workspace. The tab becomes **Captain Barbossa** and the chosen native CLI receives captain instructions. If you omit `--agent`, `[captain] agent` applies; its shipped empty value prompts for a choice. `[captain] model` can select a model, while its empty default leaves the native CLI's model unchanged.
+
+Outside Herdr, the interactive bootstrap can offer to create a Herdr TUI workspace. It never runs in an app terminal. Captain keeps the provider's native input, authentication, history, and permissions.
+
+A new session started in an existing linked Git worktree binds that checkout while
+sharing main's project identity. The panel, shared crew, approvals, verification,
+dismissal checks, exit cleanup, `inspect`, `do`, `quiet`, and pi RPC launch-plan cwd
+all follow the binding. Coordination stays in the canonical project namespace.
+Settings and repo memory also follow the checkout; see [Settings](settings.md).
+
 ## Start a captain in a new worktree
 
 ```sh
@@ -66,7 +71,8 @@ captain --worktree fix/parser --base release --agent pi --no-dashboard
 captain --worktree experiment --worktree-path /path/outside/repo/experiment
 ```
 
-Run this from an interactive shell, inside or outside Herdr, not from a running
+This works in Herdr TUI only; an app terminal refuses it. Run this from an
+interactive shell, inside or outside Herdr, not from a running
 captain. Each invocation creates a new branch and a new checkout, then opens and
 focuses its own Herdr workspace. The captain occupies the first root pane with
 that checkout as its cwd, so the workspace sidebar reflects its branch. Normal
@@ -168,12 +174,22 @@ A successful panel launch replaces the automatic usage dashboard on either host.
 
 The Agents sidebar's Huddle cards discover captains from terminal session labels,
 including captains with no crew or an absent or ended space-registry entry.
-Crew avatars appear immediately from their parent labels and native status;
-finished terminals remain visible. Session snapshots enrich the cards with the
-captain model, questions, background reports and usage. Outside a Git repository,
-Huddle shows the model without a branch label or separator. Unknown totals are omitted.
-Click a card or title to focus its captain, or a crew avatar to select and focus
-that crew; navigation rechecks terminal identity before focusing.
+Each card shows the space, status and time in that status, then the provider
+icon and session title. A lighter border marks the focused terminal's session,
+including when a crew terminal opens inline in the right panel.
+Hover for the captain model and Git branch, when known.
+Click the card or title to focus its captain. Navigation rechecks terminal
+identity before focusing.
+
+An amber **!** line names the first crew that [needs attention](crew.md#recruiting-crew)
+and why: asked a question, needs a grant, failed, or was lost. Hover over it
+for the crew's assignment. If you see **+N**, the tooltip also lists up to
+five more names, why each needs you, and how many more remain.
+
+When no crew needs attention, a third line appears only if crew are working
+or done. Click the counts to focus the captain and show the
+**Captain** tab. If the space isn't bound to that session, the click only
+focuses the captain.
 
 Captain installs and selects a personal `captain` layout without editing Herdr's
 shipped layout or mods. Huddle cards replace the Agents block on the left;
@@ -182,11 +198,12 @@ active, installation switches to the main layout and back to reload the mods,
 then restores the previously focused pane.
 
 The Captain tab on the right shows the active space's captain and crew, with
-status and task rows. Click a row or Huddle avatar to open a background report
-or a verified live terminal. A terminal with an existing pane opens there;
-a pane-less terminal opens inline in the panel. Click the same avatar again to
-restore the previous panel view without stopping the crew. There is no separate
-crew details screen or return binding.
+status and task rows. Click a row or the card's **!** line to open a background
+report or a verified live terminal. A terminal with an existing pane opens there;
+a pane-less terminal opens inline in the panel. Click the same **!** line again
+to restore the previous panel view without stopping the crew. This works only
+while that line still names the crew. There is no separate crew details screen
+or return binding.
 
 The overview includes expandable installed-version release notes. With no crew,
 it shows a bundled engineering concept or Captain tip. Only clicking **Next tip**
@@ -321,7 +338,7 @@ captain session
 captain --session <session-id>
 ```
 
-Terminal restart restores coordination state into a fresh native conversation, not the provider transcript. Launch and recovery include a bounded digest of preferences, session title, completed reports, memory, assignments, questions, deliveries, and queued mail. Active plugin context follows the digest.
+Terminal restart restores coordination state into a fresh native conversation, not the provider transcript. Launch and recovery include a bounded digest of preferences, session title, the checkpoint, completed reports, memory, assignments, questions, deliveries, and queued mail. Active plugin context follows the digest.
 
 ```sh
 captain recover
@@ -338,6 +355,56 @@ use `worktree list` to inspect the registration. The nonblocking fleet wait chec
 fresh notifications. Commands that act on live crew must match the session's
 project and Herdr workspace. Dismissal has a separate recovery path when the
 workspace is gone.
+
+### Working-state checkpoints
+
+Use `captain checkpoint` to replace the private note for the current session:
+
+```sh
+captain checkpoint --state "Implementation tested" --next "Review the diff" \
+  --open "Confirm compatibility" --keep "Leave changes uncommitted"
+```
+
+`--state` and `--next` must not be blank. `--open` and `--keep` are optional.
+The note can hold 1,000 characters including labels. The command rejects control
+characters and recognizable secrets. Crew cannot save checkpoints.
+
+Restarting with `captain --resume` or `captain --session ID` reloads the saved
+checkpoint. New sessions start without one, even in the same checkout. A missing
+or broken checkpoint does not block launch. Run `captain recover` to see the saved
+note and its age. The note is separate from graph memory and grants no permissions.
+
+Claude and pi also handle checkpoints during a chat:
+
+- On Claude `/clear`, pi `/new`, exit, and just before manual or automatic
+  compaction, Captain quietly saves a fallback note if there is meaningful new
+  conversation. A detached worker uses that provider's cheap tier to summarize it.
+  Saving does not ask the captain for a turn or wait for Git or the summary.
+  Compaction continues without extra summary instructions or cancellation.
+  If the summary fails, the fallback or previous note stays in place.
+- The summary reaches the chat once: in the reloaded brief if ready, otherwise
+  with a later prompt. It never replaces a newer checkpoint. Hook failures do not
+  block the captain. `captain checkpoint` remains available for manual saves.
+- Captain scans up to 4 MiB of transcript. With no earlier checkpoint, only chat
+  after this captain launch is saved. If the scan finds a recognizable secret
+  anywhere in the new chat text, Captain skips the save and summary. For a summary,
+  Captain sends the previous note, up to 12,000 characters of chat text, the branch
+  name and the changed-file count to the summary model, without tool output or
+  reasoning. Captain does not keep a separate copy of the transcript. A fallback
+  note quotes your last message and the last reply.
+- Claude reloads a recovery brief on clear, compaction and resume: the checkpoint,
+  user preferences, open questions, deliveries, assignments, mail, owned paths,
+  memory and reports. Pi reloads the brief on `/new` and after any compaction,
+  including automatic compaction before a prompt or between tool calls. Captain
+  startup supplies recovery in the system prompt, without a duplicate brief.
+  Reloading a brief never starts an extra pi model turn.
+  The recovery brief holds up to 9,000 characters and lists omissions.
+  Only after Claude `/clear` or pi `/new`, the brief includes the previous chat's
+  transcript path if the file still exists, even when no new checkpoint was saved.
+
+Pi's native `/resume` restores the chosen chat, `/fork` keeps the selected branch,
+and `/reload` keeps the conversation. These do not save or reload a Captain
+checkpoint. Codex, grok and crew have no automatic checkpoint flow.
 
 ## Naming and resuming sessions
 
@@ -434,7 +501,7 @@ Use the project and workspace belonging to that session for ordinary terminal op
 | --- | --- |
 | `--agent claude\|codex\|pi\|grok` | Override the configured captain CLI |
 | `--prompt TEXT` | Supply the initial task |
-| `--worktree NAME` | Create a new captain branch, checkout and Herdr workspace |
+| `--worktree NAME` | Create a new captain branch, checkout and Herdr workspace (Herdr TUI only) |
 | `--base REF` | Local base for `--worktree`, defaulting to `main` |
 | `--worktree-path PATH` | Explicit new checkout location outside the repository |
 | `--session ID` | Select existing coordination state |

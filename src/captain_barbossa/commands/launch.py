@@ -7,6 +7,7 @@ import re
 import sys
 import time
 from bisect import bisect_right
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,10 +16,11 @@ from ..coordination import protocol
 from ..coordination.crew import Crew
 from ..foundation import checkout_identity, config, crew_server, hosts, runtime
 from ..foundation.runtime import HERDR_ERRORS, CaptainError, executable
-from ..foundation.sessions import check_session_pane, crew_meta, read_session, session
+from ..foundation.sessions import Session, check_session_pane, crew_meta, read_session, session
 from ..foundation.store import lock, private_dir, read_json, state_root, temp_root, write_json
-from ..lifecycle import captain_removal, recovery, retirement
-from ..lifecycle.retention import live_agents, prune_sessions
+from ..lifecycle import captain_removal, checkpoint, recovery, retirement
+from ..lifecycle.handoff_provider import REGISTRY
+from ..lifecycle.retention import live_agents, start_prune
 from ..memory import add_memory
 from ..native import instructions
 from ..native.models import PROVIDERS, resolve_model
@@ -40,10 +42,7 @@ def linux_argument_limit() -> int | None:
 
 
 def _recovery_text(state: str, base: str, context: str, limit: int | None) -> str:
-    """Keep the largest recovery prefix that leaves room for whole plugin sections.
-
-    Preferences lead the digest so the cut removes the session tail first.
-    """
+    """Keep the largest recovery prefix that leaves room for whole plugin sections."""
 
     def render(end: int) -> str:
         suffix = "... truncated; run CAPTAIN recover" if end < len(state) else ""
@@ -299,11 +298,21 @@ def close_panes_on_exit(session_id, project, generation=None, *, lease_fd=None):
         os._exit(0)
 
 
-def prepare_launch(current, project, provider, binary, model, plugins=True):
+def prepare_launch(
+    current: Session,
+    project: Path,
+    provider: str,
+    binary: str,
+    model: str | None,
+    plugins: bool = True,
+    *,
+    generation: str | None = None,
+) -> tuple[list[str], dict[str, str]]:
     """Build the native captain command and environment overlay for either transport."""
     model = resolve_model(provider, model) if model else None
     with crew_meta(current.directory) as meta:
         meta["captain_provider"] = provider
+        meta["captain_launched_at"] = datetime.now(timezone.utc).isoformat()
         bound = None
         if plugins and config.home_settings().get("plugins"):
             from . import plugins as portal
@@ -318,13 +327,35 @@ def prepare_launch(current, project, provider, binary, model, plugins=True):
         captain_checkout=bool(meta.get("captain_checkout")),
         host=current.meta.get("host", {}).get("host", "herdr-tui"),
     )
-    state = json.dumps(recovery.digest(current, project))
+    saved = None
+    bind_checkpoint = False
+    if provider in REGISTRY:
+        try:
+            with lock(current.directory / "checkpoint.lock", timeout=0.5):
+                state = recovery.digest(current, project)
+                # Bind the snapshot shown, not a refinement completed after rendering.
+                saved = checkpoint.load(current.directory)
+            bind_checkpoint = True
+        except (CaptainError, OSError):
+            state = recovery.digest(current, project)
+    else:
+        state = recovery.digest(current, project)
     context = ""
     if bound is not None:
         context = portal.context(bound, "captain")
         portal.refresh()
     limit = linux_argument_limit() if context and provider == "codex" else None
-    instruction_text += _recovery_text(state, instruction_text, context, limit) + context
+    rendered = _recovery_text(json.dumps(state), instruction_text, context, limit)
+    instruction_text += rendered + context
+    if bind_checkpoint and generation:
+        shown = state.get("checkpoint")
+        if shown is None or json.dumps(shown) not in rendered:
+            saved = None
+        try:
+            with lock(current.directory / "checkpoint.lock", timeout=0.5):
+                checkpoint.remember(current.directory, generation, "", saved)
+        except (CaptainError, OSError):
+            pass
     try:
         add_memory(current.graph, f"session:{meta['id']}", "captain", provider)
     except (CaptainError, OSError) as exc:
@@ -333,13 +364,17 @@ def prepare_launch(current, project, provider, binary, model, plugins=True):
     private_dir(events.parent)
     command = [binary, *instructions.native_args(provider, instruction_text, model, events=events)]
     if provider == "pi":
-        command.extend(["--extension", str(captain_extension(current.directory))])
+        command.extend(
+            ["--extension", str(captain_extension(current.directory, generation=generation))]
+        )
     env = {
         "CAPTAIN_SESSION": meta["id"],
         "CAPTAIN_PROJECT": str(project.resolve()),
         "CAPTAIN_STATE_ROOT": str(state_root()),
         "CAPTAIN_TEMP_ROOT": str(temp_root()),
     }
+    if provider == "claude" and generation:
+        env["CAPTAIN_LAUNCH_GENERATION"] = generation
     return command, env
 
 
@@ -526,29 +561,31 @@ def _launch(args, pane, project, *, lease_fd=None):
     binary = executable(provider)
     moving = False
     if app_host and args.session:
-        current = read_session(project, args.session)
+        current = session(project, None, args.session)
         moving = check_session_pane(current.meta, pane, allow_app_move=True)
         if moving:
             _check_captain_stopped(current.directory, current.meta)
     if not moving:
         current = session(project, pane, args.session, create=args.session is None)
     meta = current.meta
-    try:
-        prune_sessions(project, current=meta["id"])
-    except HERDR_ERRORS:
-        pass  # retention is housekeeping; never block a launch on it
     model = config.text("captain", "model")
     model = resolve_model(provider, model) if model else None
     target = current._replace(meta={**meta, "host": app_host}) if moving else current
+    generation = uuid4().hex
     command, overrides = prepare_launch(
-        target, project, provider, binary, model, plugins=not getattr(args, "no_plugins", False)
+        target,
+        project,
+        provider,
+        binary,
+        model,
+        plugins=not getattr(args, "no_plugins", False),
+        generation=generation,
     )
     host, terminal = hosts.restore({"host": app_host} if app_host else {"tab": pane["tab_id"]})
     host.rename_tab(terminal, "Captain Barbossa")
     env = dict(os.environ, **overrides)
     if args.prompt:
         command.extend(["--", args.prompt])
-    generation = uuid4().hex
     panel, claimed = {}, False
     previous = crew_server.launch_record(current.directory)
     try:
@@ -625,6 +662,7 @@ def _launch(args, pane, project, *, lease_fd=None):
         if "checkout" in current.meta:
             os.chdir(checkout_identity.resolve(current.meta))
         worktree_launch.launched(current, generation)
+        start_prune(project, meta["id"])
         os.execvpe(binary, command, env)
     except BaseException as exc:
         app_panel.end_panel(panel, project)

@@ -5,6 +5,7 @@ import json
 import re
 import shlex
 import sys
+from argparse import Namespace
 from itertools import cycle
 from pathlib import Path
 from uuid import uuid4
@@ -26,8 +27,9 @@ from ..foundation.store import (
 )
 from ..lifecycle import retirement
 from ..memory import add_memory, truncate_label
-from ..native import instructions, native_history
-from ..native.models import HOOKLESS, claude_label, model_names, resolve_model
+from ..native import codex_history, instructions, native_history
+from ..native.capabilities import REGISTRY, UNKNOWN
+from ..native.models import claude_label, model_names, resolve_model
 from ..native.pane import MODEL_TIMEOUT, PROMPT_TIMEOUT, shell_ready_for_input
 from ..transport import pi_protocol, protocol_state
 from ..transport.codex_protocol import MIN_VERSION as CODEX_PROTOCOL_MIN_VERSION
@@ -329,7 +331,7 @@ def protocol_command(args, pane, project):
     print(json.dumps(response))
 
 
-def switch_model(args, pane, project):
+def switch_model(args: Namespace, pane: dict[str, object], project: Path) -> None:
     """Switch a running crew to another model through the native CLI's own /model command."""
     current, crew = Crew.for_args(args, pane, project)
     refuse_background(crew, "a model switch")
@@ -371,7 +373,7 @@ def switch_model(args, pane, project):
                 )
             crew.pane.send_keys("enter")
         baseline = crew.pane.claude_pick_model(claude_label(model), MODEL_TIMEOUT)
-    elif provider in HOOKLESS:
+    elif REGISTRY.get(provider, UNKNOWN).direct_model:
         # An exact model ID selects straight away, with no picker and no draft state.
         crew.pane.send_text(f"/model {model}")
     else:
@@ -470,7 +472,12 @@ def dismiss_crew(args, pane, project):
         current = current._replace(meta=meta)
         crew = Crew.resolve(current, args.name)
         if crew.is_dismissed:
-            raise CaptainError(f"{crew.display_name} was already dismissed.")
+            histories = retirement.retry_history(current, crew.crew_id)
+            if not histories:
+                raise CaptainError(f"{crew.display_name} was already dismissed.")
+            for history in histories:
+                print(f"Native history: {history['state']} ({history['reason']})")
+            return
         retrying = crew.record.get("status") == "cleanup_pending"
         forced = getattr(args, "force", False)
         gone = False
@@ -1130,6 +1137,8 @@ def create_crew(args, pane, project):
                 **({"protocol": True} if crew.is_protocol else {}),
             )
             instruction_text += plugin_context
+            if managed and provider == "codex":
+                instruction_text += "\n" + codex_history.marker(incarnation) + "\n"
             if profile is not None:
                 instruction_text += "\n\n" + crew.record["skill_profile"]["text"]
             events = crew.events

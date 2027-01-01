@@ -9,11 +9,13 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from captain_barbossa import cli, memory
+from captain_barbossa import cli, lifetime, memory
 from captain_barbossa.commands import launch
+from captain_barbossa.coordination.crew import Crew
 from captain_barbossa.foundation import runtime, sessions, store
 from captain_barbossa.foundation.runtime import CaptainError
 from captain_barbossa.lifecycle import retention
+from captain_barbossa.native import native_history
 from tests.home_isolation import HERDR, SessionCase
 
 SERVER = {"name": "cb-abc"}
@@ -62,7 +64,7 @@ class PruneTests(SessionCase):
             os.utime(path, (stamp, stamp))
         return directory
 
-    def test_prunes_stale_sessions_and_keeps_recent_current_and_project_memory(self):
+    def test_prunes_stale_sessions_and_keeps_recent_current_and_project_memory(self) -> None:
         stale = self.make_session("a" * 32, 30)
         recent = self.make_session("b" * 32, 1)
         current = self.make_session("c" * 32, 30)
@@ -79,6 +81,32 @@ class PruneTests(SessionCase):
             [(row["source"], row["relation"], row["target"]) for row in memory.rows(project_graph)],
             [("project", "test command", "python -m unittest")],
         )
+
+    def test_prune_retries_dismissed_never_launched_history_before_unresolved_check(self):
+        directory = self.make_session("a" * 32, 30)
+        current = sessions.Session(directory, store.read_json(directory / "session.json"))
+        record = {
+            "id": "jack",
+            "provider": "codex",
+            "incarnation_id": "b" * 32,
+            "status": "dismissed",
+        }
+        current.meta["crew"]["jack"] = record
+        store.write_json(directory / "session.json", current.meta)
+        crew = Crew("jack", record, current)
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex")}):
+            native_history.prepare(crew, incarnation="b" * 32, project=self.project)
+        lifetime.prepare(current, record, ["codex"], {}, self.project)
+        self.assertTrue(retention.unresolved(directory))
+        stamp = time.time() - 30 * 86400
+        for path in (*directory.rglob("*"), directory):
+            os.utime(path, (stamp, stamp))
+        with (
+            patched_herdr(return_value=agent_list()),
+            patch.object(native_history.processes, "capture") as run,
+        ):
+            self.assertEqual(retention.prune_sessions(self.project), [directory])
+            run.assert_not_called()
 
     def test_prune_queries_herdr_once_for_multiple_stale_sessions(self):
         stale = [self.make_session(letter * 32, 30) for letter in ("a", "b")]
@@ -131,10 +159,10 @@ class PruneTests(SessionCase):
         real_lock = retention.lock
 
         @contextlib.contextmanager
-        def resumed_before_prune(path):
-            with real_lock(path):
-                (resumed / "captain.json").write_text('{"provider": "claude"}')
-            with real_lock(path):
+        def resumed_before_prune(path, **kwargs):
+            if path == resumed / "session.lock":
+                sessions.session(self.project, None, resumed.name)
+            with real_lock(path, **kwargs):
                 yield
 
         with (
@@ -142,7 +170,7 @@ class PruneTests(SessionCase):
             patched_herdr(return_value=agent_list()),
         ):
             self.assertEqual(retention.prune_sessions(self.project), [])
-        acquire.assert_called_once_with(resumed / "session.lock")
+        acquire.assert_any_call(resumed / "session.lock", timeout=0)
         self.assertTrue(resumed.is_dir())
 
     def test_unreachable_herdr_skips_pruning_at_any_age(self):
@@ -368,7 +396,7 @@ class PruneTests(SessionCase):
                 self.assertEqual(cli.main(["memory", "prune", "--older-than", value]), 1)
                 self.assertTrue(recent.exists())
 
-    def test_launch_prunes_once_and_never_fails_on_retention(self):
+    def test_launch_schedules_prune_once_and_never_fails_on_spawn(self):
         stale = self.make_session("a" * 32, 30)
         args = cli.parser().parse_args(["--agent", "claude"])
         with (
@@ -377,15 +405,21 @@ class PruneTests(SessionCase):
             patch.object(launch, "executable", return_value="/bin/claude"),
             patch.object(os, "execvpe") as execute,
             patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(retention.retirement, "retry_history") as retry,
+            patch.object(retention.subprocess, "Popen") as spawn,
             contextlib.redirect_stdout(io.StringIO()),
         ):
             launch.launch(args, self.pane, self.project)
         execute.assert_called_once()
-        self.assertFalse(stale.exists())
+        retry.assert_not_called()
+        spawn.assert_called_once()
+        spawn.return_value.wait.assert_not_called()
+        spawn.return_value.communicate.assert_not_called()
+        self.assertTrue(stale.exists())
         blocked = self.make_session("b" * 32, 30)
         with (
             patch.object(runtime, "herdr"),
-            patch.object(launch, "prune_sessions", side_effect=OSError("state is unreadable")),
+            patch.object(retention.subprocess, "Popen", side_effect=OSError("spawn failed")),
             patch.object(launch, "executable", return_value="/bin/claude"),
             patch.object(os, "execvpe") as execute,
             patch.object(sys.stdin, "isatty", return_value=True),

@@ -1,5 +1,6 @@
 """The desktop Huddle renders, polls, and navigates among crew."""
 
+import json
 import shutil
 import tempfile
 import unittest
@@ -18,12 +19,24 @@ class AppHuddleTests(unittest.TestCase):
     def test_huddle_render_polling_and_verified_navigation(self):
         source = (app_panel.ASSETS / "captain-crew/inline.js").read_text()
         source += (app_panel.ASSETS / "captain-side/huddle.js").read_text()
+        ranking = """
+function ranked(list, all, rail = false) {
+    const now = Date.now(), nested = new Set(), status = a => a.helper || a.status;
+    this.track(list, now);
+    const top = list.filter(a => rail || a.pinned || !nested.has(a.address)).map(a => ({ agent: a, state: status(a) }));
+    return top.map(item => item.state);
+}
+"""
+        for old, new in json.loads((app_panel.ASSETS / "captain-side/patches.json").read_text()):
+            ranking = ranking.replace(old, new)
+        source += ranking
         source = "\n".join(line for line in source.splitlines() if not line.startswith("import "))
         source = source.replace("export ", "")
         script = (
             """
 const assert = require('node:assert/strict');
-const rendered = [], backgrounds = [], clicks = new Map(), tooltips = new Map();
+const rendered = [], backgrounds = [], clicks = new Map(), tooltips = new Map(), borders = new Map();
+let hovered = false;
 const element = () => {
   let proxy, id;
   proxy = new Proxy({}, {get: (_target, method) => (...args) => {
@@ -31,6 +44,8 @@ const element = () => {
     if (method === 'on_click') clicks.set(id, args[0]);
     if (method === 'tooltip') tooltips.set(id, args[0]);
     if (method === 'bg') backgrounds.push(args[0]);
+    if (method === 'border_color') borders.set(id, args[0]);
+    if (method === 'hover' && hovered) args[0](proxy);
     if (method === 'when') { if (args[0]) args[1](proxy); }
     if (method === 'child' && typeof args[0] === 'string') rendered.push(args[0]);
     return proxy;
@@ -75,9 +90,11 @@ const all = [{address: 'captain', pid: 1, created_ms: 1, state: 'live',
     labels: {'captain.parent': 'old-captain', 'captain.crew': 'Jack',
       'captain.space': 'space', 'captain.session': 'session', 'captain.project': '/project', 'captain.incarnation': 'i1'}}];
 const terminals = () => all;
-const agents = () => [{address: 'jack', status: 'working'}];
+let liveStatus = 'working';
+const agents = () => [{address: 'jack', status: liveStatus}];
 let paneless = false, focusAgent = false, gainedPane = false, shown = 'captain';
-const focused = () => ({space: activeSpace, agent: shown});
+let focusedTerminal = null;
+const focused = () => ({space: activeSpace, agent: shown, terminal: focusedTerminal});
 const panes = () => gainedPane ? [{terminal: 'jack'}] : [];
 const snapshot = {captain_terminal_id: 'captain', title: 'Rollout', branch: 'feat/test',
   crew: [row], background: [background], cost_usd: 8.694, cost_unknown: true,
@@ -106,6 +123,7 @@ const navigated = [], run = (command, args) => {
   navigated.push([command, args]);
   if (deferCommands) { queued.push([command, args]); return; }
   if (command === 'agent.focus' && focusAgent) shown = args.terminal;
+  if (command === 'pane.focus') { activeSpace = 'space'; focusedTerminal = 'captain'; }
   for (const node of [live, detail, panel]) {
     if (args.id === node.id) node.hidden = command === 'layout.hide';
   }
@@ -125,103 +143,164 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
   showing = false; h.refresh(cx);
   assert.deepEqual(navigated.splice(0), [['layout.hide', {id: 'crew-live'}], ['layout.show', {id: 'crew-detail'}]]);
   showing = true;
-  h.card({ansi4: '#123456'}, a, all, {}, 60000);
+  const peer = {...a, address: 'peer', labels: {'captain.session': 'second', 'captain.project': '/project'}};
+  const cardBorders = () => {
+    borders.clear();
+    for (const session of h.sessions([a, peer], all).values()) h.card({}, session, {}, 60000);
+    return [borders.get('captain-huddle-captain'), borders.get('captain-huddle-peer')];
+  };
+  focusedTerminal = 'captain';
+  assert.deepEqual(cardBorders(), ['#858b9c', '#393b44']);
+  focusedTerminal = 'peer';
+  assert.deepEqual(cardBorders(), ['#393b44', '#858b9c']);
+  hovered = true;
+  assert.deepEqual(cardBorders(), ['#4a4d59', '#858b9c']);
+  hovered = false;
+  focusedTerminal = 'unrelated';
+  assert.deepEqual(cardBorders(), ['#393b44', '#393b44']);
+  gainedPane = true; focusedTerminal = 'jack';
+  assert.deepEqual(cardBorders(), ['#858b9c', '#393b44']);
+  gainedPane = false; focusedTerminal = null;
+  const draw = (status = a.status, terminals = all) => {
+    rendered.length = 0;
+    h.card({ansi4: '#123456'}, h.session({...a, status}, terminals), {}, 60000);
+    return rendered;
+  };
+  draw();
   assert.ok(backgrounds.includes('#123456') && !backgrounds.includes('ansi4'));
   assert.ok(!rendered.includes('P'));
-  spaceMarks = 'letter'; backgrounds.length = rendered.length = 0;
-  h.card({ansi4: '#123456'}, a, all, {}, 60000);
+  spaceMarks = 'letter'; backgrounds.length = 0;
+  draw();
   assert.ok(rendered.includes('P') && backgrounds.includes('#3f74d9') && !backgrounds.includes('#123456'));
   spaceMarks = 'dot';
-  assert.ok(rendered.includes('Jack'));
-  assert.ok(rendered.includes('Working'));
-  assert.ok(rendered.includes('1 crew'));
-  assert.ok(!rendered.some(s => s.includes('?') || s.includes('Loading')));
+  assert.deepEqual(rendered, ['P', 'project', 'Working · 1m', 'pi', '1 working · 0 done']);
   clicks.get('captain-huddle-captain')(null, cx);
   clicks.get('captain-title-captain')(null, cx);
-  clicks.get('huddle-crew-captain-["Jack",null]')(null, cx);
+  clicks.get('captain-tally-captain')(null, cx);
   assert.equal(navigated.length, 0); // No binding/snapshot: never fall back to pane.focus.
-  const oldTerminal = all[1]; all[1] = {...oldTerminal, pid: 99};
-  clicks.get('huddle-crew-captain-["Jack",null]')(null, cx);
-  assert.equal(navigated.length, 0); all[1] = oldTerminal;
   all[1].state = 'finished'; all[1].reason = 'killed'; all[1].exit_code = 1;
   all[1].labels['captain.crew'] = 'jack';
   const finished = members(snapshot, a, all)[0];
   assert.equal(finished.name, 'Jack'); // terminal label is the crew id, not display case
   assert.equal(finished.state, 'failed');
   assert.equal(members(null, a, all).length, 1);
+  draw();
+  const unverified = clicks.get('huddle-crew-captain-["jack",null]');
+  unverified(null, cx);
+  const oldTerminal = all[1]; all[1] = {...oldTerminal, pid: 99};
+  unverified(null, cx);
+  assert.equal(navigated.length, 0); all[1] = oldTerminal;
   all[1].state = 'live';
-  rendered.length = 0;
   showing = false; h.refresh(cx); await settle(); assert.equal(calls, 0);
   showing = true; h.refresh(cx); await settle(); assert.equal(calls, 2);
   const c = h.contexts.get('captain');
   assert.deepEqual(members(snapshot, a, all).map(r => r.name), ['Jack', 'Gibbs']);
   assert.deepEqual(members(snapshot, a, []).map(r => r.name), ['Gibbs']);
-  assert.equal(h.card({}, {...a, address: 'unrelated'}, all, {}, 1000), null);
-  h.card({}, a, all, {}, 60000);
-  for (const value of ['Rollout', 'captain-model · feat/test',
-    '2 crew', '≥$8.69', '1 needs you', 'Jack', '!', 'Needs you · 2m', 'Gibbs', 'B', 'Report · 2m']) {
-    assert.ok(rendered.includes(value), value);
+  for (const status of ['blocked', 'error']) {
+    liveStatus = status; // A live prompt outranks a stale saved state, never a saved reason.
+    const saved = state => members({crew: [{...row, state}], background: []}, a, all)[0].state;
+    for (const state of ['working', 'idle', 'unknown', 'asked']) assert.equal(saved(state), 'asked');
+    for (const state of ['grant', 'failed', 'lost', 'done']) assert.equal(saved(state), state);
   }
-  for (const value of ['Jack · pi · astra', 'Retry policy?', 'Answer', 'Focus',
-    'captain-model', 'feat/test', 'pi · captain-model', '≥$8.69 · 1.4M tokens', 'Background']) {
-    assert.ok(!rendered.includes(value), value);
+  liveStatus = 'working';
+  assert.equal(h.session({...a, address: 'unrelated'}, all), null);
+  const other = {...a, address: 'unrelated', status: 'idle', helper: 'blocked'};
+  const list = {huddle: h, track(rows) {this.tracked = rows.map(r => r.status);}};
+  const ranks = (status, rail = false) => ranked.call(list, [{...a, status, helper: 'blocked'}, other], all, rail);
+  assert.deepEqual(ranks('working'), ['blocked', 'blocked']); // A question outranks a working captain.
+  assert.deepEqual(ranks('idle'), ['blocked', 'blocked']);
+  assert.deepEqual(list.tracked, ['blocked', 'idle']);
+  ranks('idle', true);
+  assert.deepEqual(list.tracked, ['blocked', 'idle']); // Folding to the rail must not reset session age.
+  assert.deepEqual(ranks('working', true), ['blocked', 'blocked']); // The collapsed rail stays native.
+  assert.deepEqual(draw(), ['project', 'Needs you · 1m', 'Rollout', '! Jack asked a question']);
+  assert.equal(tooltips.get('captain-huddle-captain'), 'captain-model · feat/test');
+  const alertTip = () => tooltips.get('huddle-crew-captain-["Jack","i1"]');
+  const firstTip = 'Jack · pi · astra · Retry policy?';
+  const reasonLines = {asked: '! Jack asked a question', grant: '! Jack needs a grant',
+    failed: '! Jack failed', lost: '! Jack was lost'};
+  for (const state of ['asked', 'grant', 'failed', 'lost']) {
+    c.snapshot.crew[0].state = state; // The line gives the reason; the task stays in the tooltip.
+    assert.deepEqual(draw('idle'), ['project', 'Needs you · 1m', 'Rollout', reasonLines[state]]);
+    assert.equal(alertTip(), firstTip);
+    assert.deepEqual(draw('working'), ['project', 'Needs you · 1m', 'Rollout', reasonLines[state]]);
   }
-  assert.ok(tooltips.get('huddle-crew-captain-["Gibbs","i2"]').includes('Background (open report)'));
+  assert.deepEqual(draw('working', [all[0]]), ['project', 'Needs you · 1m', 'Rollout', '! Jack was lost']);
+  all[1].state = 'finished'; all[1].reason = 'exited'; all[1].exit_code = 0;
+  assert.equal(draw()[1], 'Needs you · 1m'); // A clean terminal exit does not undo a lost owner.
+  all[1].state = 'live';
+  c.snapshot.crew[0].state = 'asked';
+  c.snapshot.background[0].state = 'failed';
+  assert.deepEqual(ranks('working'), ['blocked', 'blocked']);
+  assert.deepEqual(draw('idle'), ['project', 'Needs you · 1m', 'Rollout', '! Jack asked a question', '+1']);
+  assert.equal(alertTip(), `${firstTip}\\nAlso needs you:\\nGibbs · Failed`);
+  const extra = [['Will', 'asked'], ['Elizabeth', 'grant'], ['Angelica', 'lost'], ['Barbossa', 'failed'],
+    ['Tia', 'asked'], ['Pintel', 'grant'], ['Ragetti', 'working']].map(([name, state]) => ({...row, name, state,
+      terminal_id: name, incarnation_id: name, text: 'Do not include this assignment'}));
+  const extraTerminals = extra.map(r => ({...all[1], address: r.terminal_id,
+    labels: {...all[1].labels, 'captain.crew': r.name, 'captain.incarnation': r.incarnation_id}}));
+  c.snapshot.crew.push(...extra);
+  assert.equal(draw('idle', [...all, ...extraTerminals]).at(-1), '+7');
+  assert.equal(alertTip(), [firstTip, 'Also needs you:', 'Will · Asked a question', 'Elizabeth · Needs a grant',
+    'Angelica · Was lost', 'Barbossa · Failed', 'Tia · Asked a question', 'and 2 more'].join('\\n'));
+  c.snapshot.crew.length = 1;
+  assert.deepEqual(draw(), ['project', 'Needs you · 1m', 'Rollout', '! Jack asked a question', '+1']);
+  c.snapshot.background[0].state = 'running';
+  c.snapshot.crew[0].state = 'unknown';
+  assert.deepEqual(ranks('idle'), ['working', 'blocked']); // A background run has no Herdr helper.
+  c.snapshot.crew[0].state = 'working'; c.snapshot.background[0].state = 'done';
+  assert.deepEqual(draw('idle'), ['project', 'Working · 1m', 'Rollout', '1 working · 1 done']);
+  c.snapshot.crew[0].state = 'idle'; c.snapshot.background[0].state = 'cancelled';
+  assert.deepEqual(draw('idle'), ['project', 'Idle · 1m', 'Rollout']);
+  assert.deepEqual(draw('done'), ['project', 'Done · 1m', 'Rollout']); // Herdr sorts Done apart from Idle.
+  assert.deepEqual(ranked.call(list, [{...a, status: 'done'}], all), ['done']);
+  assert.deepEqual(list.tracked, ['done']);
+  c.snapshot.background[0].state = 'running';
+  c.snapshot.crew[0].state = 'asked';
+  assert.deepEqual(draw('done', [all[0]]), ['project', 'Working · 1m', 'Rollout', '1 working · 0 done']);
+  c.snapshot.background[0].state = 'done';
+  assert.deepEqual(draw('done'), ['project', 'Needs you · 1m', 'Rollout', '! Jack asked a question']);
+  assert.deepEqual(draw('blocked'), ['project', 'Needs you · 1m', 'Rollout', '! Jack asked a question']);
   showing = false; h.refresh(cx); await settle();
   snapshot.title = 'Refreshed Huddle';
   showing = true; h.refresh(cx);
-  rendered.length = 0; h.card({}, a, all, {}, 60000);
-  assert.ok(rendered.includes('Rollout') && rendered.includes('Gibbs')); // Keep the last snapshot while polling.
+  assert.deepEqual(draw(), ['project', 'Needs you · 1m', 'Rollout', '! Jack asked a question']); // Keep the last snapshot.
   await settle();
-  rendered.length = 0; h.card({}, a, all, {}, 60000);
-  assert.ok(rendered.includes('Refreshed Huddle'));
+  assert.ok(draw().includes('Refreshed Huddle'));
   snapshot.title = 'Rollout'; c.due = 0; h.refresh(cx); await settle();
   const savedBranch = c.snapshot.branch;
   c.snapshot.branch = '';
-  rendered.length = 0; h.card({}, a, all, {}, 60000);
-  assert.deepEqual(rendered.filter(value => value.startsWith('captain-model')), ['captain-model']);
+  draw();
+  assert.equal(tooltips.get('captain-huddle-captain'), 'captain-model');
   c.snapshot.branch = savedBranch;
-  const savedCost = c.snapshot.cost_usd;
-  c.snapshot.cost_usd = 0; c.snapshot.cost_unknown = false;
-  rendered.length = 0; h.card({}, a, all, {}, 60000);
-  assert.ok(rendered.includes('$0.00'));
-  c.snapshot.cost_usd = null;
-  rendered.length = 0; h.card({}, a, all, {}, 60000);
-  assert.ok(!rendered.some(value => value.includes('$')));
-  c.snapshot.cost_usd = savedCost; c.snapshot.cost_unknown = true;
-  clicks.get('captain-fold-captain')(null, cx);
-  rendered.length = 0; h.card({}, a, all, {}, 60000);
-  assert.deepEqual(rendered, ['project', 'Working · 1m', 'Rollout']);
-  clicks.get('captain-fold-captain')(null, cx);
-  rendered.length = 0; h.card({}, a, all, {}, 60000);
-  assert.ok(rendered.includes('captain-model · feat/test') && rendered.includes('B'));
-  const captainCard = (address, space) => ({...a, address, space, labels: {'captain.session': address}});
-  const other = captainCard('other-captain', 'other');
-  const another = captainCard('another-captain', 'space');
-  const expanded = card => {
-    rendered.length = 0;
-    h.card({}, card, all, {}, 60000);
-    return rendered.some(text => text.endsWith(' crew'));
-  };
-  const fold = card => clicks.get(`captain-fold-${card.address}`)(null, cx);
-  assert.equal(expanded(other), false);
-  assert.equal(expanded(another), true); // All captains in the active space start open.
-  fold(other);
-  assert.equal(expanded(other), true);
+  const tally = () => clicks.get('captain-tally-captain')(null, cx);
+  const captainFocus = ['pane.focus', {pane: 'pane'}];
+  activeSpace = 'other'; body.active = 'changes'; panel.hidden = true;
+  selected = {space: 'other', view: 'report', crew: 'Will'};
+  deferCommands = true;
+  tally(); await settle();
+  assert.deepEqual(navigated.splice(0), [captainFocus]); // Wait for Herdr to publish the new focus.
+  deferCommands = false;
+  for (const [cmd, args] of queued.splice(0)) run(cmd, args);
   h.refresh(cx); await settle();
-  assert.equal(expanded(other), true); // Polling without a switch preserves the override.
-  fold(other);
-  assert.equal(expanded(other), false);
-  fold(other);
-  assert.equal(expanded(a), true);
-  fold(a);
-  assert.equal(expanded(a), false);
+  assert.deepEqual(navigated.splice(0), [captainFocus,
+    ['layout.select', {stack: 'panel-body', child: 'captain'}], ['layout.show', {id: 'panel'}]]);
+  assert.equal(selected, null); // A previous space’s report cannot cancel the requested overview.
+  body.active = 'files';
+  const savedBinding = binding;
+  binding = {...binding, session: 'different'};
+  tally(); await settle(); h.refresh(cx); await settle();
+  assert.deepEqual(navigated.splice(0), [captainFocus]); // Never show another session's panel.
+  binding = savedBinding;
+  tally(); await settle(); h.begin(); h.refresh(cx); await settle();
+  assert.deepEqual(navigated.splice(0), [captainFocus]); // Superseded before focus was published.
+  race = () => { all[0].pid++; };
+  tally(); await settle(); h.refresh(cx); await settle();
+  assert.deepEqual(navigated.splice(0), []); // Stale terminal, even if focus already points at this address.
+  all[0].pid--;
   activeSpace = 'other';
-  assert.equal(expanded(a), false);
-  assert.equal(expanded(other), true);
+  assert.deepEqual(draw('idle'), ['project', 'Needs you · 1m', 'Rollout', '! Jack asked a question']);
   activeSpace = 'space';
-  assert.equal(expanded(other), false); // The inactive-space override was discarded.
-  assert.equal(expanded(a), true); // The active-space override was discarded too.
   clicks.get('huddle-crew-captain-["Jack","i1"]')(null, cx); await settle();
   assert.deepEqual(navigated.pop(), ['pane.focus', {pane: 'pane'}]);
   // A space switch during verification cancels both pane and inline navigation.
@@ -259,15 +338,19 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
     snapshot[field] = saved; c.due = 0; h.refresh(cx); await settle();
     assert.equal(c.stale, false);
   }
+  row.state = 'working'; // Gibbs's failure must be the first alert.
+  snapshot.background[0].state = 'failed';
+  c.due = 0; h.refresh(cx); await settle();
   activeSpace = 'other'; body.active = 'files'; panel.hidden = false;
-  expanded(a); fold(a); expanded(a); // Manually expand the inactive-space card.
+  draw();
   const beforeOther = panelState();
   clickGibbs(); await settle();
   assert.equal(selected, null);
   assert.deepEqual(panelState(), beforeOther);
   assert.equal(navigated.length, 0);
   assert.ok(tooltips.get('huddle-crew-captain-["Gibbs","i2"]').includes('select its space'));
-  activeSpace = 'space'; expanded(a);
+  activeSpace = 'space'; draw();
+  assert.ok(tooltips.get('huddle-crew-captain-["Gibbs","i2"]').includes('open report'));
   panel.hidden = true; body.active = 'changes';
   const openReport = [['layout.select', {stack: 'panel-body', child: 'captain'}], ['layout.show', {id: 'panel'}]];
   const closeReport = [['layout.select', {stack: 'panel-body', child: 'changes'}], ['layout.hide', {id: 'panel'}]];
@@ -294,6 +377,8 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
   assert.deepEqual(navigated.splice(0), [['layout.select', {stack: 'panel-body', child: 'captain'}]]);
   assert.equal(panel.hidden, false); assert.equal(body.active, 'captain');
   assert.ok(live.hidden && !detail.hidden);
+  row.state = 'asked';
+  c.due = 0; h.refresh(cx); await settle();
   paneless = true;
   const oldLabels = all[1].labels;
   all[1].labels = {'captain.parent': 'captain', 'captain.crew': 'jack', 'captain.space': 'space',
@@ -331,6 +416,7 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
       assert.ok(live.hidden && !detail.hidden);
       assert.equal(inline, null);
       assert.equal(c.focusError, 'Focus unavailable at verify inline focus: Expected space/jack; got space/captain; pane-less identity valid');
+      assert.ok(draw('idle').includes(c.focusError));
       focusAgent = true;
       await clickJack();
       assert.deepEqual(navigated.splice(0), activate);
@@ -341,7 +427,7 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
       showing = false; reloaded.refresh(cx); showing = true;
       assert.equal(inline.terminal, 'jack'); // Reload has no instance-local selection.
       assert.equal(navigated.length, 0);
-      assert.equal(row.state, 'asked'); // Needs-you avatars use the same toggle.
+      assert.equal(row.state, 'asked'); // Needs-you clicks use the same toggle.
       const beforeToggle = calls;
       clicks.get('huddle-crew-captain-["Jack","i1"]')(null, cx); await settle();
       assert.equal(calls, beforeToggle); // Toggle never requests focus again.
@@ -404,10 +490,14 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
   assert.deepEqual(navigated.splice(0), []);
   assert.equal(body.active, 'captain');
   panel.hidden = false; body.active = 'files';
+  focusedTerminal = 'peer';
   await clickJack(); // Open a terminal after dismissing the previously open report.
   assert.deepEqual(navigated.splice(0), activate);
+  assert.deepEqual(cardBorders(), ['#858b9c', '#393b44']); // Inline crew takes precedence over the pane.
   clicks.get('huddle-crew-captain-["Jack","i1"]')(null, cx);
   assert.deepEqual(navigated.splice(0), [...closeInline, ...restore(false, 'files')]);
+  assert.deepEqual(cardBorders(), ['#393b44', '#858b9c']);
+  focusedTerminal = 'captain';
   assert.equal(panel.hidden, false); assert.equal(body.active, 'files');
   for (const [hidden, active] of [[true, 'captain'], [false, 'changes']]) {
     panel.hidden = hidden; body.active = active;
@@ -439,6 +529,7 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
   paneless = false; all[1].labels = oldLabels;
   fail = true; c.due = 0; h.refresh(cx); await settle();
   assert.equal(c.stale, true); assert.deepEqual(c.snapshot, snapshot);
+  assert.ok(draw().includes('Stale · Captain data unavailable'));
   fail = false;
   h.focus(a, c, row, cx); await settle(); assert.equal(navigated.length, 0); // Stale is disabled.
   c.due = 0; h.refresh(cx); await settle();
@@ -451,17 +542,19 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
   h.focus(a, c, row, cx); await settle(); assert.equal(navigated.length, 0);
   all[0].labels = {...all[0].labels, 'captain.session': 'session',
     'captain.project': '/project', 'herdr.space': 'space'};
-  rendered.length = 0; h.card({}, a, [all[0]], {}, 60000);
-  assert.ok(rendered.includes('0 crew') && !rendered.includes('Gibbs')); // Replaced captain invalidates cached background rows.
+  assert.deepEqual(draw('working', [all[0]]), ['project', 'Working · 1m', 'pi']); // Replacement invalidates cached background.
   race = null; c.due = 0; h.refresh(cx); await settle();
-  rendered.length = 0; h.card({}, a, [all[0]], {}, 60000);
-  assert.ok(rendered.includes('1 crew') && rendered.includes('Gibbs'));
+  assert.ok(draw('working', [all[0]]).includes('! Gibbs failed'));
   all[0].labels['captain.session'] = 'other';
-  rendered.length = 0; h.card({}, a, [all[0]], {}, 60000);
-  assert.ok(rendered.includes('0 crew') && !rendered.includes('Gibbs'));
+  assert.deepEqual(draw('working', [all[0]]), ['project', 'Working · 1m', 'pi']);
   all[0].labels['captain.session'] = 'session';
   binding = {...binding, ended: true}; c.due = h.contexts.get('space').due = 0; h.refresh(cx); await settle();
   assert.equal(h.contexts.get('space').snapshot, null);
+  c.snapshot.background[0].state = 'done'; draw('working', [all[0]]); // Jack's question would replace the tally.
+  assert.match(tooltips.get('captain-tally-captain'), /not bound/i);
+  tally(); await settle(); h.refresh(cx); await settle();
+  assert.deepEqual(navigated.splice(0), [captainFocus]);
+  c.snapshot.background[0].state = 'failed';
   const labeled = h.contexts.get('captain');
   assert.deepEqual(labeled.snapshot, snapshot); // ended registry is not authoritative
   h.focus(a, labeled, null, cx); await settle();
@@ -469,11 +562,11 @@ const settle = async () => { await Promise.all(pending.splice(0)); };
   binding = null; labeled.due = 0; h.refresh(cx); await settle();
   assert.deepEqual(labeled.snapshot, snapshot); // no registry entry required
   all.splice(1); snapshot.crew = []; snapshot.background = [];
-  snapshot.captain_model = 'snapshot-model'; rendered.length = 0;
+  snapshot.captain_model = 'snapshot-model';
   labeled.due = 0; h.refresh(cx); await settle();
-  assert.ok(h.card({}, a, all, {}, 60000));
-  assert.ok(rendered.includes('0 crew'));
-  assert.ok(rendered.includes('snapshot-model · feat/test'));
+  assert.deepEqual(draw('idle'), ['project', 'Idle · 1m', 'Rollout']);
+  assert.deepEqual(draw('blocked'), ['project', 'Needs you · 1m', 'Rollout']);
+  assert.equal(tooltips.get('captain-huddle-captain'), 'snapshot-model · feat/test');
   h.refresh(cx);
   race = () => { all[0].labels['captain.session'] = 'replacement'; };
   h.focus(a, labeled, null, cx); await settle(); assert.equal(navigated.length, 0);

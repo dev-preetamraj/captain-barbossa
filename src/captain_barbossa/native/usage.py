@@ -10,8 +10,11 @@ import stat
 import threading
 import time
 import urllib.request
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 from ..foundation import config, read_cache, store
 from ..foundation.runtime import CaptainError
@@ -61,7 +64,50 @@ _PRICE_KEYS = (
 )
 
 
-def usage_for_events(events_path, *, cached_only=True):
+Row = dict[str, object]
+
+
+class UsageManifest(TypedDict):
+    provider: str
+    incarnation_id: str
+    native_root: str
+    transcripts: list[str]
+    usage_transcripts: NotRequired[list[str]]
+
+
+class UsageFrame(TypedDict):
+    input: int | None
+    output: int | None
+    cache_read: int | None
+    cache_write: int | None
+    tokens: int | None
+    context: int | None
+    limit: int | None
+    model: str | None
+    cost: float | None
+    rate: float | None
+
+
+class Snapshot(TypedDict, total=False):
+    modelUsage: dict[str, object]
+    usage: Row
+    total_cost_usd: object
+    totals: Row
+    context: Row
+    cost: object
+    total: Row
+    last: Row
+    modelContextWindow: object
+
+
+@dataclass(frozen=True)
+class Strategy:
+    sources: Callable[[Path, UsageManifest], list[str]]
+    live: Callable[[Path, Sequence[str | Path] | None, Path | None, bool], UsageFrame | None]
+    snapshot: Callable[[Snapshot, str | None, bool], UsageFrame | None]
+
+
+def usage_for_events(events_path: str | Path, *, cached_only: bool = True) -> UsageFrame | None:
     """Read frozen incarnation accounting first, otherwise the native session usage."""
     saved = Path(events_path).with_suffix(".usage.json")
     if os.path.lexists(saved):
@@ -78,32 +124,42 @@ def usage_for_events(events_path, *, cached_only=True):
     if not os.path.lexists(manifest):
         return _live_usage(events_path, cached_only=cached_only)
     try:
-        owned = history_manifest.read_manifest(manifest)
-        identities = journal(manifest.with_suffix(".pi.jsonl")) if owned["provider"] == "pi" else []
+        owned: UsageManifest = history_manifest.read_manifest(manifest)
+        strategy = REGISTRY.get(owned["provider"])
+        if strategy is None:
+            return None
+        transcripts = strategy.sources(manifest, owned)
     except CaptainError:
         return None
-    if owned["provider"] == "claude":
-        owned["transcripts"] = owned["transcripts"] + owned.get("usage_transcripts", [])
-    if owned["provider"] == "pi":
-        root = Path(owned["native_root"])
-        transcripts = dict.fromkeys(owned.get("transcripts", []))
-        for event in identities:
-            value = event.get("transcript_path")
-            if event.get("incarnation_id") != owned.get("incarnation_id") or not isinstance(
-                value, str
-            ):
-                continue
-            path = Path(value)
-            if path.parent == root and path.suffix == ".jsonl" and not path.is_symlink():
-                transcripts[str(path)] = None
-        owned["transcripts"] = list(transcripts)
     return _live_usage(
         events_path,
         cached_only=cached_only,
-        provider=owned.get("provider"),
-        transcripts=owned.get("transcripts"),
-        native_root=owned.get("native_root"),
+        provider=owned["provider"],
+        transcripts=transcripts,
+        native_root=owned["native_root"],
     )
+
+
+def _claude_sources(manifest: Path, owned: UsageManifest) -> list[str]:
+    return owned["transcripts"] + owned.get("usage_transcripts", [])
+
+
+def _codex_sources(manifest: Path, owned: UsageManifest) -> list[str]:
+    return owned["transcripts"]
+
+
+def _pi_sources(manifest: Path, owned: UsageManifest) -> list[str]:
+    identities = journal(manifest.with_suffix(".pi.jsonl"))
+    root = Path(owned["native_root"])
+    transcripts = dict.fromkeys(owned["transcripts"])
+    for event in identities:
+        value = event.get("transcript_path")
+        if event.get("incarnation_id") != owned["incarnation_id"] or not isinstance(value, str):
+            continue
+        path = Path(value)
+        if path.parent == root and path.suffix == ".jsonl" and not path.is_symlink():
+            transcripts[str(path)] = None
+    return list(transcripts)
 
 
 def freeze(events_path, incarnation, *, provider=None, transcripts=None, native_root=None):
@@ -138,7 +194,7 @@ def _protocol_base(events_path):
     return base if os.path.lexists(protocol_state.paths(base)["launch"]) else None
 
 
-def _protocol_usage(base, *, cached_only=True):
+def _protocol_usage(base: Path, *, cached_only: bool = True) -> UsageFrame | None:
     """The owner's latest cumulative snapshot as a frame; it is replaced, never summed."""
     try:
         launch = protocol_state.read_launch(base)
@@ -148,62 +204,72 @@ def _protocol_usage(base, *, cached_only=True):
     snapshot = data.get("snapshot") if isinstance(data, dict) else None
     if not isinstance(snapshot, dict):
         return None
-    model, provider = launch.get("model"), launch.get("provider")
-    if provider == "claude":
-        table = snapshot.get("modelUsage") or {}
-        rows = [entry for entry in table.values() if isinstance(entry, dict)]
-        totals = {
-            name: sum(_count(row.get(key)) for row in rows)
-            for name, key in (
-                ("input", "inputTokens"),
-                ("output", "outputTokens"),
-                ("cache_read", "cacheReadInputTokens"),
-                ("cache_write", "cacheCreationInputTokens"),
-            )
-        }
-        last = snapshot.get("usage") or {}
-        context = sum(
-            _count(last.get(_FIELDS[name])) for name in ("input", "cache_read", "cache_write")
+    provider = launch.get("provider")
+    strategy = REGISTRY.get(provider) if isinstance(provider, str) else None
+    return strategy.snapshot(snapshot, launch.get("model"), cached_only) if strategy else None
+
+
+def _claude_snapshot(snapshot: Snapshot, model: str | None, cached_only: bool) -> UsageFrame:
+    table = snapshot.get("modelUsage") or {}
+    rows = [entry for entry in table.values() if isinstance(entry, dict)]
+    totals = {
+        name: sum(_count(row.get(key)) for row in rows)
+        for name, key in (
+            ("input", "inputTokens"),
+            ("output", "outputTokens"),
+            ("cache_read", "cacheReadInputTokens"),
+            ("cache_write", "cacheCreationInputTokens"),
         )
-        model = model or next(reversed(table), None)
-        cost = snapshot.get("total_cost_usd")
-        cost = cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
-        limit = context_limit(model, cached_only=cached_only)
-    elif provider == "pi":
-        counts = snapshot.get("totals")
-        if not isinstance(counts, dict):
-            return None
-        totals = {
-            name: _count(counts.get(key))
-            for name, key in (
-                ("input", "input"),
-                ("output", "output"),
-                ("cache_read", "cacheRead"),
-                ("cache_write", "cacheWrite"),
-            )
-        }
-        current = snapshot.get("context")
-        current = current if isinstance(current, dict) else {}
-        tokens = current.get("tokens")
-        context = tokens if type(tokens) is int else None
-        limit = _configured_limit() or _count(current.get("contextWindow")) or None
-        cost = snapshot.get("cost")
-        cost = cost if type(cost) in (int, float) else None
-    elif provider == "codex":
-        camel = lambda usage: {  # noqa: E731
-            "input_tokens": usage.get("inputTokens"),
-            "cached_input_tokens": usage.get("cachedInputTokens"),
-            "output_tokens": usage.get("outputTokens"),
-            "cache_write_input_tokens": usage.get("cacheWriteInputTokens"),
-        }
-        totals = _codex_counts(camel(snapshot.get("total") or {}))
-        context = _context(_codex_counts(camel(snapshot.get("last") or {})))
-        limit = _configured_limit() or _count(snapshot.get("modelContextWindow")) or None
-        price = _for_model(_prices(cached_only=cached_only), model)
-        # ponytail: totals priced at the current model; a mid-session switch skews it.
-        cost = _turn_cost(price, totals, 0) if price else None
-    else:
+    }
+    last = snapshot.get("usage") or {}
+    context = sum(
+        _count(last.get(_FIELDS[name])) for name in ("input", "cache_read", "cache_write")
+    )
+    model = model or next(reversed(table), None)
+    cost = snapshot.get("total_cost_usd")
+    cost = cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
+    limit = context_limit(model, cached_only=cached_only)
+    return _frame(totals, context, limit, model, cost, [])
+
+
+def _pi_snapshot(snapshot: Snapshot, model: str | None, cached_only: bool) -> UsageFrame | None:
+    counts = snapshot.get("totals")
+    if not isinstance(counts, dict):
         return None
+    totals = {
+        name: _count(counts.get(key))
+        for name, key in (
+            ("input", "input"),
+            ("output", "output"),
+            ("cache_read", "cacheRead"),
+            ("cache_write", "cacheWrite"),
+        )
+    }
+    current = snapshot.get("context")
+    current = current if isinstance(current, dict) else {}
+    tokens = current.get("tokens")
+    context = tokens if type(tokens) is int else None
+    limit = _configured_limit() or _count(current.get("contextWindow")) or None
+    cost = snapshot.get("cost")
+    cost = cost if type(cost) in (int, float) else None
+    return _frame(totals, context, limit, model, cost, [])
+
+
+def _codex_snapshot(snapshot: Snapshot, model: str | None, cached_only: bool) -> UsageFrame:
+    def camel(counts: Row) -> Row:
+        return {
+            "input_tokens": counts.get("inputTokens"),
+            "cached_input_tokens": counts.get("cachedInputTokens"),
+            "output_tokens": counts.get("outputTokens"),
+            "cache_write_input_tokens": counts.get("cacheWriteInputTokens"),
+        }
+
+    totals = _codex_counts(camel(snapshot.get("total") or {}))
+    context = _context(_codex_counts(camel(snapshot.get("last") or {})))
+    limit = _configured_limit() or _count(snapshot.get("modelContextWindow")) or None
+    price = _for_model(_prices(cached_only=cached_only), model)
+    # ponytail: totals priced at the current model; a mid-session switch skews it.
+    cost = _turn_cost(price, totals, 0) if price else None
     return _frame(totals, context, limit, model, cost, [])
 
 
@@ -215,22 +281,63 @@ def _saved(path):
 
 
 def _live_usage(
-    events_path, *, cached_only=True, provider=None, transcripts=None, native_root=None
-):
-    if provider == "pi":
-        return _pi_usage(transcripts or [])
-    if provider == "grok":
+    events_path: str | Path,
+    *,
+    cached_only: bool = True,
+    provider: str | None = None,
+    transcripts: Sequence[str | Path] | None = None,
+    native_root: str | Path | None = None,
+) -> UsageFrame | None:
+    if provider is None:
+        # Legacy events can name a Claude transcript or a Codex thread without a provider.
+        return _claude_usage(events_path, cached_only=cached_only, transcripts=transcripts)
+    strategy = REGISTRY.get(provider)
+    if strategy is None:
         return None
-    if provider == "codex":
-        frames = [
-            _codex_usage(events_path, cached_only=cached_only, rollout=path)
-            for path in transcripts or []
-        ]
-        if frames:
-            return _combine(frames)
-        root = Path(native_root) / "sessions" if native_root else None
-        return _codex_usage(events_path, cached_only=cached_only, sessions_root=root)
+    return strategy.live(
+        Path(events_path), transcripts, Path(native_root) if native_root else None, cached_only
+    )
+
+
+def _claude_live(
+    events_path: Path,
+    transcripts: Sequence[str | Path] | None,
+    native_root: Path | None,
+    cached_only: bool,
+) -> UsageFrame | None:
     return _claude_usage(events_path, cached_only=cached_only, transcripts=transcripts)
+
+
+def _codex_live(
+    events_path: Path,
+    transcripts: Sequence[str | Path] | None,
+    native_root: Path | None,
+    cached_only: bool,
+) -> UsageFrame | None:
+    frames = [
+        _codex_usage(events_path, cached_only=cached_only, rollout=path)
+        for path in transcripts or []
+    ]
+    if frames:
+        return _combine(frames)
+    root = native_root / "sessions" if native_root else None
+    return _codex_usage(events_path, cached_only=cached_only, sessions_root=root)
+
+
+def _pi_live(
+    events_path: Path,
+    transcripts: Sequence[str | Path] | None,
+    native_root: Path | None,
+    cached_only: bool,
+) -> UsageFrame | None:
+    return _pi_usage(transcripts or [])
+
+
+REGISTRY: dict[str, Strategy] = {
+    "claude": Strategy(_claude_sources, _claude_live, _claude_snapshot),
+    "codex": Strategy(_codex_sources, _codex_live, _codex_snapshot),
+    "pi": Strategy(_pi_sources, _pi_live, _pi_snapshot),
+}
 
 
 def _combine(frames):

@@ -36,7 +36,7 @@ Without `--write`, Captain selects the provider's read-only sandbox or tools. Wi
 
 Outside-checkout directories can be write targets. An outside file is refused because granting its parent would expose unowned sibling files. An editing turn is not explicitly handed the session directory. These are guardrails, not a general filesystem security boundary.
 
-For pi, ordinary quiet turns restrict built-in tools but do not disable all extensions or MCP tools. When plugin denials are active, pi uses the isolated path, disabling those additional resources. Review your native configuration before relying on tool restrictions.
+For pi, ordinary quiet turns restrict built-in tools but do not disable all extensions or MCP tools. When plugin denials are active, pi uses the isolated path, disabling those additional resources. Claude and Grok quiet turns also keep your native configuration: a headless Claude turn still runs your hooks and settings allow rules, and Grok has no flag to drop its MCP servers and plugins. Review your native configuration before relying on tool restrictions.
 
 Quiet gets no plugin context. Active plugin denials refuse Codex quiet turns with `[plugin-ungated]`; other supported paths enforce restrictions through their tool selection or permission mode.
 
