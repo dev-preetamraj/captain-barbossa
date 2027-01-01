@@ -6,6 +6,13 @@ All notable changes to Captain Barbossa. The format follows
 
 ## [Unreleased]
 
+## [0.66.1] - 2027-01-02
+
+### Fixed
+
+- In the Herdr app, Claude crews can start with a dim example prompt, even in a narrow
+  pane. Typing the same text still holds delivery until you clear or submit the draft.
+
 ## [0.66.0] - 2026-12-27
 
 ### Added

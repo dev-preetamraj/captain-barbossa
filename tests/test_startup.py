@@ -210,6 +210,26 @@ class StartupTests(SessionCase):
         self.assertEqual(host.terminal_state.call_count, 7)
         tui.assert_not_called()
 
+    def test_app_startup_waits_for_a_dim_claude_example_not_the_same_typed_text(self) -> None:
+        rule = "─" * 78
+        text = 'Try "edit pane.py to…"'
+        plain = f"❯\u00a0{text}"
+        screen = f"{rule}\n{plain}\n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)"
+        host = Mock()
+        host.terminal_state.return_value = TerminalState(True, "idle", "claude")
+        host.read_screen.side_effect = [screen] * 3
+        dim = f"❯\u00a0\x1b[0m\x1b[2m{text}\x1b[0m"
+        host.styled_row.side_effect = [plain, dim, dim]
+        terminal = TerminalIdentity("herdr-app", "/tmp/core.sock", "t2", "s", "tab", "p")
+        with (
+            patch.object(panes.hosts, "restore", return_value=(host, terminal)),
+            patch.object(panes, "READY_POLLS", 2),
+            patch.object(panes.time, "sleep"),
+        ):
+            result = Pane("jack", record={"host": True}).wait_for_crew("p", "claude")
+        self.assertEqual(result, "idle")
+        self.assertEqual(host.terminal_state.call_count, 3)
+
     def test_app_startup_accepts_registered_done_and_blocked(self):
         for status in ("done", "blocked"):
             host = Mock()

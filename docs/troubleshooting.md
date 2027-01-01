@@ -38,9 +38,11 @@ report the requested provider; do not run TUI `herdr agent rename` or
 `herdr agent get`. Check `captain status` and inspect the assignment before
 using `tell` to deliver an unsent task. Captain does not retry the task for you.
 
-Captain's app screen reads return plain text from the visible screen, not
-scrollback or ANSI styles. A dim suggestion that looks like a typed draft in
-plain text can delay mail until the composer is clear.
+Captain reads only the visible screen as plain text, not scrollback. If Claude's
+composer shows text, Captain briefly checks its styling through a read-only Core
+connection. A confirmed dim suggestion does not delay startup or mail. If you typed
+the same words, or if Captain cannot verify the styling against the current screen,
+mail waits until the composer is clear or Captain can confirm a suggestion.
 
 ## Side panel
 

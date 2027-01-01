@@ -2,8 +2,12 @@
 
 import json
 import os
+import re
+import select
 import shlex
 import socket
+import struct
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -11,6 +15,12 @@ from .host import Capabilities, TerminalIdentity, TerminalState
 from .runtime import CaptainError
 
 MAX_REPLY = 2 * 1024 * 1024
+OBSERVE_TIMEOUT = 0.15
+FRAME = struct.Struct("<IBI")  # Core generation 1: channel, kind, payload bytes.
+SGR = re.compile(rb"\x1b\[[\d;:]*m")
+# Cursor, keyboard and charset restores are safe only after the last footer text.
+PAINT_END = re.compile(rb"(?:\x1b\[(?:\d+;\d+H|>4;\d+m|=\d+;\d+u|\?9001[hl])|\x1b[()*+][0B])*")
+OSC = re.compile(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
 class TerminalAbsent(CaptainError):
@@ -68,14 +78,19 @@ class HerdrApp:
         payload = {"do": command, "args": args} if command else {"ls": True}
         return request(self.app_socket, payload, timeout=50 if command == "tab.new" else 15)
 
-    def core(self, endpoint, method, **params):
+    def core(self, endpoint: str, method: str, **params: object) -> dict[str, object]:
         response = request(
             endpoint, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
         )
+        return self._result(response, method, 1)
+
+    @staticmethod
+    def _result(response: object, method: str, request_id: int) -> dict[str, object]:
         if (
-            response.get("jsonrpc") != "2.0"
+            not isinstance(response, dict)
+            or response.get("jsonrpc") != "2.0"
             or type(response.get("id")) is not int
-            or response["id"] != 1
+            or response["id"] != request_id
         ):
             raise CaptainError("Core returned an invalid RPC reply.")
         if "error" in response:
@@ -286,6 +301,111 @@ class HerdrApp:
             raise CaptainError("Core returned no screen text.")
         # Core returns plain text. Never invent styling for composer suggestion checks.
         return "".join(text.splitlines(keepends=True)[-lines:]) if lines > 0 else text
+
+    def styled_row(self, terminal: TerminalIdentity, tail: list[str]) -> str | None:
+        """Observe the first row of a just-read screen tail, only if the tail still matches."""
+        if not isinstance(terminal.endpoint, str) or len(tail) < 2:
+            return None
+        deadline = time.monotonic() + OBSERVE_TIMEOUT
+        budget = MAX_REPLY
+        pending = bytearray()
+
+        def set_timeout() -> None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            connection.settimeout(remaining)
+
+        def receive() -> None:
+            nonlocal budget
+            set_timeout()
+            chunk = connection.recv(min(65536, budget))
+            if not chunk:
+                raise ValueError("incomplete Core paint")
+            pending.extend(chunk)
+            budget -= len(chunk)
+
+        def frame(channel: int) -> bytes:
+            while len(pending) < FRAME.size:
+                receive()
+            stream, kind, size = FRAME.unpack_from(pending)
+            end = FRAME.size + size
+            if stream != channel or kind != 0 or not size or end > len(pending) + budget:
+                raise ValueError("invalid Core data frame")
+            while len(pending) < end:
+                receive()
+            payload = bytes(pending[FRAME.size : end])
+            del pending[:end]
+            return payload
+
+        try:
+            with socket.socket(socket.AF_UNIX) as connection:
+                set_timeout()
+                connection.connect(terminal.endpoint)
+                set_timeout()
+                connection.sendall(
+                    b'{"jsonrpc":"2.0","id":0,"method":"hello","params":{"framed":true}}\n'
+                )
+                while b"\n" not in pending:
+                    receive()
+                hello = self._result(json.loads(pending), "hello", 0)
+                pending.clear()
+                features = hello.get("features")
+                if (
+                    hello.get("framed") is not True
+                    or not isinstance(features, list)
+                    or "attach" not in features
+                ):
+                    return None
+                # Core requires viewer dimensions even for observers, who never resize the PTY.
+                params = {
+                    "terminal": terminal.terminal_id,
+                    "cols": 80,
+                    "rows": 24,
+                    "history": 0,
+                    "observe": True,
+                }
+                attach = {"jsonrpc": "2.0", "id": 1, "method": "terminal.attach", "params": params}
+                payload = json.dumps(attach).encode()
+                set_timeout()
+                connection.sendall(FRAME.pack(0, 0, len(payload)) + payload)
+                result = self._result(json.loads(frame(0)), "terminal.attach", 1)
+                channel, record = result.get("channel"), result.get("terminal")
+                if (
+                    type(channel) is not int
+                    or channel <= 0
+                    or incarnation(record) != terminal.incarnation
+                    or record.get("address") != terminal.terminal_id
+                ):
+                    return None
+
+                # A DATA frame can split even a UTF-8 glyph. The footer below the row
+                # distinguishes a complete composer from a prefix or an old transcript line.
+                *expected, footer = (line.strip().encode() for line in tail)
+                paint = bytearray()
+                while time.monotonic() < deadline:
+                    paint.extend(frame(channel))
+                    if pending:
+                        continue
+                    # Titles and links are not screen rows, even across DATA frames.
+                    screen = OSC.sub(b"", paint)
+                    if b"\x1b]" in screen:
+                        continue
+                    *rows, last = screen.split(b"\r\n")
+                    label, esc, modes = SGR.sub(b"", last).partition(b"\x1b")
+                    if label.strip(b" ") != footer or not PAINT_END.fullmatch(esc + modes):
+                        continue
+                    visible = [(row, SGR.sub(b"", row).strip(b" ")) for row in rows]
+                    visible = [pair for pair in visible if pair[1]][-len(expected) :]
+                    if (
+                        [plain for _, plain in visible] == expected
+                        and not select.select([connection], [], [], 0)[0]
+                        and time.monotonic() < deadline
+                    ):
+                        return visible[0][0].decode()
+        except (OSError, ValueError, RecursionError, CaptainError):
+            return None
+        return None
 
     def send_text(self, terminal, text):
         self.checked(terminal, live=True)
